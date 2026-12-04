@@ -29,7 +29,7 @@ function loadEnvAndConfig(): YapConfig {
     return loadConfig();
   } catch (err) {
     if (err instanceof ConfigError) {
-      throw new CliError(`${err.message} — run this from an instance directory (see \`yap init\`)`);
+      throw new CliError(`${err.message} — run this from an instance directory, or pass --dir (see \`yap init\`)`);
     }
     throw err;
   }

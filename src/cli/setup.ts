@@ -45,7 +45,7 @@ export async function cmdInit(dir: string, argv: string[]): Promise<void> {
     console.error("Edit it directly, or remove it and run `yap init` again to start fresh.");
     process.exit(1);
   }
-  console.log("Scaffolded a Yap instance in this directory (.env with generated keys, data under ./data).");
+  console.log(`Scaffolded a Yap instance in ${dir} (.env with generated keys, data under ./data).`);
   console.log("");
   console.log("Your sysadmin key (shown once here; it stays readable in the .env file):");
   console.log(`  ${result.sysadminKey}`);
@@ -53,7 +53,7 @@ export async function cmdInit(dir: string, argv: string[]): Promise<void> {
   if (!values["no-install"]) {
     const source = classifyVersion(values.version);
     console.log("");
-    console.log(`Installing the Yap server into this directory (${sourceLabel(source)})…`);
+    console.log(`Installing the Yap server into ${dir} (${sourceLabel(source)})…`);
     await installServer(dir, source);
     const installed = vendoredServerVersion(dir);
     if (source.kind === "git") {
@@ -65,7 +65,7 @@ export async function cmdInit(dir: string, argv: string[]): Promise<void> {
   }
 
   console.log("");
-  console.log("Next steps:");
+  console.log("Next steps (from the instance directory, or with --dir):");
   console.log("  yap start                 # serve this instance in the background");
   console.log("  yap users create <name>   # create a user; prints the key to give the person's MCP or REST client");
 }

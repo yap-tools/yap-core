@@ -53,6 +53,8 @@ export interface Command extends Named {
   group?: Group;
   usage: UsageLine[];
   summary: string;
+  /** Names its directory in its own arguments: `--dir` is refused and `YAP_DIR` ignored. */
+  takesDirectory?: true;
   /** Throws for a removed flag, so it answers with one line: no help, no deprecation warning. */
   refuse?(argv: string[]): void;
   run(argv: string[], context: Context): unknown;
@@ -106,6 +108,14 @@ function namesRemoteFlag(arg: string): boolean {
   return arg === "--url" || arg === "--key" || arg.startsWith("--url=") || arg.startsWith("--key=");
 }
 
+/** The help for options that go with any command; dir.ts parses and applies them. */
+const GLOBAL_OPTIONS = [
+  {
+    form: "--dir <path>",
+    note: "The instance directory, instead of the current one (or set YAP_DIR; the flag wins). Not for create",
+  },
+];
+
 export const COMMANDS: Entry[] = [
   {
     name: "init",
@@ -119,6 +129,7 @@ export const COMMANDS: Entry[] = [
     group: "Instance",
     usage: [{ form: "create <dir> [--user n] [--version v|branch] [--port n]" }],
     summary: "mkdir + init + start + users create, in one go",
+    takesDirectory: true,
     run: (argv) => cmdCreate(argv),
   },
   {
@@ -344,9 +355,10 @@ export function renderHelp(): string {
   );
   return [
     "Usage: yap <command>",
-    "An instance is a directory; run yap inside it.",
+    "An instance is a directory; run yap inside it, or name it with a global option.",
     ...sections,
     [...live.filter((c) => !c.group).flatMap(rows), ...deprecated, ...removedRow].join("\n"),
+    ["Global options:", ...GLOBAL_OPTIONS.flatMap((o) => row(o.form, o.note))].join("\n"),
     "`yap help <command>` or `yap <command> --help` shows one command.",
   ].join("\n\n");
 }

@@ -97,9 +97,10 @@ npx skills add yap-tools/yap-core
 
 ## The CLI
 
-The CLI is the operator's tool. It runs on the instance host, from inside
-the instance directory, and the only credential it holds is the instance's
-sysadmin key from `.env`. Commands that act on the running instance go
+The CLI is the operator's tool. It runs on the instance host, and the only
+credential it holds is the instance's sysadmin key from `.env`. Run commands
+from inside the instance directory, or pass `--dir`
+([below](#naming-the-instance-directory)). Commands that act on the running instance go
 through its HTTP API — the CLI never touches the database — so they have
 exactly the sysadmin lane's authority: provisioning users and managing their
 keys and connected apps, never reading or writing content. People work with their content over
@@ -111,6 +112,24 @@ running it:
 yap status                      # pid, health, server version
 yap logs -f                     # follow .yap/logs/yap.log
 ```
+
+### Naming the instance directory
+
+A script or an agent can name the instance instead of changing into it:
+
+```sh
+yap status --dir /srv/yap/team      # also --dir=<path>, anywhere on the line
+YAP_DIR=/srv/yap/team yap status    # the same, from the environment
+```
+
+`--dir` wins over `YAP_DIR`; with neither, the command works on the current
+directory. The directory must exist (`yap init` does not make it). The command
+then behaves as if run from inside it, so a relative path in an argument
+(`backup --out`, `restore <path>`, `driver add ./pkg`) is relative to the
+instance directory. `yap create <dir>` takes its directory as an argument: it
+refuses `--dir` and ignores `YAP_DIR`.
+
+### Users
 
 `yap users` is the operator's account surface. `<id>` is the user id that
 `yap users list` prints:

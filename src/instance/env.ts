@@ -39,7 +39,7 @@ export function instanceBaseUrl(env: Env): string {
 export function instanceSysadminKey(env: Env): string {
   const key = env.YAP_SYSADMIN_KEY;
   if (!key) {
-    throw new CliError("no YAP_SYSADMIN_KEY found — run this from an instance directory (see `yap init`)");
+    throw new CliError("no YAP_SYSADMIN_KEY found — run this from an instance directory, or pass --dir (see `yap init`)");
   }
   return key;
 }

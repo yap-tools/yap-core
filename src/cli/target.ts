@@ -1,7 +1,7 @@
 /**
- * Which instance a command talks to: always the one in the cwd. The CLI is
- * the operator's tool and runs on the instance host, so the target is the
- * instance directory, the base URL from its .env, and the sysadmin key from
+ * Which instance a command talks to: always the one in its instance directory
+ * (see dir.ts). The CLI is the operator's tool and runs on the instance host,
+ * so the target is that directory, the base URL from its .env, and the sysadmin key from
  * that same .env, read only when a command sends a request. It never holds a
  * user's access key: people reach their content over MCP (/mcp) and REST (/v1).
  */

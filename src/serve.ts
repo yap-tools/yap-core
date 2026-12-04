@@ -35,7 +35,7 @@ export async function serve(): Promise<void> {
   } catch (err) {
     if (err instanceof ConfigError) {
       console.error(`yap: ${err.message}`);
-      console.error("Run `yap init` in this directory to scaffold an instance, or set the variable in the environment.");
+      console.error("Run `yap init` in the instance directory to scaffold an instance, or set the variable in the environment.");
       process.exit(1);
     }
     throw err;
