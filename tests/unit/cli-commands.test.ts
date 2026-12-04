@@ -3,7 +3,9 @@
  * asking for help never runs the command.
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -27,8 +29,15 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function yap(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("YAP_")));
+async function yap(
+  args: string[],
+  cwd: string,
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("YAP_"))),
+    ...extraEnv,
+  };
   try {
     const { stdout, stderr } = await run(TSX, [ENTRY, ...args], { cwd, env: env as NodeJS.ProcessEnv });
     return { code: 0, stdout, stderr };
@@ -71,13 +80,16 @@ describe("command table", () => {
   it("lists every command in the general help", () => {
     const help = renderHelp();
     for (const command of COMMANDS) {
+      if (command.removed) continue;
       expect(help).toMatch(new RegExp(`^  \\[?${command.name}\\b`, "m"));
     }
+    expect(help).toContain("  spaces, bundles, items, keys, connections\n");
+    expect(help).toContain("Removed: use MCP (/mcp) or REST (/v1) with a user's access key");
   });
 
   it("groups the general help in order and keeps every form and flag", () => {
     const help = renderHelp();
-    const headings = ["Instance:", "Data:", "Run:", "Drivers (", "Manage (", "Remote ("];
+    const headings = ["Instance:", "Data:", "Run:", "Drivers (", "Manage ("];
     const positions = headings.map((h) => help.indexOf(`\n${h}`));
     expect(positions.every((p) => p > 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
@@ -101,33 +113,18 @@ describe("command table", () => {
       "driver add <spec>",
       "driver remove <name>",
       "driver list",
-      "user create <name> [--email <address>] [--save]",
-      "api <METHOD> </path> [body|-] [--sysadmin]",
-      "users list",
+      "user create <name> [--email <address>]",
+      "api <METHOD> </path> [body|-]",
+      "users list [--json]",
       "users delete <id>",
-      "keys list",
-      "keys create <name> [--role r]",
-      "keys rotate <id>",
-      "keys delete <id>",
-      "spaces list",
-      "spaces show <id>",
-      "spaces create <name>",
-      "spaces delete <id>",
-      "bundles list <spaceId>",
-      "bundles show <id>",
-      "items query <bundleId> --type t [--filters json]",
-      "[--sort p [--desc]] [--limit n]",
-      "items get <bundleId> <ids>",
-      "connections list",
-      "connections revoke <id>",
-      "--json",
-      "--url <url> --key <accessKey>",
-      "YAP_URL / YAP_KEY",
-      ".yap/credentials.json",
+      "with the sysadmin key from .env",
       "version",
       "help [command]",
     ]) {
       expect(help).toContain(text);
+    }
+    for (const gone of ["--save", "--sysadmin", "--url", "YAP_KEY", "credentials.json", "Remote"]) {
+      expect(help).not.toContain(gone);
     }
   });
 
@@ -178,26 +175,6 @@ describe("yap help", () => {
     expect(snapshot(dir)).toEqual(before);
   });
 
-  it("answers for a local command even when a remote target is named", async () => {
-    const r = await yap(["upgrade", "--help", "--url", "https://yap.example"], tempDir());
-    expect(r.code).toBe(0);
-    expect(r.stdout).toContain("yap upgrade");
-  });
-
-  it("is not swallowed as the value of --url or --key", async () => {
-    const dir = trappedInstance();
-    const before = snapshot(dir);
-    for (const flag of ["--key", "--url"]) {
-      for (const help of ["--help", "-h"]) {
-        const r = await yap(["restore", "--latest", flag, help], dir);
-        expect(r).toEqual({ code: 0, stdout: `${renderCommandHelp(findCommand("restore")!)}\n`, stderr: "" });
-      }
-    }
-    const trailing = await yap(["restore", "--latest", "--help", "--key"], dir);
-    expect(trailing).toEqual({ code: 0, stdout: `${renderCommandHelp(findCommand("restore")!)}\n`, stderr: "" });
-    expect(snapshot(dir)).toEqual(before);
-  });
-
   it("describes the deprecated alias without running or warning", async () => {
     const dir = tempDir();
     const r = await yap(["service", "install", "--help"], dir);
@@ -218,6 +195,170 @@ describe("yap with an unknown command", () => {
         stdout: "",
         stderr: 'yap: unknown command "nope" (see yap help)\n',
       });
+    }
+  });
+});
+
+/** A stand-in instance API that records every request it gets. */
+async function recordingServer(): Promise<{ url: string; port: number; seen: Array<{ method?: string; url?: string; auth?: string }>; close(): Promise<void> }> {
+  const seen: Array<{ method?: string; url?: string; auth?: string }> = [];
+  const server = createServer((req, res) => {
+    seen.push({ method: req.method, url: req.url, auth: req.headers.authorization });
+    req.resume();
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    port,
+    seen,
+    close: () => new Promise((r) => server.close(() => r())),
+  };
+}
+
+/** An instance directory whose API is the given server. */
+function instanceFor(baseUrl: string): string {
+  const dir = tempDir();
+  writeFileSync(join(dir, ".env"), `YAP_BASE_URL=${baseUrl}\nYAP_SYSADMIN_KEY=yap_sys_test\n`);
+  return dir;
+}
+
+describe("removed commands and flags", () => {
+  it("answer with one line and exit 1, without a request", async () => {
+    const api = await recordingServer();
+    try {
+      const dir = instanceFor(api.url);
+      for (const name of ["spaces", "bundles", "items", "keys", "connections"]) {
+        for (const args of [[name], [name, "list", "--json"], [name, "--help"], ["help", name]]) {
+          expect(await yap(args, dir)).toEqual({
+            code: 1,
+            stdout: "",
+            stderr:
+              `yap: \`yap ${name}\` was removed: the CLI is for operators. Work with ${name} over ` +
+              `MCP (${api.url}/mcp) or REST (${api.url}/v1) with a user's access key.\n`,
+          });
+        }
+      }
+      expect(api.seen).toEqual([]);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("leave the base URL out outside an instance directory", async () => {
+    expect(await yap(["spaces", "list"], tempDir())).toEqual({
+      code: 1,
+      stdout: "",
+      stderr:
+        "yap: `yap spaces` was removed: the CLI is for operators. Work with spaces over " +
+        "MCP (/mcp) or REST (/v1) with a user's access key.\n",
+    });
+  });
+
+  it("refuse --url and --key anywhere", async () => {
+    const api = await recordingServer();
+    try {
+      const dir = instanceFor(api.url);
+      for (const args of [
+        ["--url", api.url, "users", "list"],
+        ["users", "list", "--key", "yk_x"],
+        ["--url=https://yap.example", "status"],
+        ["api", "GET", "/v1/users", "--key=yk_x"],
+        ["upgrade", "--help", "--url", "https://yap.example"],
+      ]) {
+        expect(await yap(args, dir)).toEqual({
+          code: 1,
+          stdout: "",
+          stderr:
+            "yap: remote mode was removed: run yap on the instance host. " +
+            "To reach an instance from elsewhere, call its REST API with an access key.\n",
+        });
+      }
+      expect(api.seen).toEqual([]);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("refuse user create --save without creating a user", async () => {
+    const api = await recordingServer();
+    try {
+      const r = await yap(["user", "create", "ada", "--save"], instanceFor(api.url));
+      expect(r).toEqual({
+        code: 1,
+        stdout: "",
+        stderr:
+          "yap: --save was removed: the CLI no longer acts as a user. " +
+          "Give the printed key to the person's MCP or REST client.\n",
+      });
+      expect(api.seen).toEqual([]);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("ignore YAP_URL and YAP_KEY", async () => {
+    const api = await recordingServer();
+    try {
+      const r = await yap(["api", "GET", "/v1/users"], instanceFor(api.url), {
+        YAP_URL: "http://127.0.0.1:1",
+        YAP_KEY: "yk_env",
+      });
+      expect(r).toMatchObject({ code: 0, stderr: "" });
+      expect(api.seen).toEqual([{ method: "GET", url: "/v1/users", auth: "Bearer yap_sys_test" }]);
+    } finally {
+      await api.close();
+    }
+  });
+});
+
+describe("yap api", () => {
+  it("sends the sysadmin key, with or without the no-op --sysadmin", async () => {
+    const api = await recordingServer();
+    try {
+      const dir = instanceFor(api.url);
+      const plain = await yap(["api", "GET", "/v1/users"], dir);
+      expect(plain).toEqual({ code: 0, stdout: `${JSON.stringify({ ok: true }, null, 2)}\n`, stderr: "" });
+      const flagged = await yap(["api", "--sysadmin", "post", "/v1/users", '{"name":"ada"}'], dir);
+      expect(flagged.code).toBe(0);
+      expect(flagged.stderr).toBe(
+        "yap: --sysadmin is no longer needed: yap api always sends the sysadmin key (ignored, removed at 1.0)\n",
+      );
+      expect(api.seen).toEqual([
+        { method: "GET", url: "/v1/users", auth: "Bearer yap_sys_test" },
+        { method: "POST", url: "/v1/users", auth: "Bearer yap_sys_test" },
+      ]);
+    } finally {
+      await api.close();
+    }
+  });
+});
+
+describe("yap status", () => {
+  const NOTE =
+    "note: .yap/credentials.json holds a user access key the CLI no longer uses. " +
+    "Delete it, and revoke the key if nothing else uses it.";
+
+  it("notes a leftover credential file, and never deletes it", async () => {
+    const api = await recordingServer();
+    try {
+      const dir = instanceFor(api.url);
+      const without = await yap(["status"], dir);
+      expect(without.code).toBe(0);
+      expect(without.stdout).not.toContain("credentials.json");
+
+      mkdirSync(join(dir, ".yap"));
+      writeFileSync(join(dir, ".yap", "credentials.json"), '{"accessKey":"yk_old"}\n');
+      const withFile = await yap(["status"], dir);
+      expect(withFile.code).toBe(0);
+      expect(withFile.stdout.trimEnd().split("\n").at(-1)).toBe(NOTE);
+      expect(existsSync(join(dir, ".yap", "credentials.json"))).toBe(true);
+    } finally {
+      await api.close();
     }
   });
 });

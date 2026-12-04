@@ -67,9 +67,7 @@ export async function cmdInit(dir: string, argv: string[]): Promise<void> {
   console.log("");
   console.log("Next steps:");
   console.log("  yap start                 # serve this instance in the background");
-  console.log("  yap user create <name> --save   # create your user; --save keeps its key as the CLI credential");
-  console.log("");
-  console.log(`Then connect any MCP client to http://localhost:${values.port ?? 8787}/mcp with that user's key.`);
+  console.log("  yap user create <name>    # create a user; prints the key to give the person's MCP or REST client");
 }
 
 /**
@@ -215,7 +213,7 @@ export async function cmdCreate(argv: string[]): Promise<void> {
   await cmdInit(dir, initArgs);
   console.log("");
   await cmdStart(dir);
-  await cmdUserCreate(localTarget(dir), dir, [values.user ?? "admin", "--save"]);
+  await cmdUserCreate(localTarget(dir), [values.user ?? "admin"]);
   console.log("");
   console.log(`Instance ready in ${dir}.`);
 }

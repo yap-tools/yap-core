@@ -3,16 +3,19 @@
  * added, removed or deprecated here and nowhere else. Part of the
  * manager-only CLI package, so it stays dependency-free.
  */
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 
+import { instanceBaseUrl, loadInstanceEnv } from "../instance/env.js";
 import { CliError } from "../instance/errors.js";
+import { envPath } from "../instance/layout.js";
 import { cmdBackup, cmdRestore } from "./backup.js";
 import { cmdDriver } from "./driver.js";
 import { cmdLogs, cmdServe, cmdStart, cmdStatus, cmdStop } from "./lifecycle.js";
 import { cmdPreflight } from "./preflight.js";
-import { cmdApi, cmdResource, cmdUserCreate } from "./resources.js";
+import { cmdApi, cmdUserCreate, cmdUsers } from "./resources.js";
 import { cmdCreate, cmdDaemon, cmdInit, cmdUpgrade } from "./setup.js";
-import { assertLocal, isHelpFlag, type Target } from "./target.js";
+import { isHelpFlag, type Target } from "./target.js";
 
 /** The help sections, in the order they print. */
 const GROUPS = {
@@ -20,7 +23,7 @@ const GROUPS = {
   Data: "Data:",
   Run: "Run:",
   Drivers: "Drivers (service backends installed into this instance):",
-  Manage: "Manage (over the instance API, authenticated via .yap/credentials.json):",
+  Manage: "Manage (over the instance API, with the sysadmin key from .env):",
 } as const;
 
 export type Group = keyof typeof GROUPS;
@@ -45,34 +48,61 @@ interface Named {
 
 export interface Command extends Named {
   deprecated?: undefined;
+  removed?: undefined;
   /** Unset for `version` and `help`, which print after the sections. */
   group?: Group;
   usage: UsageLine[];
   summary: string;
-  /** Manages the instance directory, so it refuses a remote target. */
-  local: boolean;
   run(argv: string[], context: Context): unknown;
 }
 
 /** An old name: warns on stderr, then runs its replacement. */
 export interface DeprecatedCommand extends Named {
   deprecated: { replacement: string; removeAt: "1.0" };
+  removed?: undefined;
 }
 
-export type Entry = Command | DeprecatedCommand;
+/**
+ * A command that is gone: running it, or asking for its help, prints one
+ * stderr line saying where its work went and exits 1, without a request.
+ */
+export interface RemovedCommand extends Named {
+  deprecated?: undefined;
+  removed: { message(dir: string): string; messageUntil: "1.0" };
+}
 
-const USER_CREATE = "user create <name> [--email <address>] [--save]";
+export type Entry = Command | DeprecatedCommand | RemovedCommand;
 
-/** The `list`, `show`, … commands: fixed mappings onto the REST surface. */
-function resource(name: string, summary: string, usage: UsageLine[]): Command {
+const USER_CREATE = "user create <name> [--email <address>]";
+
+/**
+ * The user lane's resource commands, removed: the CLI is the operator's tool,
+ * and a person's content is reached over MCP and REST with their own key.
+ */
+function userLane(name: string): RemovedCommand {
   return {
     name,
-    group: "Manage",
-    usage,
-    summary,
-    local: false,
-    run: (argv, { target }) => cmdResource(target, name, argv),
+    removed: {
+      message: (dir) => {
+        // The base URL only when this is an instance directory, so the hint
+        // never names a default port that isn't this instance's.
+        const base = existsSync(envPath(dir)) ? instanceBaseUrl(loadInstanceEnv(dir)) : "";
+        return (
+          `\`yap ${name}\` was removed: the CLI is for operators. Work with ${name} over ` +
+          `MCP (${base}/mcp) or REST (${base}/v1) with a user's access key.`
+        );
+      },
+      messageUntil: "1.0",
+    },
   };
+}
+
+/** Remote mode is gone; these global flags are refused wherever they appear. */
+export const REMOTE_REMOVED =
+  "remote mode was removed: run yap on the instance host. To reach an instance from elsewhere, call its REST API with an access key.";
+
+function namesRemoteFlag(arg: string): boolean {
+  return arg === "--url" || arg === "--key" || arg.startsWith("--url=") || arg.startsWith("--key=");
 }
 
 export const COMMANDS: Entry[] = [
@@ -81,7 +111,6 @@ export const COMMANDS: Entry[] = [
     group: "Instance",
     usage: [{ form: "init [--version v|branch] [--port n] [--no-install]" }],
     summary: "Scaffold here + install the server from GitHub",
-    local: true,
     run: (argv, { dir }) => cmdInit(dir, argv),
   },
   {
@@ -89,7 +118,6 @@ export const COMMANDS: Entry[] = [
     group: "Instance",
     usage: [{ form: "create <dir> [--user n] [--version v|branch] [--port n]" }],
     summary: "mkdir + init + start + user create, in one go",
-    local: true,
     run: (argv) => cmdCreate(argv),
   },
   {
@@ -108,7 +136,6 @@ export const COMMANDS: Entry[] = [
       },
     ],
     summary: "Move this instance to another server version",
-    local: true,
     run: (argv, { dir }) => cmdUpgrade(dir, argv),
   },
   {
@@ -116,7 +143,6 @@ export const COMMANDS: Entry[] = [
     group: "Instance",
     usage: [{ form: "preflight" }],
     summary: "Check the server's pending migrations against this data (read-only; exit 1 if refused)",
-    local: true,
     run: (argv, { dir }) => cmdPreflight(dir, argv),
   },
   {
@@ -127,7 +153,6 @@ export const COMMANDS: Entry[] = [
       { form: "backup list", note: "List backups in the configured sink" },
     ],
     summary: "Back up this instance's data",
-    local: true,
     run: (argv, { dir }) => cmdBackup(dir, argv),
   },
   {
@@ -135,7 +160,6 @@ export const COMMANDS: Entry[] = [
     group: "Data",
     usage: [{ form: "restore <name|path> | --latest [--force]" }],
     summary: "Replace this instance's data from a backup (--force to overwrite)",
-    local: true,
     run: (argv, { dir }) => cmdRestore(dir, argv),
   },
   {
@@ -143,7 +167,6 @@ export const COMMANDS: Entry[] = [
     group: "Run",
     usage: [{ form: "[serve]" }],
     summary: "Serve in the foreground (Ctrl+C stops)",
-    local: true,
     run: (_argv, { dir }) => cmdServe(dir),
   },
   {
@@ -151,7 +174,6 @@ export const COMMANDS: Entry[] = [
     group: "Run",
     usage: [{ form: "start" }],
     summary: "Start a detached background process (.yap/yap.pid)",
-    local: true,
     run: (_argv, { dir }) => cmdStart(dir),
   },
   {
@@ -159,7 +181,6 @@ export const COMMANDS: Entry[] = [
     group: "Run",
     usage: [{ form: "stop" }],
     summary: "Stop the background process",
-    local: true,
     run: (_argv, { dir }) => cmdStop(dir),
   },
   {
@@ -167,7 +188,6 @@ export const COMMANDS: Entry[] = [
     group: "Run",
     usage: [{ form: "status" }],
     summary: "Show the server version, process and health",
-    local: true,
     run: (_argv, { dir }) => cmdStatus(dir),
   },
   {
@@ -175,7 +195,6 @@ export const COMMANDS: Entry[] = [
     group: "Run",
     usage: [{ form: "logs [-n N] [-f]" }],
     summary: "Show .yap/logs/yap.log",
-    local: true,
     run: (argv, { dir }) => cmdLogs(dir, argv),
   },
   {
@@ -183,7 +202,6 @@ export const COMMANDS: Entry[] = [
     group: "Run",
     usage: [{ form: "daemon install|uninstall [--name n]" }],
     summary: "Generate a systemd/launchd unit for real supervision",
-    local: true,
     run: (argv, { dir }) => cmdDaemon(dir, argv),
   },
   { name: "service", deprecated: { replacement: "daemon", removeAt: "1.0" } },
@@ -196,7 +214,6 @@ export const COMMANDS: Entry[] = [
       { form: "driver list", note: "List installed drivers" },
     ],
     summary: "Manage this instance's driver packages",
-    local: true,
     run: (argv, { dir }) => cmdDriver(dir, argv),
   },
   {
@@ -204,53 +221,39 @@ export const COMMANDS: Entry[] = [
     group: "Manage",
     usage: [{ form: USER_CREATE }],
     summary:
-      "Create a user (sysadmin lane); prints the key once. --save also keeps it as the CLI " +
-      "credential (.yap/credentials.json, never overwriting an existing one)",
-    local: false,
-    run: (argv, { target, dir }) => {
+      "Create a user; prints their access key once and the MCP and REST addresses to connect " +
+      "with. Nothing is saved",
+    run: (argv, { target }) => {
       if (argv[0] !== "create") throw new CliError(`usage: yap ${USER_CREATE}`);
-      return cmdUserCreate(target, dir, argv.slice(1));
+      return cmdUserCreate(target, argv.slice(1));
     },
+  },
+  {
+    name: "users",
+    group: "Manage",
+    usage: [{ form: "users list [--json]" }, { form: "users delete <id>" }],
+    summary: "List and delete users",
+    run: (argv, { target }) => cmdUsers(target, argv),
   },
   {
     name: "api",
     group: "Manage",
-    usage: [{ form: "api <METHOD> </path> [body|-] [--sysadmin]" }],
-    summary: "Raw API passthrough — the full /v1 surface",
-    local: false,
+    usage: [{ form: "api <METHOD> </path> [body|-]" }],
+    summary:
+      "The sysadmin lane's raw passthrough: sends the sysadmin key from .env and prints the answer. " +
+      "Content routes refuse that key; people reach their content over MCP or REST with their own key",
     run: (argv, { target }) => cmdApi(target, argv),
   },
-  resource("users", "List and delete users (sysadmin lane)", [
-    { form: "users list [--json]" },
-    { form: "users delete <id>" },
-  ]),
-  resource("keys", "Manage your access keys", [
-    { form: "keys list [--json]" },
-    { form: "keys create <name> [--role r]" },
-    { form: "keys rotate <id>" },
-    { form: "keys delete <id>" },
-  ]),
-  resource("spaces", "Manage spaces", [
-    { form: "spaces list [--json]" },
-    { form: "spaces show <id>" },
-    { form: "spaces create <name> [--description d]" },
-    { form: "spaces delete <id>" },
-  ]),
-  resource("bundles", "Browse bundles", [{ form: "bundles list <spaceId> [--json]" }, { form: "bundles show <id>" }]),
-  resource("items", "Read items", [
-    { form: "items query <bundleId> --type t [--filters json] [--sort p [--desc]] [--limit n]" },
-    { form: "items get <bundleId> <ids>" },
-  ]),
-  resource("connections", "List and revoke connected OAuth apps", [
-    { form: "connections list [--json]" },
-    { form: "connections revoke <id>" },
-  ]),
+  userLane("spaces"),
+  userLane("bundles"),
+  userLane("items"),
+  userLane("keys"),
+  userLane("connections"),
   {
     name: "version",
     aliases: ["--version", "-v"],
     usage: [{ form: "version" }],
     summary: "Print the CLI's version",
-    local: false,
     run: () => {
       // Resolves from src/ (tsx) and dist/ (built) alike — both sit two
       // levels below the package root.
@@ -263,8 +266,7 @@ export const COMMANDS: Entry[] = [
     aliases: ["--help", "-h"],
     usage: [{ form: "help [command]" }],
     summary: "Show this help, or one command's",
-    local: false,
-    run: ([name]) => console.log(name === undefined ? renderHelp() : renderCommandHelp(lookup(name))),
+    run: ([name], { dir }) => console.log(name === undefined ? renderHelp() : renderCommandHelp(lookup(name), dir)),
   },
 ];
 
@@ -278,9 +280,13 @@ function lookup(name: string): Entry {
   return entry;
 }
 
-/** The command an entry runs: itself, or what a deprecated name stands for. */
-function resolveEntry(entry: Entry): Command {
-  return entry.deprecated ? resolveEntry(lookup(entry.deprecated.replacement)) : entry;
+/**
+ * The command an entry runs: itself, or what a deprecated name stands for. A
+ * removed entry runs nothing: its message is the whole answer.
+ */
+function resolveEntry(entry: Entry, dir: string = process.cwd()): Command {
+  if (entry.removed) throw new CliError(entry.removed.message(dir));
+  return entry.deprecated ? resolveEntry(lookup(entry.deprecated.replacement), dir) : entry;
 }
 
 /** Where the descriptions start in the general help. */
@@ -319,7 +325,7 @@ function rows(command: Command): string[] {
 }
 
 export function renderHelp(): string {
-  const live = COMMANDS.filter((c): c is Command => !c.deprecated);
+  const live = COMMANDS.filter((c): c is Command => !c.deprecated && !c.removed);
   const sections = Object.entries(GROUPS).map(([group, heading]) =>
     [heading, ...live.filter((c) => c.group === group).flatMap(rows)].join("\n"),
   );
@@ -328,21 +334,22 @@ export function renderHelp(): string {
       ? row(c.name, `Deprecated: use ${c.deprecated.replacement} (removed at ${c.deprecated.removeAt})`)
       : [],
   );
+  const removed = COMMANDS.filter((c) => c.removed).map((c) => c.name);
+  const removedRow = row(
+    removed.join(", "),
+    "Removed: use MCP (/mcp) or REST (/v1) with a user's access key",
+  );
   return [
     "Usage: yap <command>",
     "An instance is a directory; run yap inside it.",
     ...sections,
-    [
-      "Remote (manage commands only; sysadmin and lifecycle stay on the instance host):",
-      ...row("--url <url> --key <accessKey>", "Target a remote instance — or set YAP_URL / YAP_KEY"),
-    ].join("\n"),
-    [...live.filter((c) => !c.group).flatMap(rows), ...deprecated].join("\n"),
+    [...live.filter((c) => !c.group).flatMap(rows), ...deprecated, ...removedRow].join("\n"),
     "`yap help <command>` or `yap <command> --help` shows one command.",
   ].join("\n\n");
 }
 
-export function renderCommandHelp(entry: Entry): string {
-  const command = resolveEntry(entry);
+export function renderCommandHelp(entry: Entry, dir?: string): string {
+  const command = resolveEntry(entry, dir);
   const forms = command.usage.flatMap((u) => [
     `  yap ${u.form}`,
     ...(u.note ? wrap(u.note, WIDTH - 6).map((l) => `      ${l}`) : []),
@@ -355,19 +362,20 @@ export function renderCommandHelp(entry: Entry): string {
 }
 
 /**
- * Runs one invocation. `argv` has the global --url/--key already stripped.
- * --help or -h anywhere after the command prints its help instead, before the
- * command parses anything or hands its argv to the installed server.
+ * Runs one invocation. --help or -h anywhere after the command prints its
+ * help instead, before the command parses anything or hands its argv to the
+ * installed server. A removed command or flag answers with its one line
+ * first, help or not.
  */
 export async function dispatch(argv: string[], context: Context): Promise<void> {
+  if (argv.some(namesRemoteFlag)) throw new CliError(REMOTE_REMOVED);
   const [name = "serve", ...rest] = argv;
   const entry = lookup(name);
+  const command = resolveEntry(entry, context.dir);
   if (rest.some(isHelpFlag)) {
     console.log(renderCommandHelp(entry));
     return;
   }
-  const command = resolveEntry(entry);
-  if (command.local) assertLocal(context.target, name);
   if (entry.deprecated) {
     console.error(
       `yap: "yap ${entry.name}" is now "yap ${command.name}" ` +

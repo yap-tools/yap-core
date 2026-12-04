@@ -56,8 +56,8 @@ ${options.port ? `YAP_PORT=${options.port}` : "# YAP_PORT=8787"}
 `;
   writeFileSync(envPath, content, { mode: 0o600 });
 
-  // Keys, data, the CLI credential, and the vendored server must never land
-  // in version control if the instance directory becomes a repo.
+  // Keys, data, CLI state (.yap/: pidfile, logs, upgrade staging) and the
+  // vendored server must never land in version control if the instance directory becomes a repo.
   const gitignorePath = join(dir, ".gitignore");
   if (!existsSync(gitignorePath)) {
     writeFileSync(gitignorePath, "# Yap instance state — keep keys and data out of version control\n.env\n.yap/\ndata/\nnode_modules/\n");

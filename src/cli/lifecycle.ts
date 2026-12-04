@@ -3,13 +3,14 @@
  * executes the instance's vendored server so the running version is the
  * directory's, never the global CLI's.
  */
-import { openSync, readSync, statSync } from "node:fs";
+import { existsSync, openSync, readSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { instanceBaseUrl, loadInstanceEnv } from "../instance/env.js";
 import { CliError } from "../instance/errors.js";
-import { logPath } from "../instance/layout.js";
+import { logPath, stateDir } from "../instance/layout.js";
 import { runningPid, startInstance, stopInstance, tailLog } from "../instance/proc.js";
 import { execInServer, installedGitCommit, readSource, vendoredServerVersion } from "../instance/server.js";
 
@@ -84,6 +85,14 @@ export async function cmdStatus(dir: string): Promise<void> {
   console.log(`health     ${health} (${baseUrl}/health)`);
   if (!pid && health === "ok") {
     console.log("note: answering but not started by `yap start` — foreground shell or service manager.");
+  }
+  // Earlier CLIs could save a user's key here (`user create --save`). It is
+  // reported, never deleted: it is a live credential the operator may still use.
+  if (existsSync(join(stateDir(dir), "credentials.json"))) {
+    console.log(
+      "note: .yap/credentials.json holds a user access key the CLI no longer uses. " +
+        "Delete it, and revoke the key if nothing else uses it.",
+    );
   }
 }
 

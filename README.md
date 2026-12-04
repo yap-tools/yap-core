@@ -53,10 +53,10 @@ npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/ya
 mkdir my-yap && cd my-yap
 yap init                  # scaffold + install the server into this directory
 yap start                 # serve it in the background
-yap user create ada --save  # create your user; --save keeps the access key for the CLI
+yap user create ada       # create your user; prints the key for your MCP or REST client
 ```
 
-Or all of that in one go: `yap create my-yap --user ada` (which saves the key).
+Or all of that in one go: `yap create my-yap --user ada`.
 
 **An instance is a directory.** `yap init` writes a `.env` (generated
 **sysadmin key** and master key — printed once, never overwritten), a `data/`
@@ -71,11 +71,10 @@ instance forward when you choose.
 
 `yap user create` is the bootstrap: it reads the sysadmin key from `.env`,
 creates the user over the instance's own API, and prints the returned access
-key once. With `--save` it also stores the key in `.yap/credentials.json`
-(0600), unless one is already there; without it nothing is saved, so creating
-accounts for other people leaves their keys off this machine. From then on the CLI — like every
-other client — is just an API consumer authenticated as that user. Connect
-any MCP client to `http://localhost:8787/mcp` with the same key as a bearer
+key once, with the addresses to connect to. Nothing is saved, so the key
+lives only in the client it is given to. The CLI never acts as a user: a
+person works with their content over MCP and REST. Connect any MCP client to
+`http://localhost:8787/mcp` with the key as a bearer
 token (or `?key=` as a fallback for URL-only clients — bearer is preferred;
 query strings leak into logs, and Yap redacts keys from its own logs for
 exactly that reason). Where the operator has switched key login off
@@ -98,47 +97,45 @@ npx skills add yap-tools/yap-core
 
 ## The CLI
 
-Everything after bootstrap goes through the instance's HTTP API — the CLI
-never touches the database, so it has exactly the authority of the credential
-it presents. Run commands from inside the instance directory. `yap help` lists
-them all; `yap help <command>` (or `yap <command> --help`) shows one without
+The CLI is the operator's tool. It runs on the instance host, from inside
+the instance directory, and the only credential it holds is the instance's
+sysadmin key from `.env`. Commands that act on the running instance go
+through its HTTP API — the CLI never touches the database — so they have
+exactly the sysadmin lane's authority: provisioning users and managing their
+keys, never reading or writing content. People work with their content over
+MCP (`/mcp`) and REST (`/v1`) with their own access key. `yap help` lists the
+commands; `yap help <command>` (or `yap <command> --help`) shows one without
 running it:
 
 ```sh
 yap status                      # pid, health, server version
 yap logs -f                     # follow .yap/logs/yap.log
-yap spaces list                 # ergonomic commands (tables; --json for raw)
-yap keys rotate <id>
-yap connections list            # connected OAuth apps; revoke <grantId>
-yap api GET /v1/spaces          # raw passthrough — the entire /v1 surface
-yap api POST /v1/spaces '{"name": "Docs"}'
-yap users list                  # sysadmin-lane commands read .env on demand
-yap api --sysadmin POST /v1/users/<id>/keys '{"name": "recovery"}'  # issue a key for any user
-yap api --sysadmin PATCH /v1/users/<id> '{"deniedCapabilities": ["manage_keys"]}'  # restrict an account
-yap api --sysadmin PATCH /v1/users/<id> '{"email": "ada@example.com"}'  # invite: a provider login with this email (verified, or trusted for that provider) claims the account
-yap api --sysadmin PATCH /v1/users/<id> '{"providerLoginOnly": false}'  # let a provider-login user have a key again (e.g. for the CLI)
-yap api --sysadmin GET /v1/users/<id>/oauth-grants  # any user's connected apps; DELETE …/oauth-grants/<grantId> revokes one
+yap users list                  # tables; --json for raw
+yap api GET /v1/users           # raw passthrough for the sysadmin lane
+yap api POST /v1/users/<id>/keys '{"name": "recovery"}'  # issue a key for any user
+yap api PATCH /v1/users/<id> '{"deniedCapabilities": ["manage_keys"]}'  # restrict an account
+yap api PATCH /v1/users/<id> '{"email": "ada@example.com"}'  # invite: a provider login with this email (verified, or trusted for that provider) claims the account
+yap api PATCH /v1/users/<id> '{"providerLoginOnly": false}'  # let a provider-login user have a key again
+yap api GET /v1/users/<id>/oauth-grants  # any user's connected apps; DELETE …/oauth-grants/<grantId> revokes one
 ```
 
-The manage commands also work against an instance running elsewhere — pass
-`--url`/`--key`, or set `YAP_URL`/`YAP_KEY`:
+`yap api` always sends the sysadmin key. Content routes (`/v1/spaces`,
+`/v1/keys`, …) refuse it, and `yap api` prints that refusal as the server
+words it. To work with content, or with a user's own keys and connected apps,
+call REST with that user's key:
 
 ```sh
-export YAP_URL=https://yap.example.com
-export YAP_KEY=yk_...                   # a key minted on that instance
-yap spaces list
-
-yap --url https://yap.example.com --key yk_... api GET /v1/spaces   # one-shot
+curl -H "Authorization: Bearer $YAP_USER_KEY" http://localhost:8787/v1/spaces
 ```
 
-The key is any access key from the remote instance (`yap keys create` there,
-or the one printed by `yap user create`). Remote mode is deliberately
-stateless and strict: the local `.env` and `.yap/` are never read (a
-credential never travels to a host it wasn't given for), sysadmin-lane
-commands (`users …`, `user create`, `api --sysadmin`) refuse and must run on
-the instance host, and lifecycle commands (`start`, `logs`, `upgrade`, …)
-refuse rather than silently ignoring the flag. A remote health check is just
-`yap api GET /health`.
+Earlier versions also let the CLI act as a user. The commands that did
+(`yap spaces`, `bundles`, `items`, `keys`, `connections`), remote mode
+(`--url`/`--key`) and `yap user create --save` now answer with one line
+saying where the work went, and exit 1; they go entirely at 1.0. `--sysadmin`
+on `yap api` is accepted and ignored until then. `YAP_URL` and `YAP_KEY` are
+ignored. A key saved by `--save` in `.yap/credentials.json` is left in place
+and `yap status` points it out: delete it, and revoke the key if nothing else
+uses it.
 
 Three ways to run an instance, by how much you need it to survive:
 
@@ -453,8 +450,8 @@ may do is the user's grants intersected with the mask; it never adds
 anything. The scope is set when the key is created and cannot change:
 
 ```sh
-yap keys create agent --role member
-yap api POST /v1/keys '{"name": "reader", "scope": {"role": "read-only"}}'
+curl -H "Authorization: Bearer $YAP_USER_KEY" -H "content-type: application/json" \
+  -d '{"name": "agent", "scope": {"role": "member"}}' http://localhost:8787/v1/keys
 ```
 
 A scope limits what a key can do, never where: `spaces` and `bundles` are
@@ -532,9 +529,9 @@ people only ever log in through their provider:
   made after a provider login stay. Users a provider login creates (sign-up,
   or a claimed invite) have it on; the sysadmin clears it to give one a key.
 
-The CLI can only connect with an access key, so it cannot reach an instance or
-an account where keys are switched off; it says so instead of a bare `401`.
-How it works: [docs/key-login.md](docs/key-login.md).
+Neither switch touches the CLI: it holds only the sysadmin key, so
+`yap user create` and `yap api` work the same, and `yap user create` reports
+a user created without a key. How it works: [docs/key-login.md](docs/key-login.md).
 
 ## OAuth (connecting apps)
 

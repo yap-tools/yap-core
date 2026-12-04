@@ -244,7 +244,7 @@ again. The provider's own session makes that a quick redirect.
 A user a provider login created or claimed is set to **provider login only**
 ([key-login.md](key-login.md)): their access keys are refused and none can be
 made for them, and claiming an invite deletes the OAuth grants the invite's
-keys had authorized. To give such a user a key, for the CLI say, the sysadmin
+keys had authorized. To give such a user a key, for a script calling REST say, the sysadmin
 clears the flag (`PATCH /v1/users/:id {"providerLoginOnly": false}`) and then
 issues one.
 
