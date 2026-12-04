@@ -24,12 +24,23 @@ export interface ResolvedTarget {
   argv: string[];
 }
 
+export function isHelpFlag(arg: string | undefined): boolean {
+  return arg === "--help" || arg === "-h";
+}
+
 /** Pull `--name <v>` / `--name=<v>` out of argv wherever it appears. */
 function extractFlag(argv: string[], name: string): string | undefined {
   let value: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? "";
     if (arg === `--${name}`) {
+      // A help flag is never a value: leave it for dispatch, which prints help
+      // instead of running the command. A help request also forgives a
+      // missing value.
+      if (isHelpFlag(argv[i + 1]) || (argv[i + 1] === undefined && argv.some(isHelpFlag))) {
+        argv.splice(i--, 1);
+        continue;
+      }
       value = argv[i + 1];
       if (value === undefined) throw new CliError(`--${name} requires a value`);
       argv.splice(i--, 2);

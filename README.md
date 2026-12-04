@@ -100,7 +100,9 @@ npx skills add yap-tools/yap-core
 
 Everything after bootstrap goes through the instance's HTTP API — the CLI
 never touches the database, so it has exactly the authority of the credential
-it presents. Run commands from inside the instance directory:
+it presents. Run commands from inside the instance directory. `yap help` lists
+them all; `yap help <command>` (or `yap <command> --help`) shows one without
+running it:
 
 ```sh
 yap status                      # pid, health, server version
