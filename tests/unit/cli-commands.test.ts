@@ -113,10 +113,19 @@ describe("command table", () => {
       "driver add <spec>",
       "driver remove <name>",
       "driver list",
-      "user create <name> [--email <address>]",
+      "users create <name> [--email <a>] [--external-id <x>] [--provider-login-only] [--deny <cap,cap>]",
       "api <METHOD> </path> [body|-]",
-      "users list [--json]",
-      "users delete <id>",
+      "users list [--external-id <x>] [--json]",
+      "users show <id>",
+      "users update <id> [--email <a> | --clear-email] [--deny <cap,cap> | --clear-deny]",
+      "users delete <id> --yes",
+      "users keys list <id>",
+      "users keys issue <id> <name> [--role admin|member|read-only]",
+      "users keys revoke <id> <keyId>",
+      "users connections list <id>",
+      "users connections revoke <id> <grantId>",
+      "  user create",
+      "Deprecated: use users create (removed at 1.0)",
       "with the sysadmin key from .env",
       "version",
       "help [command]",
@@ -287,14 +296,15 @@ describe("removed commands and flags", () => {
   it("refuse user create --save without creating a user", async () => {
     const api = await recordingServer();
     try {
-      const r = await yap(["user", "create", "ada", "--save"], instanceFor(api.url));
-      expect(r).toEqual({
-        code: 1,
-        stdout: "",
-        stderr:
-          "yap: --save was removed: the CLI no longer acts as a user. " +
-          "Give the printed key to the person's MCP or REST client.\n",
-      });
+      for (const args of [["user", "create", "ada"], ["users", "create", "ada"], ["users", "create", "--help"]]) {
+        expect(await yap([...args, "--save"], instanceFor(api.url))).toEqual({
+          code: 1,
+          stdout: "",
+          stderr:
+            "yap: --save was removed: the CLI no longer acts as a user. " +
+            "Give the printed key to the person's MCP or REST client.\n",
+        });
+      }
       expect(api.seen).toEqual([]);
     } finally {
       await api.close();
@@ -335,6 +345,45 @@ describe("yap api", () => {
     } finally {
       await api.close();
     }
+  });
+});
+
+describe("yap user create, the deprecated alias", () => {
+  const WARNING = 'yap: "yap user create" is now "yap users create" (deprecated alias, removed at 1.0)\n';
+
+  it("warns in one stderr line, then runs users create", async () => {
+    const api = await recordingServer();
+    try {
+      const dir = instanceFor(api.url);
+      // The stand-in's answer names no user, so the command fails after its request.
+      const r = await yap(["user", "create", "ada"], dir);
+      expect(r.stderr.startsWith(WARNING)).toBe(true);
+      expect(api.seen).toEqual([{ method: "POST", url: "/v1/users", auth: "Bearer yap_sys_test" }]);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("stands for create only", async () => {
+    const api = await recordingServer();
+    try {
+      const dir = instanceFor(api.url);
+      for (const args of [["user"], ["user", "list"], ["user", "delete", "u1", "--yes"]]) {
+        const r = await yap(args, dir);
+        expect({ args, code: r.code }).toEqual({ args, code: 1 });
+        expect(r.stderr).toMatch(/^yap: usage: yap users create <name> .*\n$/);
+      }
+      expect(api.seen).toEqual([]);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("shows only the create form as its help", () => {
+    const help = renderCommandHelp(findCommand("user")!);
+    expect(help).toContain('"yap user create" is deprecated: use "yap users create"');
+    expect(help).toContain("yap users create <name>");
+    expect(help).not.toContain("users delete");
   });
 });
 

@@ -13,7 +13,7 @@ import { cmdBackup, cmdRestore } from "./backup.js";
 import { cmdDriver } from "./driver.js";
 import { cmdLogs, cmdServe, cmdStart, cmdStatus, cmdStop } from "./lifecycle.js";
 import { cmdPreflight } from "./preflight.js";
-import { cmdApi, cmdUserCreate, cmdUsers } from "./resources.js";
+import { cmdApi, cmdUsers, refuseSave, USERS_COMMANDS } from "./resources.js";
 import { cmdCreate, cmdDaemon, cmdInit, cmdUpgrade } from "./setup.js";
 import { isHelpFlag, type Target } from "./target.js";
 
@@ -53,12 +53,15 @@ export interface Command extends Named {
   group?: Group;
   usage: UsageLine[];
   summary: string;
+  /** Throws for a removed flag, so it answers with one line: no help, no deprecation warning. */
+  refuse?(argv: string[]): void;
   run(argv: string[], context: Context): unknown;
 }
 
 /** An old name: warns on stderr, then runs its replacement. */
 export interface DeprecatedCommand extends Named {
-  deprecated: { replacement: string; removeAt: "1.0" };
+  /** `subcommand`: the only one the old name stood for, as in `user create`. */
+  deprecated: { replacement: string; subcommand?: string; removeAt: "1.0" };
   removed?: undefined;
 }
 
@@ -72,8 +75,6 @@ export interface RemovedCommand extends Named {
 }
 
 export type Entry = Command | DeprecatedCommand | RemovedCommand;
-
-const USER_CREATE = "user create <name> [--email <address>]";
 
 /**
  * The user lane's resource commands, removed: the CLI is the operator's tool,
@@ -117,7 +118,7 @@ export const COMMANDS: Entry[] = [
     name: "create",
     group: "Instance",
     usage: [{ form: "create <dir> [--user n] [--version v|branch] [--port n]" }],
-    summary: "mkdir + init + start + user create, in one go",
+    summary: "mkdir + init + start + users create, in one go",
     run: (argv) => cmdCreate(argv),
   },
   {
@@ -216,23 +217,13 @@ export const COMMANDS: Entry[] = [
     summary: "Manage this instance's driver packages",
     run: (argv, { dir }) => cmdDriver(dir, argv),
   },
-  {
-    name: "user",
-    group: "Manage",
-    usage: [{ form: USER_CREATE }],
-    summary:
-      "Create a user; prints their access key once and the MCP and REST addresses to connect " +
-      "with. Nothing is saved",
-    run: (argv, { target }) => {
-      if (argv[0] !== "create") throw new CliError(`usage: yap ${USER_CREATE}`);
-      return cmdUserCreate(target, argv.slice(1));
-    },
-  },
+  { name: "user", deprecated: { replacement: "users", subcommand: "create", removeAt: "1.0" } },
   {
     name: "users",
     group: "Manage",
-    usage: [{ form: "users list [--json]" }, { form: "users delete <id>" }],
-    summary: "List and delete users",
+    usage: Object.values(USERS_COMMANDS),
+    summary: "Manage users, their access keys and connected apps",
+    refuse: refuseSave,
     run: (argv, { target }) => cmdUsers(target, argv),
   },
   {
@@ -308,6 +299,20 @@ function wrap(text: string, width: number): string[] {
   return lines;
 }
 
+/** The name a deprecated entry stands under, and the one to type instead. */
+function renamed(entry: DeprecatedCommand): { from: string; to: string } {
+  const { replacement, subcommand } = entry.deprecated;
+  const words = subcommand ? ` ${subcommand}` : "";
+  return { from: entry.name + words, to: replacement + words };
+}
+
+/** The forms of the replacement that a deprecated entry still reaches. */
+function reachableUsage(entry: Entry, command: Command): UsageLine[] {
+  if (!entry.deprecated?.subcommand) return command.usage;
+  const prefix = `${renamed(entry).to} `;
+  return command.usage.filter((u) => u.form.startsWith(prefix));
+}
+
 /** `  form    description`, the description wrapped in its own column. */
 function row(form: string, text: string): string[] {
   const head = `  ${form}`;
@@ -330,9 +335,7 @@ export function renderHelp(): string {
     [heading, ...live.filter((c) => c.group === group).flatMap(rows)].join("\n"),
   );
   const deprecated = COMMANDS.flatMap((c) =>
-    c.deprecated
-      ? row(c.name, `Deprecated: use ${c.deprecated.replacement} (removed at ${c.deprecated.removeAt})`)
-      : [],
+    c.deprecated ? row(renamed(c).from, `Deprecated: use ${renamed(c).to} (removed at ${c.deprecated.removeAt})`) : [],
   );
   const removed = COMMANDS.filter((c) => c.removed).map((c) => c.name);
   const removedRow = row(
@@ -350,15 +353,18 @@ export function renderHelp(): string {
 
 export function renderCommandHelp(entry: Entry, dir?: string): string {
   const command = resolveEntry(entry, dir);
-  const forms = command.usage.flatMap((u) => [
+  const usage = reachableUsage(entry, command);
+  const forms = usage.flatMap((u) => [
     `  yap ${u.form}`,
     ...(u.note ? wrap(u.note, WIDTH - 6).map((l) => `      ${l}`) : []),
   ]);
   const aliases = command.aliases ? [`Also: ${command.aliases.join(", ")}`] : [];
   const notice = entry.deprecated
-    ? [`"yap ${entry.name}" is deprecated: use "yap ${command.name}" (removed at ${entry.deprecated.removeAt}).`, ""]
+    ? [`"yap ${renamed(entry).from}" is deprecated: use "yap ${renamed(entry).to}" (removed at ${entry.deprecated.removeAt}).`, ""]
     : [];
-  return [...notice, "Usage:", ...forms, "", ...wrap(command.summary, WIDTH), ...aliases].join("\n");
+  // A narrowed alias shows one form, whose note already says what it does.
+  const summary = entry.deprecated?.subcommand ? [] : ["", ...wrap(command.summary, WIDTH)];
+  return [...notice, "Usage:", ...forms, ...summary, ...aliases].join("\n");
 }
 
 /**
@@ -372,15 +378,18 @@ export async function dispatch(argv: string[], context: Context): Promise<void> 
   const [name = "serve", ...rest] = argv;
   const entry = lookup(name);
   const command = resolveEntry(entry, context.dir);
+  command.refuse?.(rest);
   if (rest.some(isHelpFlag)) {
     console.log(renderCommandHelp(entry));
     return;
   }
   if (entry.deprecated) {
-    console.error(
-      `yap: "yap ${entry.name}" is now "yap ${command.name}" ` +
-        `(deprecated alias, removed at ${entry.deprecated.removeAt})`,
-    );
+    const { subcommand, removeAt } = entry.deprecated;
+    if (subcommand && rest[0] !== subcommand) {
+      throw new CliError(`usage: yap ${reachableUsage(entry, command)[0]!.form}`);
+    }
+    const { from, to } = renamed(entry);
+    console.error(`yap: "yap ${from}" is now "yap ${to}" (deprecated alias, removed at ${removeAt})`);
   }
   await command.run(rest, context);
 }

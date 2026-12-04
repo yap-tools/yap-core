@@ -86,7 +86,7 @@ describe("packed CLI (yap-cli.tgz)", () => {
     mkdirSync(dir);
     writeFileSync(join(dir, ".env"), `YAP_BASE_URL=${app.baseUrl}\nYAP_SYSADMIN_KEY=${TEST_SYSADMIN_KEY}\n`);
 
-    const created = await yap(["user", "create", "Packed"], dir);
+    const created = await yap(["users", "create", "Packed"], dir);
     expect(created.stderr).toBe("");
     expect(created.code).toBe(0);
     expect(created.stdout).toContain(`  MCP  ${app.baseUrl}/mcp  (Authorization: Bearer <key>)`);

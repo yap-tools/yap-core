@@ -80,8 +80,9 @@ flag, stops an open MCP session on its next request.
 ## The CLI
 
 The CLI holds only the sysadmin key from `.env`, which neither switch
-touches, so every CLI command works the same with key login off. `yap user
-create` reports a user created without a key.
+touches, so it keeps working with key login off. Where a user can have no key,
+`yap users create` reports a user created without one and
+`yap users keys issue` passes the server's refusal through.
 
 Code: `src/core/keyLogin.ts` (the refusal and its wording), `src/core/keys.ts`
 (`authenticateKey`, the creation guard), `src/core/users.ts` (the flag and the

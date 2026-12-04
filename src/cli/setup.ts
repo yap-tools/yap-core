@@ -67,7 +67,7 @@ export async function cmdInit(dir: string, argv: string[]): Promise<void> {
   console.log("");
   console.log("Next steps:");
   console.log("  yap start                 # serve this instance in the background");
-  console.log("  yap user create <name>    # create a user; prints the key to give the person's MCP or REST client");
+  console.log("  yap users create <name>   # create a user; prints the key to give the person's MCP or REST client");
 }
 
 /**

@@ -64,21 +64,24 @@ npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/ya
 **An instance is a directory.** One-shot setup:
 
 ```sh
-yap create my-yap --user ada      # mkdir + init + start + user create
+yap create my-yap --user ada      # mkdir + init + start + users create
 ```
 
-Or stepwise, from inside the directory: `yap init` (writes `.env` with generated sysadmin + master keys — printed once; vendors the server into the directory at the latest release, `--version vX.Y.Z` to pin, `--port n` to change 8787) → `yap start` → `yap user create ada`.
+Or stepwise, from inside the directory: `yap init` (writes `.env` with generated sysadmin + master keys — printed once; vendors the server into the directory at the latest release, `--version vX.Y.Z` to pin, `--port n` to change 8787) → `yap start` → `yap users create ada`.
 
-`yap user create` **prints the user's access key once**, with the MCP (`<baseUrl>/mcp`) and REST (`<baseUrl>/v1`) addresses — that key is the credential to give MCP/REST clients. Nothing is saved. The user mints more keys over REST with that key (`POST /v1/keys`); the operator can issue one for any user (`yap api POST /v1/users/<id>/keys '{"name"}'`). `--email <address>` records an email on the user, which invites them: when the operator configured a login provider (`YAP_OIDC_*`, see the repo's `docs/oidc-login.md`), the first provider login with that address (verified by the provider, or trusted for it) claims the account. An email is unique: an address another user already has is refused (`409`). A role can then be granted to that person by address before they first log in: `grant_role` with `email` (REST `POST …/grants {"email", "capabilities", "effect"}`).
+`yap users create` **prints the user's access key once**, with the MCP (`<baseUrl>/mcp`) and REST (`<baseUrl>/v1`) addresses — that key is the credential to give MCP/REST clients. Nothing is saved. The user mints more keys over REST with that key (`POST /v1/keys`); the operator can issue one for any user (`yap users keys issue <id> <name> [--role admin|member|read-only]`). `--email <address>` records an email on the user, which invites them: when the operator configured a login provider (`YAP_OIDC_*`, see the repo's `docs/oidc-login.md`), the first provider login with that address (verified by the provider, or trusted for it) claims the account. An email is unique: an address another user already has is refused (`409`). A role can then be granted to that person by address before they first log in: `grant_role` with `email` (REST `POST …/grants {"email", "capabilities", "effect"}`).
 
-The CLI is the operator's tool: every command runs on the instance host, inside the instance directory, and the only credential it holds is the sysadmin key from `.env`. It never acts as a user. To work with content from a terminal or a script, call REST with a user's access key (`curl -H "Authorization: Bearer $KEY" <baseUrl>/v1/spaces`), from anywhere that reaches the instance. The old user-lane commands (`yap spaces|bundles|items|keys|connections`), remote mode (`--url`/`--key`) and `user create --save` print one line saying so and exit 1, until 1.0.
+The CLI is the operator's tool: every command runs on the instance host, inside the instance directory, and the only credential it holds is the sysadmin key from `.env`. It never acts as a user. To work with content from a terminal or a script, call REST with a user's access key (`curl -H "Authorization: Bearer $KEY" <baseUrl>/v1/spaces`), from anywhere that reaches the instance. The old user-lane commands (`yap spaces|bundles|items|keys|connections`), remote mode (`--url`/`--key`) and `users create --save` print one line saying so and exit 1, until 1.0.
 
 | Need | Command |
 |---|---|
 | Foreground / detached / supervised | `yap serve` / `yap start`+`stop` / `yap daemon install` |
 | Survive reboots | `yap daemon install` — writes a systemd unit (Linux) or launchd LaunchAgent (macOS, starts at login) and prints the activation commands to run. Do not hand-roll one. Run `yap stop` first so the port is free. |
 | Health, logs, version bump | `yap status`, `yap logs -f`, `yap upgrade [version]` — checks the target against the data first and stops, changing nothing, if it could not start; `yap upgrade --check` only checks |
-| Sysadmin API call from the instance dir | `yap api GET /v1/users` — passthrough with the sysadmin key; content routes refuse it |
+| Find users and their ids | `yap users list [--external-id x]`, `yap users show <id>` |
+| Add, change, remove a user | `yap users create <name> [--email a] [--external-id x] [--provider-login-only] [--deny cap,cap]`; `yap users update <id> [--email a \| --clear-email] [--deny cap,cap \| --clear-deny] [--provider-login-only true\|false]`; `yap users delete <id> --yes` |
+| A user's keys and connected apps, as operator | `yap users keys list\|issue\|revoke <id> …`, `yap users connections list\|revoke <id> …` |
+| Any other sysadmin call | `yap api <METHOD> </path> [body]` — raw passthrough with the sysadmin key; content routes refuse it |
 | Content or a user's own keys from a terminal | REST with that user's key: `curl -H "Authorization: Bearer $KEY" <baseUrl>/v1/spaces` |
 
 ## Gotchas
@@ -86,7 +89,7 @@ The CLI is the operator's tool: every command runs on the instance host, inside 
 | Trap | Reality |
 |---|---|
 | Inventing endpoints (`/v1/notes`, `/v1/todos`) | Only the tree resources exist — see reference.md |
-| Using the sysadmin key as a user credential | Rejected. It is the operator credential: it provisions users and manages their access keys (`yap user create`, `yap api`), and never reads or writes content |
+| Using the sysadmin key as a user credential | Rejected. It is the operator credential: it provisions users and manages their access keys (`yap users`, `yap api`), and never reads or writes content |
 | Showing `item://<id>` / `file://<id>` values to users | Opaque references — resolve them first (get items / `GET /v1/files/<id>/link`); driver-internal file reads use `ctx.reader.readFile` only when the driver declares `reads.files`; driver item reads use `ctx.reader.getItems` only when it declares `reads.items`; driver item write-backs use `ctx.writer.createItems` / `ctx.writer.updateItems` only when it declares `writes.items`; driver file write-backs use `ctx.writer.writeFile` only when it declares `writes.files` |
 | Putting a password, token or API-key header into a service over MCP | Refused. `create_service` / `update_service` take settings only; call `secret_request` and give the user its form (widget or `origin_url`), so the secret goes from them straight to the server (they save it with their own full access key). Never ask the user to paste a secret into the chat. `get_service` shows `secretsSet`, never a value |
 | Running a service an agent just wrote over MCP | Refused until a person approves it (`approved: false` in listings). Enter its secrets, then call `approval_request` and give the user its page (widget or `origin_url`); they approve with their own access key. Changing its params, pins, actions or settings over MCP turns it off again; a REST write of the config with a full key approves it (with a scoped key it waits). Never ask the user for an access key in the chat |
