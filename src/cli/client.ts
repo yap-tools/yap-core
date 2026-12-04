@@ -29,7 +29,7 @@ export async function apiRequest(
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new CliError(`could not reach ${baseUrl} — is the instance running? (\`yap start\`)`);
+    throw new CliError(`could not reach ${baseUrl} — is the instance running? (\`yap start\`)`, "unreachable");
   }
   const text = await res.text();
   let parsed: unknown = text;
@@ -43,11 +43,19 @@ export async function apiRequest(
   return { status: res.status, body: parsed };
 }
 
+/**
+ * The `api` error for a failed answer: the API's own message, and in its
+ * details the HTTP status and the API's own error code (null if it gave none).
+ */
+export function apiError(res: ApiResult): CliError {
+  const error = (res.body as { error?: { message?: unknown; code?: unknown } } | undefined)?.error;
+  const message = typeof error?.message === "string" ? error.message : `request failed with status ${res.status}`;
+  const code = typeof error?.code === "string" ? error.code : null;
+  return new CliError(message, "api", { status: res.status, code });
+}
+
 /** Unwrap a 2xx body or throw the API's own error message. */
 export function requireOk(res: ApiResult): unknown {
   if (res.status >= 200 && res.status < 300) return res.body;
-  const message =
-    (res.body as { error?: { message?: string } } | undefined)?.error?.message ??
-    `request failed with status ${res.status}`;
-  throw new CliError(message);
+  throw apiError(res);
 }

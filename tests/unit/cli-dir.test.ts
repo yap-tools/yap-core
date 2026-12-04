@@ -188,7 +188,7 @@ describe("yap create", () => {
       ["--dir=missing", "create", "new"],
     ]) {
       expect(await yap(args, cwd)).toEqual({
-        code: 1,
+        code: 2,
         stdout: "",
         stderr: "yap: yap create takes its directory as an argument\n",
       });

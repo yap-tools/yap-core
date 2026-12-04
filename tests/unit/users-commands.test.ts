@@ -6,6 +6,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setJsonMode } from "../../src/cli/output.js";
 import { cmdUsers } from "../../src/cli/resources.js";
 import type { Target } from "../../src/cli/target.js";
 
@@ -112,10 +113,22 @@ describe("yap users list", () => {
     expect(printed()).toBe("(none)");
   });
 
-  it("--json prints every page's rows", async () => {
+  it("under --json prints every page's rows as one document", async () => {
     replies = [{ body: { data: [ADA], nextCursor: "c2" } }, { body: { data: [ADA], nextCursor: null } }];
-    await users("--json", "list");
-    expect(JSON.parse(printed())).toEqual({ data: [ADA, ADA], nextCursor: null });
+    const written: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    // The entry sets this from the global flag; cmdUsers never sees --json.
+    setJsonMode(true);
+    try {
+      await users("list");
+    } finally {
+      setJsonMode(false);
+    }
+    expect(printed()).toBe("");
+    expect(JSON.parse(written.join(""))).toEqual({ data: [ADA, ADA], nextCursor: null });
   });
 
   it("keeps control characters from a name out of the terminal", async () => {

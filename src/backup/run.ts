@@ -2,21 +2,24 @@
  * In-process implementations of `yap backup` / `yap restore`, executed inside
  * the vendored server package (or a repo checkout) where the server's
  * dependencies exist. Loads the instance env exactly like serve() does.
+ * Results print as text, or as one JSON document under `--json` (see
+ * cli/output.ts).
  */
-import { createWriteStream, existsSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { createWriteStream, existsSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
 
 import { createBlobStore } from "../blob/index.js";
 import { resolveEnvFile } from "../instance/env.js";
-import { CliError } from "../instance/errors.js";
+import { emit, print, say } from "../cli/output.js";
+import { CliError, usageError } from "../instance/errors.js";
 import { runningPid } from "../instance/proc.js";
 import { ConfigError, loadConfig, type YapConfig } from "../config.js";
 import { createDb } from "../db/index.js";
-import { backupToSink } from "./auto.js";
+import { storeBackup } from "./auto.js";
 import { exportBackup } from "./export.js";
 import { parseArchiveName, readManifest, type BackupTrigger } from "./format.js";
 import { importArchive } from "./import.js";
@@ -29,7 +32,10 @@ function loadEnvAndConfig(): YapConfig {
     return loadConfig();
   } catch (err) {
     if (err instanceof ConfigError) {
-      throw new CliError(`${err.message} — run this from an instance directory, or pass --dir (see \`yap init\`)`);
+      throw new CliError(
+        `${err.message} — run this from an instance directory, or pass --dir (see \`yap init\`)`,
+        "not_found",
+      );
     }
     throw err;
   }
@@ -39,32 +45,49 @@ function yapVersion(): string {
   return (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
 }
 
+/** What one backup wrote: a file (`path`) or an archive in the sink (`sink`). */
+export type BackupResult = { name: string; size: number } & ({ path: string } | { sink: string });
+
+/** `yap backup [list] [--out <path>]`. */
 export async function runBackup(dir: string, argv: string[]): Promise<void> {
+  const { positionals } = parseArgs({
+    args: argv,
+    options: { out: { type: "string" }, trigger: { type: "string" } },
+    allowPositionals: true,
+  });
+  if (positionals[0] === "list" && positionals.length === 1) {
+    const config = loadEnvAndConfig();
+    const sink = await createBackupSink(config.backup.sink);
+    const entries = await sink.list();
+    const data = entries.map((e) => ({ name: e.name, trigger: parseArchiveName(e.name)!.trigger, bytes: e.bytes ?? null }));
+    if (data.length === 0) print(`no backups in ${sink.describe()}`);
+    for (const e of data) print(`${e.name}  (${e.trigger}${e.bytes ? `, ${e.bytes} bytes` : ""})`);
+    emit({ data });
+    return;
+  }
+  const { result, line } = await takeBackup(dir, argv);
+  print(line);
+  emit(result);
+}
+
+/**
+ * Takes one backup and says what it wrote, as data and as the line a person
+ * reads. It prints nothing of its own but warnings: `yap backup` prints the
+ * result, and `upgrade` (running as the vendored server itself) reports the
+ * line as progress.
+ */
+export async function takeBackup(dir: string, argv: string[]): Promise<{ result: BackupResult; line: string }> {
   const { values, positionals } = parseArgs({
     args: argv,
     options: { out: { type: "string" }, trigger: { type: "string" } },
     allowPositionals: true,
   });
+  if (positionals.length > 0) throw usageError("usage: yap backup [list] [--out <path>]");
   const config = loadEnvAndConfig();
-
-  if (positionals[0] === "list") {
-    const sink = await createBackupSink(config.backup.sink);
-    const entries = await sink.list();
-    if (entries.length === 0) {
-      console.log(`no backups in ${sink.describe()}`);
-      return;
-    }
-    for (const e of entries) {
-      const parsed = parseArchiveName(e.name)!;
-      console.log(`${e.name}  (${parsed.trigger}${e.bytes ? `, ${e.bytes} bytes` : ""})`);
-    }
-    return;
-  }
-  if (positionals.length > 0) throw new CliError("usage: yap backup [list] [--out <path>]");
 
   const trigger = (values.trigger ?? "manual") as BackupTrigger;
   if (!["manual", "pre-migration", "pre-upgrade", "scheduled"].includes(trigger)) {
-    throw new CliError(`unknown backup trigger ${JSON.stringify(values.trigger)}`);
+    throw usageError(`unknown backup trigger ${JSON.stringify(values.trigger)}`);
   }
   const db = await createDb(config.db);
   try {
@@ -76,18 +99,24 @@ export async function runBackup(dir: string, argv: string[]): Promise<void> {
       const out = isAbsolute(values.out) ? values.out : resolve(dir, values.out);
       const manifest = await exportBackup({ db, blob, trigger, yapVersion: yapVersion(), outPath: out });
       const rows = Object.values(manifest.tables).reduce((a, b) => a + b, 0);
-      console.log(`backup written: ${out} (${rows} rows, ${manifest.blobs.count} blobs)`);
       for (const w of manifest.warnings) console.error(`warning: ${w}`);
-    } else {
-      const sink = await createBackupSink(config.backup.sink);
-      const name = await backupToSink({ db, blob, sink, yapVersion: yapVersion() }, trigger);
-      console.log(`backup written: ${name} → ${sink.describe()}`);
+      return {
+        result: { name: basename(out), path: out, size: statSync(out).size },
+        line: `backup written: ${out} (${rows} rows, ${manifest.blobs.count} blobs)`,
+      };
     }
+    const sink = await createBackupSink(config.backup.sink);
+    const { name, bytes } = await storeBackup({ db, blob, sink, yapVersion: yapVersion() }, trigger);
+    return {
+      result: { name, sink: sink.describe(), size: bytes },
+      line: `backup written: ${name} → ${sink.describe()}`,
+    };
   } finally {
     await db.close();
   }
 }
 
+/** `yap restore`; its result says which archive was restored (`restored`) and where it came from (`from`). */
 export async function runRestore(dir: string, argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -110,6 +139,7 @@ export async function runRestore(dir: string, argv: string[]): Promise<void> {
   try {
     // Resolve the archive to a local file: a sink name / --latest, or a path.
     let archivePath: string;
+    let from: string;
     if (values.latest || (ref && parseArchiveName(ref))) {
       const sink = await createBackupSink(config.backup.sink);
       const entries = await sink.list();
@@ -117,19 +147,22 @@ export async function runRestore(dir: string, argv: string[]): Promise<void> {
       if (!name || !entries.some((e) => e.name === name)) {
         throw new CliError(
           values.latest ? `no backups in ${sink.describe()}` : `no backup named ${name} in ${sink.describe()}`,
+          "not_found",
         );
       }
       archivePath = join(work, name);
+      from = sink.describe();
       await pipeline(await sink.read(name), createWriteStream(archivePath));
     } else if (ref) {
       archivePath = isAbsolute(ref) ? ref : resolve(dir, ref);
-      if (!existsSync(archivePath)) throw new CliError(`no such archive: ${archivePath}`);
+      if (!existsSync(archivePath)) throw new CliError(`no such archive: ${archivePath}`, "not_found");
+      from = archivePath;
     } else {
-      throw new CliError("usage: yap restore <name|path> | yap restore --latest  [--force]");
+      throw usageError("usage: yap restore <name|path> | yap restore --latest  [--force]");
     }
 
     const manifest = await readManifest(archivePath);
-    console.log(
+    say(
       `restoring ${manifest.createdAt} ${manifest.trigger} backup ` +
         `(schema index ${manifest.db.migrationIndex}, from ${manifest.db.dialect})`,
     );
@@ -178,7 +211,8 @@ export async function runRestore(dir: string, argv: string[]): Promise<void> {
       throw err;
     }
     for (const m of aside) rmSync(m.to, { recursive: true, force: true });
-    console.log("restore complete — start the server to migrate forward to the current schema");
+    print("restore complete — start the server to migrate forward to the current schema");
+    emit({ restored: basename(archivePath), from });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

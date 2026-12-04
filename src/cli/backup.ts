@@ -5,19 +5,19 @@
  * paths fail there with the same guidance as serve.
  */
 import { CliError } from "../instance/errors.js";
-import { execInServer } from "../instance/server.js";
+import { delegate } from "./delegate.js";
 
 async function inProcess(): Promise<typeof import("../backup/run.js")> {
   try {
     return await import("../backup/run.js");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw err;
-    throw new CliError("no server installed here — `yap init` first (instances vendor their own server)");
+    throw new CliError("no server installed here — `yap init` first (instances vendor their own server)", "not_found");
   }
 }
 
 export async function cmdBackup(dir: string, argv: string[]): Promise<void> {
-  const r = await execInServer(dir, ["backup", ...argv]);
+  const r = await delegate(dir, ["backup", ...argv]);
   if (r.status === "ran") {
     if (r.code !== 0) process.exit(r.code);
     return;
@@ -26,7 +26,7 @@ export async function cmdBackup(dir: string, argv: string[]): Promise<void> {
 }
 
 export async function cmdRestore(dir: string, argv: string[]): Promise<void> {
-  const r = await execInServer(dir, ["restore", ...argv]);
+  const r = await delegate(dir, ["restore", ...argv]);
   if (r.status === "ran") {
     if (r.code !== 0) process.exit(r.code);
     return;

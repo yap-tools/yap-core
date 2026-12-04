@@ -129,13 +129,30 @@ then behaves as if run from inside it, so a relative path in an argument
 instance directory. `yap create <dir>` takes its directory as an argument: it
 refuses `--dir` and ignores `YAP_DIR`.
 
+### Scripting and agents
+
+Every command takes `--json`, anywhere on the line like `--dir`. stdout then
+holds exactly one JSON document, the command's result, and nothing else.
+Progress (`checking …`, `backing up …`, `restarting …`, npm's install output)
+and notes go to stderr. A failure leaves stdout empty and prints one line on
+stderr, `{"error":{"code","message","details"?}}`, where `code` is one of
+`usage`, `not_found`, `not_running`, `unreachable`, `refused`, `api` (the
+instance answered with an error: `details` carries the HTTP `status` and the
+API's own `code`) or `failed`. Exit codes, with or without `--json`: 0
+success, 1 failure, 2 usage error (bad or missing arguments, an unknown
+command or flag). `serve` and `logs -f` refuse `--json`. `backup`, `restore`,
+`driver` and `preflight` run inside the instance's installed server, so their
+`--json` needs that server on this version or later (`yap upgrade`). The
+shape each command prints is listed in
+[skills/yap/reference.md](skills/yap/reference.md#cli).
+
 ### Users
 
 `yap users` is the operator's account surface. `<id>` is the user id that
 `yap users list` prints:
 
 ```sh
-yap users list                  # every user; --external-id <x> finds one, --json for raw
+yap users list                  # every user; --external-id <x> finds one
 yap users show <id>
 yap users create ada --email ada@example.com   # also --external-id, --provider-login-only, --deny
 yap users update <id> --deny manage_keys       # restrict an account; --clear-deny lifts it
@@ -171,7 +188,7 @@ curl -H "Authorization: Bearer $YAP_USER_KEY" http://localhost:8787/v1/spaces
 Earlier versions also let the CLI act as a user. The commands that did
 (`yap spaces`, `bundles`, `items`, `keys`, `connections`), remote mode
 (`--url`/`--key`) and `yap users create --save` now answer with one line
-saying where the work went, and exit 1; they go entirely at 1.0. `--sysadmin`
+saying where the work went, and exit 2 (a usage error); they go entirely at 1.0. `--sysadmin`
 on `yap api` is accepted and ignored until then. `YAP_URL` and `YAP_KEY` are
 ignored. A key saved by `--save` in `.yap/credentials.json` is left in place
 and `yap status` points it out: delete it, and revoke the key if nothing else

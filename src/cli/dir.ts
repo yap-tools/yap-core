@@ -6,7 +6,7 @@
  */
 import { resolve } from "node:path";
 
-import { CliError } from "../instance/errors.js";
+import { CliError, usageError } from "../instance/errors.js";
 import { findCommand } from "./commands.js";
 
 type Env = Record<string, string | undefined>;
@@ -25,7 +25,7 @@ export function extractDirFlag(argv: string[]): { argv: string[]; dir: string | 
       continue;
     }
     // A following flag is not a path (`--dir=-x` names a directory called -x).
-    if (!value || (arg === "--dir" && value.startsWith("-"))) throw new CliError("--dir needs a path");
+    if (!value || (arg === "--dir" && value.startsWith("-"))) throw usageError("--dir needs a path");
     dir = value;
   }
   return { argv: rest, dir };
@@ -37,7 +37,7 @@ function enter(path: string, hint: string): void {
     process.chdir(path);
   } catch (err) {
     const { code, message } = err as NodeJS.ErrnoException;
-    if (code === "ENOENT" || code === "ENOTDIR") throw new CliError(`no such directory: ${path}${hint}`);
+    if (code === "ENOENT" || code === "ENOTDIR") throw new CliError(`no such directory: ${path}${hint}`, "not_found");
     throw new CliError(`cannot use directory ${path}: ${message}`);
   }
 }
@@ -60,7 +60,7 @@ export function enterInstanceDir(argv: string[], env: Env = process.env): { argv
   const name = flag.argv[0];
   const command = name === undefined ? undefined : findCommand(name);
   if (command && "takesDirectory" in command) {
-    if (flag.dir !== undefined) throw new CliError(`yap ${command.name} takes its directory as an argument`);
+    if (flag.dir !== undefined) throw usageError(`yap ${command.name} takes its directory as an argument`);
     named = undefined;
   }
   if (named) enter(resolve(named), name === "init" ? " (mkdir it first, or use `yap create <dir>`)" : "");

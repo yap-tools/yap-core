@@ -115,7 +115,8 @@ describe("command table", () => {
       "driver list",
       "users create <name> [--email <a>] [--external-id <x>] [--provider-login-only] [--deny <cap,cap>]",
       "api <METHOD> </path> [body|-]",
-      "users list [--external-id <x>] [--json]",
+      "users list [--external-id <x>]",
+      "--json",
       "users show <id>",
       "users update <id> [--email <a> | --clear-email] [--deny <cap,cap> | --clear-deny]",
       "users delete <id> --yes",
@@ -196,11 +197,11 @@ describe("yap help", () => {
 });
 
 describe("yap with an unknown command", () => {
-  it("exits 1 with one stderr line and no help dump", async () => {
+  it("exits 2 (usage) with one stderr line and no help dump", async () => {
     const dir = tempDir();
     for (const args of [["nope"], ["nope", "--help"], ["help", "nope"]]) {
       expect(await yap(args, dir)).toEqual({
-        code: 1,
+        code: 2,
         stdout: "",
         stderr: 'yap: unknown command "nope" (see yap help)\n',
       });
@@ -237,20 +238,22 @@ function instanceFor(baseUrl: string): string {
 }
 
 describe("removed commands and flags", () => {
-  it("answer with one line and exit 1, without a request", async () => {
+  it("answer with one line and exit 2 (usage), without a request", async () => {
     const api = await recordingServer();
     try {
       const dir = instanceFor(api.url);
       for (const name of ["spaces", "bundles", "items", "keys", "connections"]) {
-        for (const args of [[name], [name, "list", "--json"], [name, "--help"], ["help", name]]) {
-          expect(await yap(args, dir)).toEqual({
-            code: 1,
-            stdout: "",
-            stderr:
-              `yap: \`yap ${name}\` was removed: the CLI is for operators. Work with ${name} over ` +
-              `MCP (${api.url}/mcp) or REST (${api.url}/v1) with a user's access key.\n`,
-          });
+        const message =
+          `\`yap ${name}\` was removed: the CLI is for operators. Work with ${name} over ` +
+          `MCP (${api.url}/mcp) or REST (${api.url}/v1) with a user's access key.`;
+        for (const args of [[name], [name, "list"], [name, "--help"], ["help", name]]) {
+          expect(await yap(args, dir)).toEqual({ code: 2, stdout: "", stderr: `yap: ${message}\n` });
         }
+        expect(await yap([name, "list", "--json"], dir)).toEqual({
+          code: 2,
+          stdout: "",
+          stderr: `${JSON.stringify({ error: { code: "usage", message } })}\n`,
+        });
       }
       expect(api.seen).toEqual([]);
     } finally {
@@ -260,7 +263,7 @@ describe("removed commands and flags", () => {
 
   it("leave the base URL out outside an instance directory", async () => {
     expect(await yap(["spaces", "list"], tempDir())).toEqual({
-      code: 1,
+      code: 2,
       stdout: "",
       stderr:
         "yap: `yap spaces` was removed: the CLI is for operators. Work with spaces over " +
@@ -280,7 +283,7 @@ describe("removed commands and flags", () => {
         ["upgrade", "--help", "--url", "https://yap.example"],
       ]) {
         expect(await yap(args, dir)).toEqual({
-          code: 1,
+          code: 2,
           stdout: "",
           stderr:
             "yap: remote mode was removed: run yap on the instance host. " +
@@ -298,7 +301,7 @@ describe("removed commands and flags", () => {
     try {
       for (const args of [["user", "create", "ada"], ["users", "create", "ada"], ["users", "create", "--help"]]) {
         expect(await yap([...args, "--save"], instanceFor(api.url))).toEqual({
-          code: 1,
+          code: 2,
           stdout: "",
           stderr:
             "yap: --save was removed: the CLI no longer acts as a user. " +
@@ -370,7 +373,7 @@ describe("yap user create, the deprecated alias", () => {
       const dir = instanceFor(api.url);
       for (const args of [["user"], ["user", "list"], ["user", "delete", "u1", "--yes"]]) {
         const r = await yap(args, dir);
-        expect({ args, code: r.code }).toEqual({ args, code: 1 });
+        expect({ args, code: r.code }).toEqual({ args, code: 2 });
         expect(r.stderr).toMatch(/^yap: usage: yap users create <name> .*\n$/);
       }
       expect(api.seen).toEqual([]);

@@ -7,11 +7,12 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 
 import { instanceBaseUrl, loadInstanceEnv } from "../instance/env.js";
-import { CliError } from "../instance/errors.js";
+import { usageError } from "../instance/errors.js";
 import { envPath } from "../instance/layout.js";
 import { cmdBackup, cmdRestore } from "./backup.js";
 import { cmdDriver } from "./driver.js";
 import { cmdLogs, cmdServe, cmdStart, cmdStatus, cmdStop } from "./lifecycle.js";
+import { emit, jsonMode, print, refuseArgs, refuseJson } from "./output.js";
 import { cmdPreflight } from "./preflight.js";
 import { cmdApi, cmdUsers, refuseSave, USERS_COMMANDS } from "./resources.js";
 import { cmdCreate, cmdDaemon, cmdInit, cmdUpgrade } from "./setup.js";
@@ -57,6 +58,11 @@ export interface Command extends Named {
   takesDirectory?: true;
   /** Throws for a removed flag, so it answers with one line: no help, no deprecation warning. */
   refuse?(argv: string[]): void;
+  /**
+   * Runs inside the instance's vendored server, which implements `--json`
+   * itself; its help says the flag needs that server at this version or later.
+   */
+  delegated?: true;
   run(argv: string[], context: Context): unknown;
 }
 
@@ -114,7 +120,17 @@ const GLOBAL_OPTIONS = [
     form: "--dir <path>",
     note: "The instance directory, instead of the current one (or set YAP_DIR; the flag wins). Not for create",
   },
+  {
+    form: "--json",
+    note:
+      "Print the result as one JSON document on stdout; progress goes to stderr, and a failure prints " +
+      '{"error":{"code","message"}} on stderr. Not for serve or logs -f. Exit codes: 0 ok, 1 failed, 2 usage',
+  },
 ];
+
+/** The extra help line for a command that runs inside the vendored server. */
+const DELEGATED_JSON_NOTE =
+  "--json needs this instance's server on this version of yap or later (`yap upgrade`).";
 
 export const COMMANDS: Entry[] = [
   {
@@ -152,6 +168,7 @@ export const COMMANDS: Entry[] = [
   },
   {
     name: "preflight",
+    delegated: true,
     group: "Instance",
     usage: [{ form: "preflight" }],
     summary: "Check the server's pending migrations against this data (read-only; exit 1 if refused)",
@@ -159,6 +176,7 @@ export const COMMANDS: Entry[] = [
   },
   {
     name: "backup",
+    delegated: true,
     group: "Data",
     usage: [
       { form: "backup [--out <path>]", note: "Write a portable backup (to the sink, or a file)" },
@@ -169,6 +187,7 @@ export const COMMANDS: Entry[] = [
   },
   {
     name: "restore",
+    delegated: true,
     group: "Data",
     usage: [{ form: "restore <name|path> | --latest [--force]" }],
     summary: "Replace this instance's data from a backup (--force to overwrite)",
@@ -179,28 +198,41 @@ export const COMMANDS: Entry[] = [
     group: "Run",
     usage: [{ form: "[serve]" }],
     summary: "Serve in the foreground (Ctrl+C stops)",
-    run: (_argv, { dir }) => cmdServe(dir),
+    run: (argv, { dir }) => {
+      refuseJson("serve");
+      refuseArgs("serve", argv);
+      return cmdServe(dir);
+    },
   },
   {
     name: "start",
     group: "Run",
     usage: [{ form: "start" }],
     summary: "Start a detached background process (.yap/yap.pid)",
-    run: (_argv, { dir }) => cmdStart(dir),
+    run: (argv, { dir }) => {
+      refuseArgs("start", argv);
+      return cmdStart(dir);
+    },
   },
   {
     name: "stop",
     group: "Run",
     usage: [{ form: "stop" }],
     summary: "Stop the background process",
-    run: (_argv, { dir }) => cmdStop(dir),
+    run: (argv, { dir }) => {
+      refuseArgs("stop", argv);
+      return cmdStop(dir);
+    },
   },
   {
     name: "status",
     group: "Run",
     usage: [{ form: "status" }],
     summary: "Show the server version, process and health",
-    run: (_argv, { dir }) => cmdStatus(dir),
+    run: (argv, { dir }) => {
+      refuseArgs("status", argv);
+      return cmdStatus(dir);
+    },
   },
   {
     name: "logs",
@@ -219,6 +251,7 @@ export const COMMANDS: Entry[] = [
   { name: "service", deprecated: { replacement: "daemon", removeAt: "1.0" } },
   {
     name: "driver",
+    delegated: true,
     group: "Drivers",
     usage: [
       { form: "driver add <spec>", note: "Install a driver package (npm spec: name, git, tarball, local path)" },
@@ -256,11 +289,13 @@ export const COMMANDS: Entry[] = [
     aliases: ["--version", "-v"],
     usage: [{ form: "version" }],
     summary: "Print the CLI's version",
-    run: () => {
+    run: (argv) => {
+      refuseArgs("version", argv);
       // Resolves from src/ (tsx) and dist/ (built) alike — both sit two
       // levels below the package root.
-      const pkg = createRequire(import.meta.url)("../../package.json") as { version: string };
-      console.log(pkg.version);
+      const { version } = createRequire(import.meta.url)("../../package.json") as { version: string };
+      print(version);
+      emit({ version });
     },
   },
   {
@@ -268,7 +303,7 @@ export const COMMANDS: Entry[] = [
     aliases: ["--help", "-h"],
     usage: [{ form: "help [command]" }],
     summary: "Show this help, or one command's",
-    run: ([name], { dir }) => console.log(name === undefined ? renderHelp() : renderCommandHelp(lookup(name), dir)),
+    run: ([name], { dir }) => showHelp(name === undefined ? undefined : lookup(name), dir),
   },
 ];
 
@@ -278,7 +313,7 @@ export function findCommand(name: string): Entry | undefined {
 
 function lookup(name: string): Entry {
   const entry = findCommand(name);
-  if (!entry) throw new CliError(`unknown command ${JSON.stringify(name)} (see yap help)`);
+  if (!entry) throw usageError(`unknown command ${JSON.stringify(name)} (see yap help)`);
   return entry;
 }
 
@@ -287,7 +322,7 @@ function lookup(name: string): Entry {
  * removed entry runs nothing: its message is the whole answer.
  */
 function resolveEntry(entry: Entry, dir: string = process.cwd()): Command {
-  if (entry.removed) throw new CliError(entry.removed.message(dir));
+  if (entry.removed) throw usageError(entry.removed.message(dir));
   return entry.deprecated ? resolveEntry(lookup(entry.deprecated.replacement), dir) : entry;
 }
 
@@ -363,6 +398,40 @@ export function renderHelp(): string {
   ].join("\n\n");
 }
 
+/** One command as data, for `help --json`. */
+export interface CommandData {
+  name: string;
+  group: Group | null;
+  usage: UsageLine[];
+  summary: string;
+}
+
+function commandData(command: Command, usage: UsageLine[] = command.usage): CommandData {
+  return { name: command.name, group: command.group ?? null, usage, summary: command.summary };
+}
+
+/** The live commands as data, in the order the general help lists them. */
+export function helpData(): CommandData[] {
+  const live = COMMANDS.filter((c): c is Command => !c.deprecated && !c.removed);
+  const order = [...Object.keys(GROUPS), undefined];
+  return order.flatMap((group) => live.filter((c) => c.group === group).map((c) => commandData(c)));
+}
+
+/**
+ * The general help, or one command's. As JSON it is the same table as data:
+ * every live command, or the one asked about (what a deprecated name still
+ * reaches), in an array either way.
+ */
+function showHelp(entry: Entry | undefined, dir?: string): void {
+  if (!jsonMode()) {
+    console.log(entry ? renderCommandHelp(entry, dir) : renderHelp());
+    return;
+  }
+  if (!entry) return emit(helpData());
+  const command = resolveEntry(entry, dir);
+  emit([commandData(command, reachableUsage(entry, command))]);
+}
+
 export function renderCommandHelp(entry: Entry, dir?: string): string {
   const command = resolveEntry(entry, dir);
   const usage = reachableUsage(entry, command);
@@ -371,12 +440,13 @@ export function renderCommandHelp(entry: Entry, dir?: string): string {
     ...(u.note ? wrap(u.note, WIDTH - 6).map((l) => `      ${l}`) : []),
   ]);
   const aliases = command.aliases ? [`Also: ${command.aliases.join(", ")}`] : [];
+  const delegated = command.delegated ? ["", ...wrap(DELEGATED_JSON_NOTE, WIDTH)] : [];
   const notice = entry.deprecated
     ? [`"yap ${renamed(entry).from}" is deprecated: use "yap ${renamed(entry).to}" (removed at ${entry.deprecated.removeAt}).`, ""]
     : [];
   // A narrowed alias shows one form, whose note already says what it does.
   const summary = entry.deprecated?.subcommand ? [] : ["", ...wrap(command.summary, WIDTH)];
-  return [...notice, "Usage:", ...forms, ...summary, ...aliases].join("\n");
+  return [...notice, "Usage:", ...forms, ...summary, ...aliases, ...delegated].join("\n");
 }
 
 /**
@@ -386,19 +456,19 @@ export function renderCommandHelp(entry: Entry, dir?: string): string {
  * first, help or not.
  */
 export async function dispatch(argv: string[], context: Context): Promise<void> {
-  if (argv.some(namesRemoteFlag)) throw new CliError(REMOTE_REMOVED);
+  if (argv.some(namesRemoteFlag)) throw usageError(REMOTE_REMOVED);
   const [name = "serve", ...rest] = argv;
   const entry = lookup(name);
   const command = resolveEntry(entry, context.dir);
   command.refuse?.(rest);
   if (rest.some(isHelpFlag)) {
-    console.log(renderCommandHelp(entry));
+    showHelp(entry, context.dir);
     return;
   }
   if (entry.deprecated) {
     const { subcommand, removeAt } = entry.deprecated;
     if (subcommand && rest[0] !== subcommand) {
-      throw new CliError(`usage: yap ${reachableUsage(entry, command)[0]!.form}`);
+      throw usageError(`usage: yap ${reachableUsage(entry, command)[0]!.form}`);
     }
     const { from, to } = renamed(entry);
     console.error(`yap: "yap ${from}" is now "yap ${to}" (deprecated alias, removed at ${removeAt})`);

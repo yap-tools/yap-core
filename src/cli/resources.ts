@@ -5,11 +5,16 @@
  * `/v1/users*` route. The sysadmin key provisions users and manages their
  * keys and connected apps; content routes refuse it, so people work with
  * their content over MCP (/mcp) and REST (/v1) with their own access key.
+ *
+ * Under `--json` each prints the API's response body as returned (a list
+ * gathered across pages as `{data, nextCursor: null}`; an empty body as
+ * `null`), and a refusal from the API is an `api` error (see output.ts).
  */
 import { parseArgs, type ParseArgsConfig } from "node:util";
 
-import { CliError } from "../instance/errors.js";
-import { apiRequest, requireOk, type ApiResult } from "./client.js";
+import { CliError, usageError } from "../instance/errors.js";
+import { apiError, apiRequest, requireOk, type ApiResult } from "./client.js";
+import { emit, jsonMode, print } from "./output.js";
 import { display, printable, table } from "./table.js";
 import type { Target } from "./target.js";
 
@@ -33,13 +38,18 @@ function printJson(body: unknown): void {
   console.log(JSON.stringify(body, null, 2));
 }
 
+/** A body for `--json`: what the API returned, with an empty one (a 204) as null. */
+function asDocument(body: unknown): unknown {
+  return body === "" ? null : body;
+}
+
 /** `--save` once kept the key as the CLI's own credential; the CLI holds no user key now. */
 export const SAVE_REMOVED =
   "--save was removed: the CLI no longer acts as a user. Give the printed key to the person's MCP or REST client.";
 
 /** Checked before anything else, so a script still passing --save creates no user. */
 export function refuseSave(argv: string[]): void {
-  if (argv.some((a) => a === "--save" || a.startsWith("--save="))) throw new CliError(SAVE_REMOVED);
+  if (argv.some((a) => a === "--save" || a.startsWith("--save="))) throw usageError(SAVE_REMOVED);
 }
 
 interface Subcommand {
@@ -61,7 +71,7 @@ function parse<const O extends NonNullable<ParseArgsConfig["options"]>>(
 ) {
   const parsed = parseArgs({ args: argv, options, allowPositionals: true });
   const positionals = parsed.positionals as string[];
-  if (positionals.length !== count || positionals.includes("")) throw new CliError(`usage: yap ${form}`);
+  if (positionals.length !== count || positionals.includes("")) throw usageError(`usage: yap ${form}`);
   return { values: parsed.values, positionals };
 }
 
@@ -71,7 +81,7 @@ function parse<const O extends NonNullable<ParseArgsConfig["options"]>>(
  */
 function userPath(...parts: string[]): string {
   const segments = parts.map((part) => {
-    if (part === "." || part === "..") throw new CliError(`not an id: ${JSON.stringify(part)}`);
+    if (part === "." || part === "..") throw usageError(`not an id: ${JSON.stringify(part)}`);
     return encodeURIComponent(part);
   });
   return ["/v1/users", ...segments].join("/");
@@ -85,11 +95,12 @@ function userPath(...parts: string[]): string {
 function capabilityList(values: string[] | undefined): string[] | undefined {
   if (values === undefined) return undefined;
   const names = values.flatMap((value) => value.split(",")).map((name) => name.trim()).filter(Boolean);
-  if (names.length === 0) throw new CliError("--deny needs at least one capability");
+  if (names.length === 0) throw usageError("--deny needs at least one capability");
   return names;
 }
 
 function printUser(user: Row): void {
+  if (jsonMode()) return;
   const width = Math.max(...Object.keys(user).map((field) => field.length));
   for (const [field, value] of Object.entries(user)) {
     const text = Array.isArray(value) ? printable(value.join(",") || "(none)") : display(value);
@@ -99,16 +110,16 @@ function printUser(user: Row): void {
 
 /** A new key, the one time it is readable, and where to use it. */
 function printKey(target: Target, key: string): void {
-  console.log("");
-  console.log("Access key (shown once; give it to the person's MCP or REST client):");
-  console.log(`  ${key}`);
-  console.log("");
-  console.log("Connect with it:");
-  console.log(`  MCP  ${target.baseUrl}/mcp  (Authorization: Bearer <key>)`);
-  console.log(`  REST ${target.baseUrl}/v1`);
+  print("");
+  print("Access key (shown once; give it to the person's MCP or REST client):");
+  print(`  ${key}`);
+  print("");
+  print("Connect with it:");
+  print(`  MCP  ${target.baseUrl}/mcp  (Authorization: Bearer <key>)`);
+  print(`  REST ${target.baseUrl}/v1`);
 }
 
-interface CreateUserResponse {
+export interface CreateUserResponse {
   user: { id: string; name: string };
   personalSpaceId: string;
   /** Absent where no key may be made: key login is off for the instance or the user. */
@@ -118,8 +129,21 @@ interface CreateUserResponse {
 const CREATE_FORM =
   "users create <name> [--email <a>] [--external-id <x>] [--provider-login-only] [--deny <cap,cap>]";
 
-/** `yap users create`, which `yap create` also runs for an instance's first user. */
+export interface CreatedUser {
+  status: number;
+  body: CreateUserResponse;
+  providerLoginOnly: boolean;
+}
+
+/** `yap users create`: prints the outcome, or under --json the API's body as is (the key included). */
 export async function cmdUserCreate(target: Target, argv: string[]): Promise<void> {
+  const created = await createUser(target, argv);
+  printCreatedUser(target, created);
+  emit(created.body);
+}
+
+/** Creates the user; `yap create` runs it too, for an instance's first user. */
+export async function createUser(target: Target, argv: string[]): Promise<CreatedUser> {
   refuseSave(argv);
   const { values, positionals } = parse(argv, CREATE_FORM, 1, {
     email: { type: "string" },
@@ -137,17 +161,22 @@ export async function cmdUserCreate(target: Target, argv: string[]): Promise<voi
     deniedCapabilities: capabilityList(values.deny),
   });
   const body = requireOk(res) as CreateUserResponse;
+  return { status: res.status, body, providerLoginOnly: providerLoginOnly === true };
+}
+
+/** What `users create` prints for a person: the user, then their key and where to use it. */
+export function printCreatedUser(target: Target, { status, body, providerLoginOnly }: CreatedUser): void {
   // 200 without a key: the externalId already named a user.
-  if (res.status === 200 && !body.initialKey) {
-    console.log(
+  if (status === 200 && !body.initialKey) {
+    print(
       `a user with that external id already exists: ${printable(body.user.name)} (${body.user.id}). ` +
         "Nothing was created and no key was issued.",
     );
     return;
   }
-  console.log(`created user ${printable(body.user.name)} (${body.user.id}), personal space ${body.personalSpaceId}`);
+  print(`created user ${printable(body.user.name)} (${body.user.id}), personal space ${body.personalSpaceId}`);
   if (body.initialKey) return printKey(target, body.initialKey.key);
-  console.log(
+  print(
     providerLoginOnly
       ? "No access key: this user is provider-login-only and logs in through a login provider."
       : "No access key: this instance accepts only provider login. The user logs in through a login provider.",
@@ -157,11 +186,11 @@ export async function cmdUserCreate(target: Target, argv: string[]): Promise<voi
 async function listUsers(target: Target, argv: string[], form: string): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { "external-id": { type: "string" }, json: { type: "boolean" } },
+    options: { "external-id": { type: "string" } },
     allowPositionals: true,
   });
   // `list` is still here when flags precede it, and absent when it was left out.
-  if (positionals.length > 1 || (positionals[0] ?? "list") !== "list") throw new CliError(`usage: yap ${form}`);
+  if (positionals.length > 1 || (positionals[0] ?? "list") !== "list") throw usageError(`usage: yap ${form}`);
   const query = new URLSearchParams();
   if (values["external-id"] !== undefined) query.set("externalId", values["external-id"]);
   const users: Row[] = [];
@@ -173,13 +202,15 @@ async function listUsers(target: Target, argv: string[], form: string): Promise<
     users.push(...rows(page));
     cursor = (page as { nextCursor?: string | null }).nextCursor;
   } while (cursor);
-  if (values.json) printJson({ data: users, nextCursor: null });
-  else console.log(table(users, ["id", "name", "email", "providerLoginOnly", "createdAt"]));
+  print(table(users, ["id", "name", "email", "providerLoginOnly", "createdAt"]));
+  emit({ data: users, nextCursor: null });
 }
 
 async function showUser(target: Target, argv: string[], form: string): Promise<void> {
   const [id] = parse(argv, form, 1, {}).positionals;
-  printUser((await call(target, "GET", userPath(id!))) as Row);
+  const user = await call(target, "GET", userPath(id!));
+  printUser(user as Row);
+  emit(user);
 }
 
 async function updateUser(target: Target, argv: string[], form: string): Promise<void> {
@@ -191,25 +222,27 @@ async function updateUser(target: Target, argv: string[], form: string): Promise
     "provider-login-only": { type: "string" },
   });
   if (values.email !== undefined && values["clear-email"]) {
-    throw new CliError("give --email or --clear-email, not both");
+    throw usageError("give --email or --clear-email, not both");
   }
   if (values.deny !== undefined && values["clear-deny"]) {
-    throw new CliError("give --deny or --clear-deny, not both");
+    throw usageError("give --deny or --clear-deny, not both");
   }
   const flag = values["provider-login-only"];
   if (flag !== undefined && flag !== "true" && flag !== "false") {
-    throw new CliError("--provider-login-only takes true or false");
+    throw usageError("--provider-login-only takes true or false");
   }
   const patch = {
     email: values["clear-email"] ? null : values.email,
     deniedCapabilities: values["clear-deny"] ? [] : capabilityList(values.deny),
     providerLoginOnly: flag === undefined ? undefined : flag === "true",
   };
-  if (Object.values(patch).every((value) => value === undefined)) throw new CliError(`usage: yap ${form}`);
-  printUser((await call(target, "PATCH", userPath(positionals[0]!), patch)) as Row);
+  if (Object.values(patch).every((value) => value === undefined)) throw usageError(`usage: yap ${form}`);
+  const user = await call(target, "PATCH", userPath(positionals[0]!), patch);
+  printUser(user as Row);
   if (patch.providerLoginOnly) {
-    console.log("their keys are refused from now on, and connections made with a key were revoked.");
+    print("their keys are refused from now on, and connections made with a key were revoked.");
   }
+  emit(user);
 }
 
 async function deleteUser(target: Target, argv: string[], form: string): Promise<void> {
@@ -218,18 +251,18 @@ async function deleteUser(target: Target, argv: string[], form: string): Promise
   const path = userPath(id!);
   // No prompt: the same command works for a person, an agent and a script.
   if (!values.yes) {
-    throw new CliError(
-      `this deletes user ${id}, their personal space and everything in it. Run again with --yes.`,
-    );
+    throw usageError(`this deletes user ${id}, their personal space and everything in it. Run again with --yes.`);
   }
-  await call(target, "DELETE", path);
-  console.log("deleted");
+  const body = await call(target, "DELETE", path);
+  print("deleted");
+  emit(asDocument(body));
 }
 
 async function listKeys(target: Target, argv: string[], form: string): Promise<void> {
   const [id] = parse(argv, form, 1, {}).positionals;
   const body = await call(target, "GET", userPath(id!, "keys"));
-  console.log(table(rows(body), ["id", "name", "issuer", "scope.role", "createdAt"]));
+  print(table(rows(body), ["id", "name", "issuer", "scope.role", "createdAt"]));
+  emit(body);
 }
 
 async function issueKey(target: Target, argv: string[], form: string): Promise<void> {
@@ -242,32 +275,36 @@ async function issueKey(target: Target, argv: string[], form: string): Promise<v
     name: string;
     key: string;
   };
-  console.log(`issued key ${printable(key.name)} (${key.id}) for user ${id}`);
+  print(`issued key ${printable(key.name)} (${key.id}) for user ${id}`);
   printKey(target, key.key);
+  emit(key);
 }
 
 async function revokeKey(target: Target, argv: string[], form: string): Promise<void> {
   const [id, keyId] = parse(argv, form, 2, {}).positionals;
-  await call(target, "DELETE", userPath(id!, "keys", keyId!));
-  console.log("revoked");
+  const body = await call(target, "DELETE", userPath(id!, "keys", keyId!));
+  print("revoked");
+  emit(asDocument(body));
 }
 
 async function listConnections(target: Target, argv: string[], form: string): Promise<void> {
   const [id] = parse(argv, form, 1, {}).positionals;
   const body = await call(target, "GET", userPath(id!, "oauth-grants"));
-  console.log(table(rows(body), ["id", "client.name", "scope", "createdAt", "lastUsedAt"]));
+  print(table(rows(body), ["id", "client.name", "scope", "createdAt", "lastUsedAt"]));
+  emit(body);
 }
 
 async function revokeConnection(target: Target, argv: string[], form: string): Promise<void> {
   const [id, grantId] = parse(argv, form, 2, {}).positionals;
-  await call(target, "DELETE", userPath(id!, "oauth-grants", grantId!));
-  console.log("revoked");
+  const body = await call(target, "DELETE", userPath(id!, "oauth-grants", grantId!));
+  print("revoked");
+  emit(asDocument(body));
 }
 
 /** `yap users …`, keyed by the words after `users`, in the order help lists them. */
 export const USERS_COMMANDS: Record<string, Subcommand> = {
   list: {
-    form: "users list [--external-id <x>] [--json]",
+    form: "users list [--external-id <x>]",
     note: "Every user, or the one with that external id",
     run: listUsers,
   },
@@ -317,7 +354,7 @@ export async function cmdUsers(target: Target, argv: string[]): Promise<void> {
   const words = first === "keys" || first === "connections" ? 2 : 1;
   const name = implied ? "list" : argv.slice(0, words).join(" ");
   if (!Object.hasOwn(USERS_COMMANDS, name)) {
-    throw new CliError(`unknown command: yap users ${name} (see \`yap help users\`)`);
+    throw usageError(`unknown command: yap users ${name} (see \`yap help users\`)`);
   }
   const command = USERS_COMMANDS[name]!;
   const rest = implied ? argv : argv.slice(words);
@@ -335,7 +372,7 @@ export async function cmdApi(target: Target, argv: string[]): Promise<void> {
   }
   const [method, path, rawBody] = positionals;
   if (!method || !path || !path.startsWith("/")) {
-    throw new CliError("usage: yap api <METHOD> </path> [json-body|-]");
+    throw usageError("usage: yap api <METHOD> </path> [json-body|-]");
   }
   let body: unknown;
   if (rawBody !== undefined) {
@@ -343,12 +380,18 @@ export async function cmdApi(target: Target, argv: string[]): Promise<void> {
     try {
       body = JSON.parse(text);
     } catch {
-      throw new CliError("body must be valid JSON (or `-` to read JSON from stdin)");
+      throw usageError("body must be valid JSON (or `-` to read JSON from stdin)");
     }
   }
   // The server's answer is printed as is, a refusal included: content routes
-  // refuse the sysadmin key with their own 401.
+  // refuse the sysadmin key with their own 401. Under --json a refusal is an
+  // `api` error on stderr instead, so stdout only ever holds a success.
   const res = await apiRequest(target.baseUrl, method.toUpperCase(), path, target.sysKey(), body);
+  if (jsonMode()) {
+    if (res.status >= 400) throw apiError(res);
+    emit(asDocument(res.body));
+    return;
+  }
   if (typeof res.body === "string") console.log(res.body);
   else printJson(res.body);
   if (res.status >= 400) process.exit(1);

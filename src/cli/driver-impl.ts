@@ -35,8 +35,9 @@ import { extract as tarExtract } from "tar-stream";
 
 import { DriverLoadError, loadDriverFolder } from "../core/drivers/load.js";
 import { DRIVER_NAME } from "../core/drivers/registry.js";
-import { CliError } from "../instance/errors.js";
+import { CliError, usageError } from "../instance/errors.js";
 import { driversDir } from "../instance/layout.js";
+import { emit, print } from "./output.js";
 import { table } from "./table.js";
 
 const DRIVER_NAME_PREFIX = "yap-driver-";
@@ -156,6 +157,16 @@ export async function extractTarball(tarballPath: string, destDir: string): Prom
   await pipeline(createReadStream(tarballPath), createGunzip(), extract);
 }
 
+/** The version in an installed driver's package.json, or null when it has none. */
+function packageVersion(folder: string): string | null {
+  try {
+    const { version } = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { version?: unknown };
+    return typeof version === "string" ? version : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Installed driver folder names (not validated — just what's on disk), name-sorted. */
 function installedFolders(dir: string): string[] {
   try {
@@ -169,7 +180,7 @@ function installedFolders(dir: string): string[] {
   }
 }
 
-export async function cmdDriverAdd(dir: string, spec: string): Promise<void> {
+export async function cmdDriverAdd(dir: string, spec: string): Promise<{ name: string; version: string | null }> {
   const packTmp = mkdtempSync(join(tmpdir(), "yap-driver-pack-"));
   let extractTmp: string | undefined;
   try {
@@ -208,9 +219,10 @@ export async function cmdDriverAdd(dir: string, spec: string): Promise<void> {
     try {
       runNpmInstall(target);
       const def = await loadDriverFolder(target);
-      console.log(`Installed driver "${def.name}" (driver api ${def.api}) at ${target}`);
+      print(`Installed driver "${def.name}" (driver api ${def.api}) at ${target}`);
       const actions = Object.keys(def.actions);
-      console.log(`Actions: ${actions.length > 0 ? actions.join(", ") : "(none)"}`);
+      print(`Actions: ${actions.length > 0 ? actions.join(", ") : "(none)"}`);
+      return { name: def.name, version: packageVersion(target) };
     } catch (err) {
       rmSync(target, { recursive: true, force: true });
       throw err instanceof DriverLoadError ? new CliError(err.message) : err;
@@ -221,14 +233,14 @@ export async function cmdDriverAdd(dir: string, spec: string): Promise<void> {
   }
 }
 
-export function cmdDriverRemove(dir: string, name: string): void {
+export function cmdDriverRemove(dir: string, name: string): { name: string; version: string | null } {
   // `name` comes straight off the command line and is about to be joined into
   // the drivers directory and removed recursively — so it is checked against
   // the same rule `add` derives names under *before* the filesystem is touched.
   // Without this, `yap driver remove ../data` resolves outside drivers/ and
   // deletes the instance's own data directory.
   if (!DRIVER_NAME.test(name)) {
-    throw new CliError(`driver name ${JSON.stringify(name)} must match ${DRIVER_NAME.source}`);
+    throw usageError(`driver name ${JSON.stringify(name)} must match ${DRIVER_NAME.source}`);
   }
   const target = join(driversDir(dir), name);
   if (!existsSync(target)) {
@@ -236,25 +248,50 @@ export function cmdDriverRemove(dir: string, name: string): void {
     throw new CliError(
       `no driver named "${name}" installed` +
         (installed.length > 0 ? ` — installed: ${installed.join(", ")}` : " — none are installed"),
+      "not_found",
     );
   }
+  const version = packageVersion(target);
   rmSync(target, { recursive: true, force: true });
-  console.log(`Removed driver "${name}" (${target}).`);
+  print(`Removed driver "${name}" (${target}).`);
+  return { name, version };
 }
 
-export async function cmdDriverList(dir: string): Promise<void> {
+/** One installed driver, as `driver list --json` gives it; `error` says why one failed to load. */
+interface DriverRow {
+  name: string;
+  version: string | null;
+  api: number | null;
+  actions: string[];
+  folder: string;
+  error: string | null;
+}
+
+export async function cmdDriverList(dir: string): Promise<DriverRow[]> {
   const folders = installedFolders(dir);
-  const rows: Array<Record<string, unknown>> = [];
+  const rows: DriverRow[] = [];
   for (const folder of folders) {
     const folderPath = join(driversDir(dir), folder);
+    const version = packageVersion(folderPath);
     try {
       const def = await loadDriverFolder(folderPath);
-      rows.push({ name: def.name, api: def.api, actions: Object.keys(def.actions).join(", "), folder: folderPath });
+      rows.push({ name: def.name, version, api: def.api, actions: Object.keys(def.actions), folder: folderPath, error: null });
     } catch (err) {
-      rows.push({ name: folder, api: "-", actions: `ERROR: ${reason(err)}`, folder: folderPath });
+      rows.push({ name: folder, version, api: null, actions: [], folder: folderPath, error: reason(err) });
     }
   }
-  console.log(table(rows, ["name", "api", "actions", "folder"]));
+  print(
+    table(
+      rows.map((row) => ({
+        name: row.name,
+        api: row.api ?? "-",
+        actions: row.error ? `ERROR: ${row.error}` : row.actions.join(", "),
+        folder: row.folder,
+      })),
+      ["name", "api", "actions", "folder"],
+    ),
+  );
+  return rows;
 }
 
 export async function cmdDriver(dir: string, argv: string[]): Promise<void> {
@@ -262,20 +299,21 @@ export async function cmdDriver(dir: string, argv: string[]): Promise<void> {
   switch (sub) {
     case "add": {
       const spec = rest[0];
-      if (!spec) throw new CliError("usage: yap driver add <spec>");
-      await cmdDriverAdd(dir, spec);
+      if (!spec || rest.length > 1) throw usageError("usage: yap driver add <spec>");
+      emit(await cmdDriverAdd(dir, spec));
       return;
     }
     case "remove": {
       const name = rest[0];
-      if (!name) throw new CliError("usage: yap driver remove <name>");
-      cmdDriverRemove(dir, name);
+      if (!name || rest.length > 1) throw usageError("usage: yap driver remove <name>");
+      emit(cmdDriverRemove(dir, name));
       return;
     }
     case "list":
-      await cmdDriverList(dir);
+      if (rest.length > 0) throw usageError("usage: yap driver list");
+      emit({ data: await cmdDriverList(dir) });
       return;
     default:
-      throw new CliError("usage: yap driver add <spec> | yap driver remove <name> | yap driver list");
+      throw usageError("usage: yap driver add <spec> | yap driver remove <name> | yap driver list");
   }
 }
