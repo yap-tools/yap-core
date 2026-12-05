@@ -2,7 +2,7 @@
  * The automatic paths: export-to-temp-then-sink (shared by every trigger),
  * the pre-migration gate, and the in-process cron scheduler.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,13 +25,19 @@ export interface AutoBackupCtx {
 }
 
 export async function backupToSink(ctx: AutoBackupCtx, trigger: BackupTrigger): Promise<string> {
+  return (await storeBackup(ctx, trigger)).name;
+}
+
+/** backupToSink, also saying how large the stored archive is (for `yap backup --json`). */
+export async function storeBackup(ctx: AutoBackupCtx, trigger: BackupTrigger): Promise<{ name: string; bytes: number }> {
   const name = archiveName((ctx.now ?? (() => new Date()))(), trigger);
   const work = mkdtempSync(join(tmpdir(), "yap-backup-"));
   try {
     const path = join(work, name);
     await exportBackup({ db: ctx.db, blob: ctx.blob, trigger, yapVersion: ctx.yapVersion, outPath: path });
+    const bytes = statSync(path).size;
     await ctx.sink.store(name, path);
-    return name;
+    return { name, bytes };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

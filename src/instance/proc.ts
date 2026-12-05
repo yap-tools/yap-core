@@ -51,7 +51,7 @@ export function startInstance(dir: string): number {
 
 export async function stopInstance(dir: string): Promise<number> {
   const pid = runningPid(dir);
-  if (!pid) throw new CliError("not running (no live pid in .yap/yap.pid)");
+  if (!pid) throw new CliError("not running (no live pid in .yap/yap.pid)", "not_running");
   process.kill(pid, "SIGTERM");
   for (let waited = 0; waited < 10_000; waited += 200) {
     if (!alive(pid)) {
@@ -70,4 +70,12 @@ export function tailLog(dir: string, lines: number): string {
   if (!existsSync(path)) return "";
   const content = readFileSync(path, "utf8");
   return content.split("\n").slice(-(lines + 1)).join("\n");
+}
+
+/** The last `lines` lines of the log, one string each, without line ends. */
+export function tailLogLines(dir: string, lines: number): string[] {
+  const path = logPath(dir);
+  if (!existsSync(path)) return [];
+  const content = readFileSync(path, "utf8").replace(/\n$/, "");
+  return content === "" ? [] : content.split("\n").slice(-lines);
 }

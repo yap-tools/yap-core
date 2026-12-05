@@ -1,6 +1,6 @@
 /**
  * CLI plumbing over the instance layer: env-file search order, instance
- * config derivation, the `yap init` scaffold, credentials, vendored-server
+ * config derivation, the `yap init` scaffold, vendored-server
  * detection, pidfile hygiene, table formatting, and service-unit generation.
  * (Delegation — execInServer — is covered in instance.test.ts.)
  */
@@ -13,13 +13,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { existsSync } from "node:fs";
 
-import { readCredentials, writeCredentials } from "../../src/cli/credentials.js";
 import { createDb } from "../../src/db/index.js";
 import { initInstance } from "../../src/cli/init.js";
 import { launchdPlist, systemdUnit } from "../../src/cli/service.js";
 import { table } from "../../src/cli/table.js";
 import { instanceBaseUrl, loadInstanceEnv, resolveEnvFile } from "../../src/instance/env.js";
-import { credentialsPath, pidPath, sourcePath } from "../../src/instance/layout.js";
+import { pidPath, sourcePath } from "../../src/instance/layout.js";
 import { runningPid } from "../../src/instance/proc.js";
 import {
   classifyVersion,
@@ -156,16 +155,6 @@ describe("instance env", () => {
     expect(instanceBaseUrl({})).toBe("http://localhost:8787");
     expect(instanceBaseUrl({ YAP_PORT: "9000" })).toBe("http://localhost:9000");
     expect(instanceBaseUrl({ YAP_BASE_URL: "https://yap.example/" })).toBe("https://yap.example");
-  });
-});
-
-describe("credentials", () => {
-  it("round-trips and is private to the owner", () => {
-    const dir = tempDir();
-    expect(readCredentials(dir)).toBeUndefined();
-    writeCredentials(dir, { accessKey: "yap_abc", userName: "ada" });
-    expect(readCredentials(dir)).toEqual({ accessKey: "yap_abc", userName: "ada" });
-    expect(statSync(credentialsPath(dir)).mode & 0o777).toBe(0o600);
   });
 });
 

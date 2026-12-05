@@ -11,7 +11,7 @@
 import { existsSync } from "node:fs";
 
 import { CliError } from "../instance/errors.js";
-import { execInServer } from "../instance/server.js";
+import { delegate } from "./delegate.js";
 
 export async function cmdPreflight(dir: string, argv: string[]): Promise<void> {
   // Decide by whether the module is there, not by catching a failed import:
@@ -20,13 +20,9 @@ export async function cmdPreflight(dir: string, argv: string[]): Promise<void> {
   // (.ts when run from source with tsx.)
   const shipsPreflight = ["../db/preflight.js", "../db/preflight.ts"].some((m) => existsSync(new URL(m, import.meta.url)));
   const local = shipsPreflight ? await import("../db/preflight.js") : undefined;
-  if (local) {
-    const code = await local.runPreflightCommand(argv);
-    if (code !== 0) process.exit(code);
-    return;
-  }
-  const r = await execInServer(dir, ["preflight", ...argv]);
-  if (r.status === "absent") throw new CliError("no server installed here — `yap init` first");
+  if (local) return local.runPreflightCommand(argv);
+  const r = await delegate(dir, ["preflight", ...argv]);
+  if (r.status === "absent") throw new CliError("no server installed here — `yap init` first", "not_found");
   if (r.status === "self") throw new CliError("this server package is incomplete (db/preflight.js is missing)");
   if (r.code !== 0) process.exit(r.code);
 }
