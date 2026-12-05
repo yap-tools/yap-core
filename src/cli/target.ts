@@ -1,9 +1,11 @@
 /**
  * Which instance a command talks to: always the one in its instance directory
  * (see dir.ts). The CLI is the operator's tool and runs on the instance host,
- * so the target is that directory, the base URL from its .env, and the sysadmin key from
- * that same .env, read only when a command sends a request. It never holds a
- * user's access key: people reach their content over MCP (/mcp) and REST (/v1).
+ * so the target is that directory, the base URL from its .env, and the sysadmin
+ * key from that same .env. The file is read only when a command asks for either,
+ * so one that needs neither (help, version) works beside a .env it can't read.
+ * It never holds a user's access key: people reach their content over MCP (/mcp)
+ * and REST (/v1).
  */
 import { instanceBaseUrl, instanceSysadminKey, loadInstanceEnv } from "../instance/env.js";
 
@@ -19,9 +21,12 @@ export function isHelpFlag(arg: string | undefined): boolean {
 }
 
 export function localTarget(cwd: string, env: Env = process.env): Target {
-  const instanceEnv = loadInstanceEnv(cwd, env);
+  let loaded: Env | undefined;
+  const instanceEnv = () => (loaded ??= loadInstanceEnv(cwd, env));
   return {
-    baseUrl: instanceBaseUrl(instanceEnv),
-    sysKey: () => instanceSysadminKey(instanceEnv),
+    get baseUrl() {
+      return instanceBaseUrl(instanceEnv());
+    },
+    sysKey: () => instanceSysadminKey(instanceEnv()),
   };
 }

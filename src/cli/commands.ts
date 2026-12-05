@@ -56,6 +56,8 @@ export interface Command extends Named {
   summary: string;
   /** Names its directory in its own arguments: `--dir` is refused and `YAP_DIR` ignored. */
   takesDirectory?: true;
+  /** Only says something about the CLI: runs even when `--dir` / `YAP_DIR` names no usable directory. */
+  anyDirectory?: true;
   /** Throws for a removed flag, so it answers with one line: no help, no deprecation warning. */
   refuse?(argv: string[]): void;
   /**
@@ -79,28 +81,43 @@ export interface DeprecatedCommand extends Named {
  */
 export interface RemovedCommand extends Named {
   deprecated?: undefined;
-  removed: { message(dir: string): string; messageUntil: "1.0" };
+  /** `ownRest`: a person has these on REST only, and the operator through `yap users`. */
+  removed: { message(dir: string): string; ownRest?: true; messageUntil: "1.0" };
 }
 
 export type Entry = Command | DeprecatedCommand | RemovedCommand;
 
 /**
- * The user lane's resource commands, removed: the CLI is the operator's tool,
- * and a person's content is reached over MCP and REST with their own key.
+ * The instance's base URL, or "" where its .env can't be read, so that a hint
+ * never names a default port that isn't this instance's.
  */
-function userLane(name: string): RemovedCommand {
+function knownBaseUrl(dir: string): string {
+  try {
+    return existsSync(envPath(dir)) ? instanceBaseUrl(loadInstanceEnv(dir)) : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The user lane's resource commands, removed: the CLI is the operator's tool.
+ * A person's content is reached over MCP and REST with their own key. Their
+ * keys and connected apps are on REST alone (`ownRoute`), and the operator
+ * manages anyone's with `yap users`.
+ */
+function userLane(name: string, ownRoute?: string): RemovedCommand {
   return {
     name,
     removed: {
       message: (dir) => {
-        // The base URL only when this is an instance directory, so the hint
-        // never names a default port that isn't this instance's.
-        const base = existsSync(envPath(dir)) ? instanceBaseUrl(loadInstanceEnv(dir)) : "";
-        return (
-          `\`yap ${name}\` was removed: the CLI is for operators. Work with ${name} over ` +
-          `MCP (${base}/mcp) or REST (${base}/v1) with a user's access key.`
-        );
+        const base = knownBaseUrl(dir);
+        const instead = ownRoute
+          ? `A user manages their own ${name} over REST (${base}${ownRoute}) with an access key; ` +
+            `the operator manages anyone's with \`yap users ${name}\`.`
+          : `Work with ${name} over MCP (${base}/mcp) or REST (${base}/v1) with a user's access key.`;
+        return `\`yap ${name}\` was removed: the CLI is for operators. ${instead}`;
       },
+      ownRest: ownRoute ? true : undefined,
       messageUntil: "1.0",
     },
   };
@@ -282,11 +299,12 @@ export const COMMANDS: Entry[] = [
   userLane("spaces"),
   userLane("bundles"),
   userLane("items"),
-  userLane("keys"),
-  userLane("connections"),
+  userLane("keys", "/v1/keys"),
+  userLane("connections", "/v1/oauth/grants"),
   {
     name: "version",
     aliases: ["--version", "-v"],
+    anyDirectory: true,
     usage: [{ form: "version" }],
     summary: "Print the CLI's version",
     run: (argv) => {
@@ -301,6 +319,7 @@ export const COMMANDS: Entry[] = [
   {
     name: "help",
     aliases: ["--help", "-h"],
+    anyDirectory: true,
     usage: [{ form: "help [command]" }],
     summary: "Show this help, or one command's",
     run: ([name], { dir }) => showHelp(name === undefined ? undefined : lookup(name), dir),
@@ -352,6 +371,12 @@ function renamed(entry: DeprecatedCommand): { from: string; to: string } {
   return { from: entry.name + words, to: replacement + words };
 }
 
+/** What running a deprecated name warns with, and what its help opens with. */
+function deprecationLine(entry: DeprecatedCommand): string {
+  const { from, to } = renamed(entry);
+  return `yap: "yap ${from}" is now "yap ${to}" (deprecated alias, removed at ${entry.deprecated.removeAt})`;
+}
+
 /** The forms of the replacement that a deprecated entry still reaches. */
 function reachableUsage(entry: Entry, command: Command): UsageLine[] {
   if (!entry.deprecated?.subcommand) return command.usage;
@@ -383,16 +408,21 @@ export function renderHelp(): string {
   const deprecated = COMMANDS.flatMap((c) =>
     c.deprecated ? row(renamed(c).from, `Deprecated: use ${renamed(c).to} (removed at ${c.deprecated.removeAt})`) : [],
   );
-  const removed = COMMANDS.filter((c) => c.removed).map((c) => c.name);
-  const removedRow = row(
-    removed.join(", "),
-    "Removed: use MCP (/mcp) or REST (/v1) with a user's access key",
-  );
+  const removed = COMMANDS.filter((c): c is RemovedCommand => c.removed !== undefined);
+  const removedNames = (ownRest: boolean) =>
+    removed.filter((c) => Boolean(c.removed.ownRest) === ownRest).map((c) => c.name).join(", ");
+  const removedRows = [
+    ...row(removedNames(false), "Removed: use MCP (/mcp) or REST (/v1) with a user's access key"),
+    ...row(
+      removedNames(true),
+      "Removed: use `yap users keys` / `yap users connections`; a user manages their own over REST",
+    ),
+  ];
   return [
     "Usage: yap <command>",
     "An instance is a directory; run yap inside it, or name it with a global option.",
     ...sections,
-    [...live.filter((c) => !c.group).flatMap(rows), ...deprecated, ...removedRow].join("\n"),
+    [...live.filter((c) => !c.group).flatMap(rows), ...deprecated, ...removedRows].join("\n"),
     ["Global options:", ...GLOBAL_OPTIONS.flatMap((o) => row(o.form, o.note))].join("\n"),
     "`yap help <command>` or `yap <command> --help` shows one command.",
   ].join("\n\n");
@@ -441,9 +471,7 @@ export function renderCommandHelp(entry: Entry, dir?: string): string {
   ]);
   const aliases = command.aliases ? [`Also: ${command.aliases.join(", ")}`] : [];
   const delegated = command.delegated ? ["", ...wrap(DELEGATED_JSON_NOTE, WIDTH)] : [];
-  const notice = entry.deprecated
-    ? [`"yap ${renamed(entry).from}" is deprecated: use "yap ${renamed(entry).to}" (removed at ${entry.deprecated.removeAt}).`, ""]
-    : [];
+  const notice = entry.deprecated ? [deprecationLine(entry), ""] : [];
   // A narrowed alias shows one form, whose note already says what it does.
   const summary = entry.deprecated?.subcommand ? [] : ["", ...wrap(command.summary, WIDTH)];
   return [...notice, "Usage:", ...forms, ...summary, ...aliases, ...delegated].join("\n");
@@ -466,12 +494,11 @@ export async function dispatch(argv: string[], context: Context): Promise<void> 
     return;
   }
   if (entry.deprecated) {
-    const { subcommand, removeAt } = entry.deprecated;
+    const { subcommand } = entry.deprecated;
     if (subcommand && rest[0] !== subcommand) {
       throw usageError(`usage: yap ${reachableUsage(entry, command)[0]!.form}`);
     }
-    const { from, to } = renamed(entry);
-    console.error(`yap: "yap ${from}" is now "yap ${to}" (deprecated alias, removed at ${removeAt})`);
+    console.error(deprecationLine(entry));
   }
   await command.run(rest, context);
 }

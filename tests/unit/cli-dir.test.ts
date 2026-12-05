@@ -153,6 +153,62 @@ describe("naming the instance directory", () => {
     }
   });
 
+  it("answers help and version whatever directory is named", async () => {
+    const cwd = tempDir();
+    writeFileSync(join(cwd, "a-file"), "");
+    const stale = { YAP_DIR: "/nope" };
+    for (const args of [
+      ["help"],
+      ["help", "status"],
+      ["help", "create"],
+      ["--help"],
+      ["-h"],
+      ["status", "--help"],
+      ["backup", "-h"],
+      ["version"],
+      ["--version"],
+      ["-v"],
+    ]) {
+      for (const [argv, env] of [
+        [args, stale],
+        [[...args, "--dir", "a-file"], {}],
+      ] as Array<[string[], Record<string, string>]>) {
+        const r = await yap(argv, cwd, env);
+        expect({ argv, code: r.code, stderr: r.stderr }).toEqual({ argv, code: 0, stderr: "" });
+        expect(r.stdout).not.toBe("");
+      }
+    }
+    expect(await yap(["status"], cwd, stale)).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "yap: no such directory: /nope\n",
+    });
+    expect((await yap(["create", "--help", "--dir", "a-file"], cwd)).code).toBe(0);
+  });
+
+  it("takes no base URL from the cwd when the named directory is missing", async () => {
+    const cwd = tempDir();
+    writeFileSync(join(cwd, ".env"), "YAP_PORT=4321\n");
+    for (const args of [["help", "keys"], ["spaces", "--help"]]) {
+      const r = await yap(args, cwd, { YAP_DIR: "/nope" });
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain("was removed");
+      expect(r.stderr).not.toContain("localhost");
+    }
+  });
+
+  // Root reads any file, so there is nothing to be refused.
+  it.skipIf(process.getuid?.() === 0)("answers help and version beside a .env it cannot read", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, ".env"), "YAP_PORT=4321\n", { mode: 0o000 });
+    for (const args of [["help"], ["version"], ["status", "--help"]]) {
+      const r = await yap([...args, "--dir", dir], tempDir());
+      expect({ args, code: r.code, stderr: r.stderr }).toEqual({ args, code: 0, stderr: "" });
+    }
+    const removed = await yap(["help", "keys", "--dir", dir], tempDir());
+    expect(removed.stderr).toContain("over REST (/v1/keys)");
+  });
+
   it("does not make a directory for init, and says how to get one", async () => {
     const cwd = tempDir();
     expect(await yap(["init", "--no-install", "--dir", "new"], cwd)).toEqual({

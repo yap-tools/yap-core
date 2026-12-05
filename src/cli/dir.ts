@@ -1,13 +1,15 @@
 /**
  * Which directory a command works on: `--dir`, else `YAP_DIR`, else the cwd.
  * A named directory becomes the process's cwd, so everything that reads the
- * cwd, in this process or a child, agrees on it. Part of the manager-only CLI
+ * cwd, in this process or a child, agrees on it. Help and `version` run even
+ * when the named directory can't be entered. Part of the manager-only CLI
  * package, so it stays dependency-free.
  */
 import { resolve } from "node:path";
 
 import { CliError, usageError } from "../instance/errors.js";
 import { findCommand } from "./commands.js";
+import { isHelpFlag } from "./target.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -46,7 +48,9 @@ function enter(path: string, hint: string): void {
  * Moves into the directory this invocation names and returns it, with the argv
  * the command gets. The returned directory is the cwd as the OS reports it
  * (symlinks resolved), exactly what running from inside it gives, so a unit
- * `daemon install` names after it is found again either way.
+ * `daemon install` names after it is found again either way. Where help or
+ * `version` can't enter the named directory, the cwd stays and the returned
+ * directory is the named one, so nothing is read from a directory not asked for.
  *
  * `YAP_DIR` is removed from the environment: it has been applied (or does not
  * apply), and a child (the installed server) is started in the directory it
@@ -59,10 +63,21 @@ export function enterInstanceDir(argv: string[], env: Env = process.env): { argv
 
   const name = flag.argv[0];
   const command = name === undefined ? undefined : findCommand(name);
+  const askingForHelp = flag.argv.slice(1).some(isHelpFlag);
   if (command && "takesDirectory" in command) {
-    if (flag.dir !== undefined) throw usageError(`yap ${command.name} takes its directory as an argument`);
+    if (flag.dir !== undefined && !askingForHelp) {
+      throw usageError(`yap ${command.name} takes its directory as an argument`);
+    }
     named = undefined;
   }
-  if (named) enter(resolve(named), name === "init" ? " (mkdir it first, or use `yap create <dir>`)" : "");
+  if (named) {
+    const path = resolve(named);
+    try {
+      enter(path, name === "init" ? " (mkdir it first, or use `yap create <dir>`)" : "");
+    } catch (err) {
+      if (!askingForHelp && !(command && "anyDirectory" in command)) throw err;
+      return { argv: flag.argv, dir: path };
+    }
+  }
   return { argv: flag.argv, dir: process.cwd() };
 }

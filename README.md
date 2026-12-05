@@ -123,8 +123,9 @@ YAP_DIR=/srv/yap/team yap status    # the same, from the environment
 ```
 
 `--dir` wins over `YAP_DIR`; with neither, the command works on the current
-directory. The directory must exist (`yap init` does not make it). The command
-then behaves as if run from inside it, so a relative path in an argument
+directory. The directory must exist (`yap init` does not make it), except for
+help (`yap help`, `--help`) and `yap version`, which work whatever is named.
+The command then behaves as if run from inside it, so a relative path in an argument
 (`backup --out`, `restore <path>`, `driver add ./pkg`) is relative to the
 instance directory. `yap create <dir>` takes its directory as an argument: it
 refuses `--dir` and ignores `YAP_DIR`.
@@ -188,7 +189,10 @@ curl -H "Authorization: Bearer $YAP_USER_KEY" http://localhost:8787/v1/spaces
 Earlier versions also let the CLI act as a user. The commands that did
 (`yap spaces`, `bundles`, `items`, `keys`, `connections`), remote mode
 (`--url`/`--key`) and `yap users create --save` now answer with one line
-saying where the work went, and exit 2 (a usage error); they go entirely at 1.0. `--sysadmin`
+saying where the work went, and exit 2 (a usage error); they go entirely at 1.0.
+A user's own keys and connected apps are on REST only (`/v1/keys`,
+`/v1/oauth/grants`), so `yap keys` and `yap connections` point there and to
+`yap users keys` / `yap users connections`. `--sysadmin`
 on `yap api` is accepted and ignored until then. `YAP_URL` and `YAP_KEY` are
 ignored. A key saved by `--save` in `.yap/credentials.json` is left in place
 and `yap status` points it out: delete it, and revoke the key if nothing else

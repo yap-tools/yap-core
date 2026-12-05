@@ -83,8 +83,8 @@ describe("command table", () => {
       if (command.removed) continue;
       expect(help).toMatch(new RegExp(`^  \\[?${command.name}\\b`, "m"));
     }
-    expect(help).toContain("  spaces, bundles, items, keys, connections\n");
-    expect(help).toContain("Removed: use MCP (/mcp) or REST (/v1) with a user's access key");
+    expect(help).toMatch(/\n  spaces, bundles, items +Removed: use MCP \(\/mcp\) or REST \(\/v1\) with a user's access key\n/);
+    expect(help).toMatch(/\n  keys, connections +Removed: use `yap users keys` \/ `yap users connections`;/);
   });
 
   it("groups the general help in order and keeps every form and flag", () => {
@@ -194,6 +194,15 @@ describe("yap help", () => {
     expect(r.stdout).toContain("deprecated");
     expect(snapshot(dir)).toEqual([]);
   });
+
+  it("prints the same deprecation line for yap service as running it does", async () => {
+    const dir = tempDir();
+    const line = 'yap: "yap service" is now "yap daemon" (deprecated alias, removed at 1.0)';
+    expect((await yap(["service"], dir)).stderr.split("\n")[0]).toBe(line);
+    for (const args of [["service", "--help"], ["help", "service"]]) {
+      expect((await yap(args, dir)).stdout.split("\n")[0]).toBe(line);
+    }
+  });
 });
 
 describe("yap with an unknown command", () => {
@@ -237,15 +246,23 @@ function instanceFor(baseUrl: string): string {
   return dir;
 }
 
+/** Content is on MCP and REST; a user's keys and connected apps are on REST only. */
+function removalLine(name: string, base: string): string {
+  const route = { keys: "/v1/keys", connections: "/v1/oauth/grants" }[name];
+  const head = `\`yap ${name}\` was removed: the CLI is for operators. `;
+  return route
+    ? `${head}A user manages their own ${name} over REST (${base}${route}) with an access key; ` +
+        `the operator manages anyone's with \`yap users ${name}\`.`
+    : `${head}Work with ${name} over MCP (${base}/mcp) or REST (${base}/v1) with a user's access key.`;
+}
+
 describe("removed commands and flags", () => {
   it("answer with one line and exit 2 (usage), without a request", async () => {
     const api = await recordingServer();
     try {
       const dir = instanceFor(api.url);
       for (const name of ["spaces", "bundles", "items", "keys", "connections"]) {
-        const message =
-          `\`yap ${name}\` was removed: the CLI is for operators. Work with ${name} over ` +
-          `MCP (${api.url}/mcp) or REST (${api.url}/v1) with a user's access key.`;
+        const message = removalLine(name, api.url);
         for (const args of [[name], [name, "list"], [name, "--help"], ["help", name]]) {
           expect(await yap(args, dir)).toEqual({ code: 2, stdout: "", stderr: `yap: ${message}\n` });
         }
@@ -262,6 +279,9 @@ describe("removed commands and flags", () => {
   });
 
   it("leave the base URL out outside an instance directory", async () => {
+    for (const name of ["keys", "connections"]) {
+      expect((await yap([name], tempDir())).stderr).toBe(`yap: ${removalLine(name, "")}\n`);
+    }
     expect(await yap(["spaces", "list"], tempDir())).toEqual({
       code: 2,
       stdout: "",
@@ -384,7 +404,7 @@ describe("yap user create, the deprecated alias", () => {
 
   it("shows only the create form as its help", () => {
     const help = renderCommandHelp(findCommand("user")!);
-    expect(help).toContain('"yap user create" is deprecated: use "yap users create"');
+    expect(help).toContain('"yap user create" is now "yap users create" (deprecated alias, removed at 1.0)');
     expect(help).toContain("yap users create <name>");
     expect(help).not.toContain("users delete");
   });
