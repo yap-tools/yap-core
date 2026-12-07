@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 
 import { CliError } from "./errors.js";
 import { sourcePath, stateDir } from "./layout.js";
+import { readBuildInfo, type BuildInfo } from "./version.js";
 
 export const SERVER_PACKAGE = "yap-core";
 const RELEASES = "https://github.com/yap-tools/yap-core/releases";
@@ -194,7 +195,22 @@ export function vendoredServerEntry(dir: string): string | undefined {
   return existsSync(entry) ? entry : undefined;
 }
 
-export const vendoredServerVersion = serverVersionIn;
+/**
+ * The build of the yap-core installed under a directory, if any. A git-sourced
+ * one that recorded no commit takes it from npm's lockfile.
+ */
+export function serverBuildIn(prefix: string, source: Source): BuildInfo | undefined {
+  const version = serverVersionIn(prefix);
+  if (!version) return undefined;
+  let commit: string | null = null;
+  try {
+    commit = readBuildInfo(join(prefix, "node_modules", SERVER_PACKAGE)).commit;
+  } catch {
+    // Cosmetic: an unreadable record must not stop `status` or `upgrade`.
+  }
+  if (!commit && source.kind === "git") commit = installedGitCommit(prefix) ?? null;
+  return { version, commit };
+}
 
 /** The server entry `start`/`serve` should execute for this instance. */
 export function serverEntry(dir: string): string {

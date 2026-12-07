@@ -11,6 +11,8 @@ import { createGunzip, createGzip } from "node:zlib";
 
 import { extract as tarExtract, pack as tarPack } from "tar-stream";
 
+import { displayVersion } from "../instance/version.js";
+
 export type BackupTrigger = "manual" | "pre-migration" | "pre-upgrade" | "scheduled";
 
 export interface ArchiveEntryMeta {
@@ -23,6 +25,8 @@ export interface BackupManifest {
   format: 1;
   createdAt: string;
   yapVersion: string;
+  /** The commit of a build between releases, null for a release; absent in archives that did not record it. */
+  yapCommit?: string | null;
   trigger: BackupTrigger;
   db: { dialect: "sqlite" | "pg"; migrationIndex: number; migrationTag: string };
   blobDriver: "fs" | "s3";
@@ -33,6 +37,11 @@ export interface BackupManifest {
 }
 
 export const MANIFEST_PATH = "manifest.json";
+
+/** The version that wrote an archive, as people read it. */
+export function writtenBy(manifest: BackupManifest): string {
+  return displayVersion({ version: manifest.yapVersion, commit: manifest.yapCommit ?? null });
+}
 
 export function archiveName(at: Date, trigger: BackupTrigger): string {
   const stamp = at.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
@@ -77,13 +86,25 @@ export async function writeArchive(
   return full;
 }
 
-async function scan(path: string, onEntry: (name: string, bytes: Buffer) => Promise<void> | void): Promise<void> {
+/** Hands each entry's bytes to `onEntry`; with `only`, just that entry's, the rest being read past. */
+async function scan(
+  path: string,
+  onEntry: (name: string, bytes: Buffer) => Promise<void> | void,
+  only?: string,
+): Promise<void> {
   const extract = tarExtract();
   extract.on("entry", (header, stream, next) => {
+    if (only !== undefined && header.name !== only) {
+      stream.on("end", () => next());
+      stream.on("error", (err) => extract.destroy(err));
+      stream.resume();
+      return;
+    }
     const chunks: Buffer[] = [];
     stream.on("data", (c: Buffer) => chunks.push(c));
     stream.on("end", () => {
-      Promise.resolve(onEntry(header.name, Buffer.concat(chunks))).then(
+      // Inside then(), so a synchronous throw rejects the scan too.
+      Promise.resolve().then(() => onEntry(header.name, Buffer.concat(chunks))).then(
         () => next(),
         (err: Error) => extract.destroy(err),
       );
@@ -95,9 +116,13 @@ async function scan(path: string, onEntry: (name: string, bytes: Buffer) => Prom
 
 export async function readManifest(path: string): Promise<BackupManifest> {
   let manifest: BackupManifest | undefined;
-  await scan(path, (name, bytes) => {
-    if (name === MANIFEST_PATH) manifest = JSON.parse(bytes.toString("utf8")) as BackupManifest;
-  });
+  await scan(
+    path,
+    (_name, bytes) => {
+      manifest = JSON.parse(bytes.toString("utf8")) as BackupManifest;
+    },
+    MANIFEST_PATH,
+  );
   if (!manifest) throw new Error(`not a yap backup archive (no ${MANIFEST_PATH}): ${path}`);
   if (manifest.format !== 1) throw new Error(`unsupported backup format ${String(manifest.format)}`);
   return manifest;

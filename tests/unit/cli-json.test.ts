@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { initInstance } from "../../src/cli/init.js";
 import { createDb } from "../../src/db/index.js";
+import { readBuildInfo } from "../../src/instance/version.js";
 
 const run = promisify(execFile);
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -148,10 +149,8 @@ async function freePort(): Promise<number> {
 describe("--json output", () => {
   it("version and help are data", async () => {
     const dir = tempDir();
-    expect(doc(await yap(["version", "--json"], dir))).toEqual({
-      version: JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version,
-      commit: null,
-    });
+    // Run from src/, so the commit is whatever the checkout's last build recorded.
+    expect(doc(await yap(["version", "--json"], dir))).toEqual(readBuildInfo(ROOT));
 
     const all = doc(await yap(["--json", "help"], dir));
     const status = all.find((c: { name: string }) => c.name === "status");
@@ -271,7 +270,9 @@ describe("--json output", () => {
       const check = await yap(["upgrade", "--check", "--json"], dir, { ...env, FAKE_NPM_VERSION: "2.0.0" });
       expect(doc(check)).toEqual({
         from: "1.2.3",
+        fromCommit: null,
         to: "2.0.0",
+        toCommit: null,
         source: "release",
         changed: false,
         restarted: false,
@@ -287,7 +288,9 @@ describe("--json output", () => {
       const upgrade = await yap(["upgrade", "--json"], dir, { ...env, FAKE_NPM_VERSION: "2.0.0" });
       expect(doc(upgrade)).toEqual({
         from: "1.2.3",
+        fromCommit: null,
         to: "2.0.0",
+        toCommit: null,
         source: "release",
         changed: true,
         restarted: true,
@@ -487,7 +490,7 @@ describe("--json on the server side (in-process)", () => {
       const sunk = doc(await yap(["backup", "--json"], dir));
       expect(sunk).toEqual({ name: expect.stringMatching(/^yap-backup-.*-manual\.tar\.gz$/), sink: expect.any(String), size: expect.any(Number) });
       const list = doc(await yap(["backup", "list", "--json"], dir));
-      expect(list).toEqual({ data: [{ name: sunk.name, trigger: "manual", bytes: sunk.size }] });
+      expect(list).toEqual({ data: [{ name: sunk.name, trigger: "manual", bytes: sunk.size, ...readBuildInfo(ROOT) }] });
 
       const restore = await yap(["restore", out, "--json"], dir);
       expect(doc(restore)).toEqual({ restored: "b.tar.gz", from: out });

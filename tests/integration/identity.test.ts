@@ -9,7 +9,7 @@ describeEachAdapter("identity & keys", (adapter) => {
   let sysadmin: ApiClient;
 
   beforeAll(async () => {
-    app = await bootTestApp({}, await adapter.makeDb());
+    app = await bootTestApp({}, await adapter.makeDb(), undefined, { version: "1.2.3", commit: "abc1234" });
     sysadmin = apiClient(app.baseUrl, TEST_SYSADMIN_KEY);
   });
 
@@ -76,8 +76,10 @@ describeEachAdapter("identity & keys", (adapter) => {
         externalId: null,
         deniedCapabilities: [],
         providerLoginOnly: false,
+        version: "1.2.3",
+        commit: "abc1234",
       });
-      expect(Object.keys(res.body).sort()).toEqual(["deniedCapabilities", "externalId", "id", "name", "providerLoginOnly"]);
+      expect(Object.keys(res.body).sort()).toEqual(["commit", "deniedCapabilities", "externalId", "id", "name", "providerLoginOnly", "version"]);
       expect(res.body).not.toHaveProperty("createdAt");
       expect(res.body).not.toHaveProperty("key");
       expect(res.body).not.toHaveProperty("keyHash");

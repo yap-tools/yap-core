@@ -16,6 +16,7 @@ import type { InstallOptions, Source } from "../../src/instance/server.js";
 
 interface FakeServer {
   version: string;
+  commit?: string;
   /** Exit code of `preflight`; undefined = the build has no preflight. */
   preflight?: number;
   /** The install produced no server entry at all. */
@@ -52,7 +53,7 @@ vi.mock("../../src/cli/lifecycle.js", async (importOriginal) => ({
 const { cmdUpgrade } = await import("../../src/cli/setup.js");
 const { stopInstance } = await import("../../src/instance/proc.js");
 const { startServer } = await import("../../src/cli/lifecycle.js");
-const { installSpec, vendoredServerVersion } = await import("../../src/instance/server.js");
+const { installSpec, serverVersionIn } = await import("../../src/instance/server.js");
 
 /** A fake yap-core under `prefix`: package.json, dist/index.js, backup/run.js and, if it has one, db/preflight.js. */
 function writeFakeServer(prefix: string, fake: FakeServer, label: string): void {
@@ -61,6 +62,8 @@ function writeFakeServer(prefix: string, fake: FakeServer, label: string): void 
   const dist = join(pkg, "dist");
   mkdirSync(join(dist, "backup"), { recursive: true });
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: fake.version }));
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(join(dist, "build-info.json"), JSON.stringify(fake.commit ? { commit: fake.commit } : {}));
   writeFileSync(join(dist, "backup", "run.js"), "");
   if (fake.preflight !== undefined) {
     mkdirSync(join(dist, "db"), { recursive: true });
@@ -106,13 +109,24 @@ function stagingLeftovers(): string[] {
   return existsSync(root) ? readdirSync(root) : [];
 }
 
+describe("yap upgrade between builds", () => {
+  it("names both builds by their commits, and restarts when only the commit differs", async () => {
+    writeFakeServer(dir, { version: "1.0.0", commit: "aaaaaaa", preflight: 0 }, "old");
+    fakes.staged = { version: "1.0.0", preflight: 0 };
+    fakes.installed = { version: "1.0.0", preflight: 0 };
+    await cmdUpgrade(dir, []);
+    expect(console.log).toHaveBeenCalledWith("upgraded 1.0.0+aaaaaaa → 1.0.0");
+    expect(startServer).toHaveBeenCalled();
+  });
+});
+
 describe("yap upgrade with a failing preflight", () => {
   it("stops before the backup, installs nothing and does not restart", async () => {
     fakes.staged = { version: "2.0.0", preflight: 1 };
     await expect(cmdUpgrade(dir, ["v2.0.0"])).rejects.toThrow(
       /2\.0\.0 cannot start on this instance as it stands .* nothing was installed, and 1\.0\.0 is still installed and running/,
     );
-    expect(vendoredServerVersion(dir)).toBe("1.0.0");
+    expect(serverVersionIn(dir)).toBe("1.0.0");
     expect(installs.map((i) => i.prefix !== undefined)).toEqual([true]); // only the staging install
     expect(calls()).toEqual([{ who: "staged 2.0.0", args: ["preflight"], envFile: join(dir, ".env") }]);
     expect(stopInstance).not.toHaveBeenCalled();
@@ -138,7 +152,7 @@ describe("yap upgrade with a passing preflight", () => {
       spec: installSpec({ kind: "release", version: "v2.0.0" }),
       source: { kind: "release" },
     });
-    expect(vendoredServerVersion(dir)).toBe("2.0.0");
+    expect(serverVersionIn(dir)).toBe("2.0.0");
     expect(stopInstance).toHaveBeenCalledOnce();
     expect(startServer).toHaveBeenCalledOnce();
     expect(stagingLeftovers()).toEqual([]);
@@ -170,7 +184,7 @@ describe("yap upgrade --check", () => {
     await cmdUpgrade(dir, ["v2.0.0", "--check"]);
     expect(installs.map((i) => i.prefix !== undefined)).toEqual([true]);
     expect(calls().map((c) => c.args[0])).toEqual(["preflight"]);
-    expect(vendoredServerVersion(dir)).toBe("1.0.0");
+    expect(serverVersionIn(dir)).toBe("1.0.0");
     expect(startServer).not.toHaveBeenCalled();
     expect(stagingLeftovers()).toEqual([]);
   });
@@ -179,7 +193,7 @@ describe("yap upgrade --check", () => {
     fakes.staged = { version: "2.0.0", preflight: 1 };
     await expect(cmdUpgrade(dir, ["--check"])).rejects.toThrow(/nothing was installed/);
     expect(installs).toHaveLength(1);
-    expect(vendoredServerVersion(dir)).toBe("1.0.0");
+    expect(serverVersionIn(dir)).toBe("1.0.0");
   });
 });
 
@@ -190,7 +204,7 @@ describe("yap upgrade to a build without preflight", () => {
     await cmdUpgrade(dir, ["v0.8.0"]);
     expect(console.error).toHaveBeenCalledWith("note: 0.8.0 predates upgrade preflight — nothing to check before installing it");
     expect(calls().map((c) => [c.who, c.args[0]])).toEqual([["old 1.0.0", "backup"]]);
-    expect(vendoredServerVersion(dir)).toBe("0.8.0");
+    expect(serverVersionIn(dir)).toBe("0.8.0");
   });
 });
 
@@ -200,6 +214,6 @@ describe("yap upgrade when staging produced no server", () => {
     await expect(cmdUpgrade(dir, [])).rejects.toThrow(/produced no server — nothing was changed/);
     expect(installs).toHaveLength(1);
     expect(calls()).toEqual([]);
-    expect(vendoredServerVersion(dir)).toBe("1.0.0");
+    expect(serverVersionIn(dir)).toBe("1.0.0");
   });
 });

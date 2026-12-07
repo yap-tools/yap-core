@@ -23,6 +23,8 @@ export interface BackupSink {
   store(name: string, srcPath: string): Promise<void>;
   /** Valid archive names, newest first (names sort by their UTC stamp). */
   list(): Promise<SinkEntry[]>;
+  /** Where an archive is on this machine's disk; only drivers that keep it there have this. */
+  localPath?(name: string): string;
   /** Stream an archive's bytes out of the sink. */
   read(name: string): Promise<Readable>;
   remove(name: string): Promise<void>;
@@ -60,6 +62,7 @@ export async function createBackupSink(config: FsBackupSinkConfig | S3BackupSink
           .reverse()
           .map((name) => ({ name, bytes: statSync(join(root, name)).size }));
       },
+      localPath: (name) => join(root, name),
       read: async (name) => createReadStream(join(root, name)),
       remove: async (name) => rmSync(join(root, name), { force: true }),
       describe: () => config.root,

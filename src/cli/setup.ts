@@ -18,17 +18,16 @@ import {
   entrySupportsPreflight,
   execEntry,
   execInServer,
-  installedGitCommit,
   installServer,
   pinnedSpec,
   readSource,
+  serverBuildIn,
   serverEntryIn,
   serverSupportsBackup,
-  serverVersionIn,
   sourceLabel,
   type Source,
-  vendoredServerVersion,
 } from "../instance/server.js";
+import { displayVersion, type BuildInfo } from "../instance/version.js";
 import { runInstalledCheck } from "./check.js";
 import { CHOICE_OPTIONS, chooseInstance, DEFAULT_USER, summarize, type ChoiceFlags, type InstanceChoices } from "./choices.js";
 import { initInstance, overriddenSettings } from "./init.js";
@@ -160,12 +159,8 @@ async function initialize(
     say(`Installing the Yap server into ${dir} (${sourceLabel(source)})…`);
     await installServer(dir, source, { stdio: childStdio() });
     installed = serverInfo(dir);
-    if (installed.source === "git") {
-      const sha = installed.commit;
-      print(`Installed yap-core ${sourceLabel(source)}${sha ? ` @ ${sha}` : ""} (reports ${installed.version}).`);
-    } else {
-      print(`Installed yap-core ${installed.version ?? ""}`.trimEnd() + ".");
-    }
+    const shown = installed.version ? displayVersion({ version: installed.version, commit: installed.commit }) : "";
+    print(`Installed yap-core ${shown}`.trimEnd() + (source.kind === "git" ? ` (${sourceLabel(source)}).` : "."));
 
     say("");
     say("Checking the database and file storage through the installed server…");
@@ -177,7 +172,7 @@ async function initialize(
       );
     }
     if (passed === null) {
-      say(`note: ${installed.version ?? "the installed server"} predates \`yap check\`; the database and storage were not checked`);
+      say(`note: ${shown || "the installed server"} predates \`yap check\`; the database and storage were not checked`);
     } else checked = true;
   }
 
@@ -228,7 +223,7 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
     },
     allowPositionals: true,
   });
-  const before = vendoredServerVersion(dir);
+  const before = serverBuildIn(dir, readSource(dir));
   if (!before) throw new CliError("no server installed here — `yap init` first", "not_found");
 
   // An explicit ref switches (and re-pins) the source; a bare upgrade re-pulls
@@ -236,10 +231,11 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
   // latest release.
   const source = positionals[0] ? classifyVersion(positionals[0]) : readSource(dir);
 
-  const { spec, target } = await checkStaged(dir, source, before);
+  const was = displayVersion(before);
+  const { spec, target } = await checkStaged(dir, source, was);
   if (values.check) {
-    print(`check only: nothing was installed or backed up (${before} unchanged)`);
-    emit({ from: before, to: target, source: source.kind, changed: false, restarted: false, backedUp: false, checkOnly: true });
+    print(`check only: nothing was installed or backed up (${was} unchanged)`);
+    emit({ ...fromTo(before, target), source: source.kind, changed: false, restarted: false, backedUp: false, checkOnly: true });
     return;
   }
 
@@ -266,17 +262,16 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
   }
 
   await installServer(dir, source, { spec, stdio: childStdio() });
-  const after = vendoredServerVersion(dir) ?? null;
+  const after = serverBuildIn(dir, source);
+  const now = after ? displayVersion(after) : null;
 
-  // A git ref keeps the same package version across commits, so the version
-  // string can't tell us whether the code moved — assume a branch build always
-  // did, and restart for it.
-  const changed = source.kind === "git" ? true : before !== after;
+  // A git ref keeps the same package version across commits, and a build may
+  // not know its commit — assume a branch build always moved, and restart for it.
+  const changed = source.kind === "git" ? true : was !== now;
   if (source.kind === "git") {
-    const sha = installedGitCommit(dir);
-    print(`reinstalled ${sourceLabel(source)}${sha ? ` @ ${sha}` : ""} (reports ${after})`);
+    print(`reinstalled ${now} (${sourceLabel(source)})`);
   } else {
-    print(before === after ? `already at ${after}` : `upgraded ${before} → ${after}`);
+    print(changed ? `upgraded ${was} → ${now}` : `already at ${now}`);
   }
 
   let restarted = false;
@@ -286,7 +281,17 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
     say(startedLine(await startServer(dir)));
     restarted = true;
   }
-  emit({ from: before, to: after, source: source.kind, changed, restarted, backedUp, checkOnly: false });
+  emit({ ...fromTo(before, after), source: source.kind, changed, restarted, backedUp, checkOnly: false });
+}
+
+/** The `from`/`to` part of upgrade's document: plain versions, each with its commit. */
+function fromTo(before: BuildInfo, after: BuildInfo | undefined) {
+  return {
+    from: before.version,
+    fromCommit: before.commit,
+    to: after?.version ?? null,
+    toCommit: after?.commit ?? null,
+  };
 }
 
 /**
@@ -295,14 +300,14 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
  * staging copy is removed whatever happens, and one an interrupted upgrade
  * left behind is cleared at the start (so two upgrades of one instance must
  * not run at once, as they never could: both would install in place). Returns
- * the pinned spec of what was checked, for the real install, and the version
- * the target reports (null if it reports none).
+ * the pinned spec of what was checked, for the real install, and the target's
+ * build (undefined if it reports no version).
  */
 async function checkStaged(
   dir: string,
   source: Source,
-  before: string,
-): Promise<{ spec: string | undefined; target: string | null }> {
+  was: string,
+): Promise<{ spec: string | undefined; target: BuildInfo | undefined }> {
   const staging = stagingDir(dir);
   rmSync(staging, { recursive: true, force: true }); // a copy left by an interrupted run
   try {
@@ -316,11 +321,12 @@ async function checkStaged(
     const entry = serverEntryIn(staging);
     // Fail closed: a staged copy without a server is not an older release.
     if (!existsSync(entry)) throw new CliError(`staging ${sourceLabel(source)} produced no server — nothing was changed`);
-    const version = serverVersionIn(staging) ?? null;
+    const target = serverBuildIn(staging, source);
+    const shown = target ? displayVersion(target) : "the target";
     const spec = pinnedSpec(staging, source);
     if (!entrySupportsPreflight(entry)) {
-      console.error(`note: ${version ?? "the target"} predates upgrade preflight — nothing to check before installing it`);
-      return { spec, target: version };
+      console.error(`note: ${shown} predates upgrade preflight — nothing to check before installing it`);
+      return { spec, target };
     }
     // The staged build finds the instance's .env from the instance directory;
     // an explicit YAP_ENV_FILE already in the environment still wins. It runs
@@ -330,12 +336,12 @@ async function checkStaged(
     const code = await execEntry(entry, dir, ["preflight"], env, childStdio());
     if (code !== 0) {
       throw new CliError(
-        `${version ?? "the target"} cannot start on this instance as it stands (see above) — nothing was installed, ` +
-          `and ${before} is still installed${runningPid(dir) ? " and running" : ""}`,
+        `${shown} cannot start on this instance as it stands (see above) — nothing was installed, ` +
+          `and ${was} is still installed${runningPid(dir) ? " and running" : ""}`,
         "refused",
       );
     }
-    return { spec, target: version };
+    return { spec, target };
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }

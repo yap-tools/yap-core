@@ -10,6 +10,7 @@ import { Cron } from "croner";
 
 import type { BlobStore } from "../blob/index.js";
 import type { Db } from "../db/index.js";
+import type { BuildInfo } from "../instance/version.js";
 import type { YapLogger } from "../logger.js";
 import { exportBackup } from "./export.js";
 import { archiveName, type BackupTrigger } from "./format.js";
@@ -19,7 +20,7 @@ export interface AutoBackupCtx {
   db: Db;
   blob: BlobStore;
   sink: BackupSink;
-  yapVersion: string;
+  build: BuildInfo;
   /** Test injection for deterministic archive names. */
   now?: () => Date;
 }
@@ -34,7 +35,7 @@ export async function storeBackup(ctx: AutoBackupCtx, trigger: BackupTrigger): P
   const work = mkdtempSync(join(tmpdir(), "yap-backup-"));
   try {
     const path = join(work, name);
-    await exportBackup({ db: ctx.db, blob: ctx.blob, trigger, yapVersion: ctx.yapVersion, outPath: path });
+    await exportBackup({ db: ctx.db, blob: ctx.blob, trigger, build: ctx.build, outPath: path });
     const bytes = statSync(path).size;
     await ctx.sink.store(name, path);
     return { name, bytes };

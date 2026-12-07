@@ -6,7 +6,6 @@
  * cli/output.ts).
  */
 import { createWriteStream, existsSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -19,11 +18,12 @@ import { CliError, usageError } from "../instance/errors.js";
 import { runningPid } from "../instance/proc.js";
 import { ConfigError, loadConfig, type YapConfig } from "../config.js";
 import { createDb } from "../db/index.js";
+import { ownBuildInfo } from "../instance/version.js";
 import { storeBackup } from "./auto.js";
 import { exportBackup } from "./export.js";
-import { parseArchiveName, readManifest, type BackupTrigger } from "./format.js";
+import { parseArchiveName, readManifest, writtenBy, type BackupManifest, type BackupTrigger } from "./format.js";
 import { importArchive } from "./import.js";
-import { createBackupSink } from "./sink.js";
+import { createBackupSink, type BackupSink } from "./sink.js";
 
 function loadEnvAndConfig(): YapConfig {
   const envFile = resolveEnvFile();
@@ -41,12 +41,22 @@ function loadEnvAndConfig(): YapConfig {
   }
 }
 
-function yapVersion(): string {
-  return (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
-}
-
 /** What one backup wrote: a file (`path`) or an archive in the sink (`sink`). */
 export type BackupResult = { name: string; size: number } & ({ path: string } | { sink: string });
+
+/**
+ * An archive's manifest, for `backup list`. It is the archive's last entry, so
+ * reading it reads the whole archive: done for archives on local disk, not for
+ * ones that would have to be downloaded. Undefined when it cannot be read.
+ */
+async function localManifest(sink: BackupSink, name: string): Promise<BackupManifest | undefined> {
+  if (!sink.localPath) return undefined;
+  try {
+    return await readManifest(sink.localPath(name));
+  } catch {
+    return undefined;
+  }
+}
 
 /** `yap backup [list] [--out <path>]`. */
 export async function runBackup(dir: string, argv: string[]): Promise<void> {
@@ -59,9 +69,21 @@ export async function runBackup(dir: string, argv: string[]): Promise<void> {
     const config = loadEnvAndConfig();
     const sink = await createBackupSink(config.backup.sink);
     const entries = await sink.list();
-    const data = entries.map((e) => ({ name: e.name, trigger: parseArchiveName(e.name)!.trigger, bytes: e.bytes ?? null }));
-    if (data.length === 0) print(`no backups in ${sink.describe()}`);
-    for (const e of data) print(`${e.name}  (${e.trigger}${e.bytes ? `, ${e.bytes} bytes` : ""})`);
+    if (entries.length === 0) print(`no backups in ${sink.describe()}`);
+    const data = [];
+    for (const { name, bytes } of entries) {
+      const trigger = parseArchiveName(name)!.trigger;
+      const manifest = await localManifest(sink, name);
+      const details = [trigger, ...(bytes ? [`${bytes} bytes`] : []), ...(manifest ? [`yap ${writtenBy(manifest)}`] : [])];
+      print(`${name}  (${details.join(", ")})`);
+      data.push({
+        name,
+        trigger,
+        bytes,
+        version: manifest?.yapVersion ?? null,
+        commit: manifest?.yapCommit ?? null,
+      });
+    }
     emit({ data });
     return;
   }
@@ -97,7 +119,7 @@ export async function takeBackup(dir: string, argv: string[]): Promise<{ result:
     const blob = await createBlobStore(config);
     if (values.out) {
       const out = isAbsolute(values.out) ? values.out : resolve(dir, values.out);
-      const manifest = await exportBackup({ db, blob, trigger, yapVersion: yapVersion(), outPath: out });
+      const manifest = await exportBackup({ db, blob, trigger, build: ownBuildInfo(), outPath: out });
       const rows = Object.values(manifest.tables).reduce((a, b) => a + b, 0);
       for (const w of manifest.warnings) console.error(`warning: ${w}`);
       return {
@@ -106,7 +128,7 @@ export async function takeBackup(dir: string, argv: string[]): Promise<{ result:
       };
     }
     const sink = await createBackupSink(config.backup.sink);
-    const { name, bytes } = await storeBackup({ db, blob, sink, yapVersion: yapVersion() }, trigger);
+    const { name, bytes } = await storeBackup({ db, blob, sink, build: ownBuildInfo() }, trigger);
     return {
       result: { name, sink: sink.describe(), size: bytes },
       line: `backup written: ${name} → ${sink.describe()}`,
@@ -164,7 +186,7 @@ export async function runRestore(dir: string, argv: string[]): Promise<void> {
     const manifest = await readManifest(archivePath);
     say(
       `restoring ${manifest.createdAt} ${manifest.trigger} backup ` +
-        `(schema index ${manifest.db.migrationIndex}, from ${manifest.db.dialect})`,
+        `(schema index ${manifest.db.migrationIndex}, from ${manifest.db.dialect}, written by yap ${writtenBy(manifest)})`,
     );
 
     // Machine-level prep: keep the current data aside until the import succeeds.

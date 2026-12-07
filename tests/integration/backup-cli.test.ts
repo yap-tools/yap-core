@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runBackup, runRestore } from "../../src/backup/run.js";
 import { createBlobStore } from "../../src/blob/index.js";
 import type { YapConfig } from "../../src/config.js";
+import { displayVersion, ownBuildInfo } from "../../src/instance/version.js";
 import { createDb } from "../../src/db/index.js";
 import { CliError } from "../../src/instance/errors.js";
 
@@ -72,7 +73,9 @@ describe("backup/restore CLI runners (sqlite/fs instance)", () => {
     expect(archives[0]).toMatch(/^yap-backup-.*-manual\.tar\.gz$/);
 
     await runBackup(dir, ["list"]);
-    expect(vi.mocked(console.log).mock.calls.flat().join("\n")).toContain(archives[0]);
+    const listed = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(listed).toContain(archives[0]);
+    expect(listed).toContain(`yap ${displayVersion(ownBuildInfo())}`);
 
     await runRestore(dir, ["--latest"]);
     // data intact, aside copies cleaned up
@@ -82,6 +85,14 @@ describe("backup/restore CLI runners (sqlite/fs instance)", () => {
     expect(await db.appliedMigrations()).toBe(db.journalLength());
     await db.close();
     expect(readdirSync(join(dir, "data")).filter((f) => f.includes("pre-restore"))).toEqual([]);
+  });
+
+  it("lists an archive it cannot read, without a version", async () => {
+    mkdirSync(join(dir, "data", "backups"), { recursive: true });
+    writeFileSync(join(dir, "data", "backups", "yap-backup-20260101T000000Z-manual.tar.gz"), "not an archive");
+    await runBackup(dir, ["list"]);
+    const listed = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(listed).toContain("yap-backup-20260101T000000Z-manual.tar.gz  (manual, 14 bytes)");
   });
 
   it("writes to an explicit --out path instead of the sink", async () => {

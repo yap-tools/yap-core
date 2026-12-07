@@ -12,6 +12,8 @@ import type { YapConfig } from "../../src/config.js";
 import type { Db } from "../../src/db/index.js";
 import { describeEachAdapter, type Adapter } from "../helpers/adapters.js";
 
+const BUILD = { version: "0.0.0", commit: "abc1234" };
+
 /** Minimal config for an fs blob store rooted in a temp dir — the fs driver
  * only reads blob.root, masterKey and baseUrl. */
 function blobConfig(root: string): YapConfig {
@@ -144,7 +146,7 @@ describeEachAdapter("backup export", (adapter: Adapter) => {
     const blob = await createBlobStore(blobConfig(join(work, "blobs")));
 
     const out = join(work, "out.tar.gz");
-    const manifest = await exportBackup({ db, blob, trigger: "manual", yapVersion: "0.0.0", outPath: out });
+    const manifest = await exportBackup({ db, blob, trigger: "manual", build: BUILD, outPath: out });
 
     expect(manifest.tables.users).toBe(1);
     expect(manifest.tables.files).toBe(1);
@@ -153,6 +155,7 @@ describeEachAdapter("backup export", (adapter: Adapter) => {
     expect(manifest.db.dialect).toBe(adapter.dialect);
     expect(manifest.warnings).toEqual([]);
     expect((await readManifest(out)).trigger).toBe("manual");
+    expect(await readManifest(out)).toMatchObject({ yapVersion: "0.0.0", yapCommit: "abc1234" });
     await db.close();
   });
 
@@ -181,7 +184,7 @@ describeEachAdapter("backup export", (adapter: Adapter) => {
       db,
       blob,
       trigger: "manual",
-      yapVersion: "0.0.0",
+      build: BUILD,
       outPath: join(work, "o.tar.gz"),
     });
     expect(manifest.warnings).toHaveLength(1);
@@ -194,7 +197,7 @@ describeEachAdapter("backup export", (adapter: Adapter) => {
     const work = tmp();
     const blob = await createBlobStore(blobConfig(join(work, "blobs")));
     await expect(
-      exportBackup({ db, blob, trigger: "manual", yapVersion: "0.0.0", outPath: join(work, "o.tar.gz") }),
+      exportBackup({ db, blob, trigger: "manual", build: BUILD, outPath: join(work, "o.tar.gz") }),
     ).rejects.toThrow(/no schema/);
     await db.close();
   });
@@ -207,7 +210,7 @@ describeEachAdapter("backup import", (adapter: Adapter) => {
     await seed(db, join(work, "blobs"));
     const blob = await createBlobStore(blobConfig(join(work, "blobs")));
     const out = join(work, "out.tar.gz");
-    await exportBackup({ db, blob, trigger: "manual", yapVersion: "0.0.0", outPath: out });
+    await exportBackup({ db, blob, trigger: "manual", build: BUILD, outPath: out });
     await db.close();
 
     const db2 = await adapter.makeFreshDb();
@@ -240,7 +243,7 @@ describeEachAdapter("backup import", (adapter: Adapter) => {
     await seed(db, join(work, "blobs"));
     const blob = await createBlobStore(blobConfig(join(work, "blobs")));
     const out = join(work, "out.tar.gz");
-    await exportBackup({ db, blob, trigger: "manual", yapVersion: "0.0.0", outPath: out });
+    await exportBackup({ db, blob, trigger: "manual", build: BUILD, outPath: out });
     await db.close();
 
     const target = await adapter.makeDb();
@@ -261,7 +264,7 @@ describeEachAdapter("backup import", (adapter: Adapter) => {
     await db.insertRows("users", [{ id: "u1", name: "old", created_at: "x" }]);
     const blob = await createBlobStore(blobConfig(join(work, "blobs")));
     const out = join(work, "old.tar.gz");
-    const manifest = await exportBackup({ db, blob, trigger: "manual", yapVersion: "0.0.0", outPath: out });
+    const manifest = await exportBackup({ db, blob, trigger: "manual", build: BUILD, outPath: out });
     expect(manifest.db.migrationIndex).toBe(0);
     await db.close();
 
@@ -311,7 +314,7 @@ describeEachAdapter("backup import", (adapter: Adapter) => {
     ]);
     const blob = await createBlobStore(blobConfig(join(work, "blobs")));
     const out = join(work, "pre-services.tar.gz");
-    const manifest = await exportBackup({ db, blob, trigger: "manual", yapVersion: "0.0.0", outPath: out });
+    const manifest = await exportBackup({ db, blob, trigger: "manual", build: BUILD, outPath: out });
     expect(manifest.db.migrationIndex).toBe(5);
     expect(manifest.tables.hooks).toBe(1);
     await db.close();
@@ -342,7 +345,7 @@ describeEachAdapter("backup import", (adapter: Adapter) => {
     await seed(db, join(work, "blobs"));
     const blob = await createBlobStore(blobConfig(join(work, "blobs")));
     const out = join(work, "out.tar.gz");
-    const manifest = await exportBackup({ db, blob, trigger: "manual", yapVersion: "0.0.0", outPath: out });
+    const manifest = await exportBackup({ db, blob, trigger: "manual", build: BUILD, outPath: out });
     await db.close();
 
     const { writeArchiveRaw } = await import("../../src/backup/format.js");
@@ -370,7 +373,7 @@ it.runIf(PG_URL)("cross-dialect: sqlite export restores into pg and back", async
   await seed(sqliteDb, join(work, "blobs"));
   const blob = await createBlobStore(blobConfig(join(work, "blobs")));
   const out = join(work, "out.tar.gz");
-  await exportBackup({ db: sqliteDb, blob, trigger: "manual", yapVersion: "0.0.0", outPath: out });
+  await exportBackup({ db: sqliteDb, blob, trigger: "manual", build: BUILD, outPath: out });
   await sqliteDb.close();
 
   const pgDb = await createDb({ dialect: "pg", url: PG_URL! });
@@ -382,7 +385,7 @@ it.runIf(PG_URL)("cross-dialect: sqlite export restores into pg and back", async
 
   // and back: pg → sqlite
   const back = join(work, "back.tar.gz");
-  await exportBackup({ db: pgDb, blob: blob2, trigger: "manual", yapVersion: "0.0.0", outPath: back });
+  await exportBackup({ db: pgDb, blob: blob2, trigger: "manual", build: BUILD, outPath: back });
   await pgDb.dropAllTables();
   await pgDb.close();
 

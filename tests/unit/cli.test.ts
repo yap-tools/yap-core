@@ -27,7 +27,7 @@ import {
   pinnedSpec,
   readSource,
   vendoredServerEntry,
-  vendoredServerVersion,
+  serverVersionIn,
   writeSource,
 } from "../../src/instance/server.js";
 
@@ -234,7 +234,7 @@ describe("vendored server", () => {
     writeFileSync(join(pkgDir, "dist", "index.js"), "");
     writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.2.0" }));
     expect(vendoredServerEntry(dir)).toBe(join(pkgDir, "dist", "index.js"));
-    expect(vendoredServerVersion(dir)).toBe("0.2.0");
+    expect(serverVersionIn(dir)).toBe("0.2.0");
   });
 });
 
