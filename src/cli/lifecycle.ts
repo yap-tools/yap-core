@@ -14,6 +14,7 @@ import { CliError, usageError } from "../instance/errors.js";
 import { logPath, stateDir } from "../instance/layout.js";
 import { runningPid, startInstance, stopInstance, tailLog, tailLogLines } from "../instance/proc.js";
 import { execInServer, installedGitCommit, readSource, vendoredServerVersion } from "../instance/server.js";
+import { readName } from "./name.js";
 import { emit, jsonMode, print, say } from "./output.js";
 
 /**
@@ -44,20 +45,25 @@ export async function cmdServe(dir: string): Promise<void> {
 export async function startServer(dir: string): Promise<{ pid: number; url: string }> {
   const pid = startInstance(dir);
   const url = instanceBaseUrl(loadInstanceEnv(dir));
-  for (let waited = 0; waited < 15_000; waited += 300) {
-    try {
-      const res = await fetch(`${url}/health`);
-      if (res.ok) return { pid, url };
-    } catch {
-      // not up yet
-    }
-    await sleep(300);
-  }
+  if (await waitForHealth(`${url}/health`)) return { pid, url };
   throw new CliError(
     `started pid ${pid}, but ${url}/health has not answered after 15s — check \`yap logs\``,
     "unreachable",
     { pid, url },
   );
+}
+
+/** Polls a /health URL until it answers 2xx (true) or `ms` pass (false). */
+export async function waitForHealth(url: string, ms = 15_000): Promise<boolean> {
+  for (let waited = 0; waited < ms; waited += 300) {
+    try {
+      if ((await fetch(url)).ok) return true;
+    } catch {
+      // not up yet
+    }
+    await sleep(300);
+  }
+  return false;
 }
 
 /** The line `start` prints, and `create` and `upgrade` print as progress. */
@@ -126,14 +132,25 @@ export async function cmdStatus(dir: string): Promise<void> {
     );
   }
   const server = serverInfo(dir);
+  let name: string | null = null;
+  let nameText: string;
+  try {
+    name = readName(dir);
+    nameText = name ?? "(none): run yap rename <name>";
+  } catch (err) {
+    if (!(err instanceof CliError)) throw err;
+    nameText = "(unreadable): run yap rename <name>";
+    notes.push(err.message);
+  }
 
   const healthText = health.ok ? "ok" : health.status === null ? "unreachable" : `status ${health.status}`;
+  print(`name       ${nameText}`);
   print(`instance   ${dir}`);
   print(`server     ${describeServer(server)}`);
   print(`process    ${pid ? `running (pid ${pid})` : "not running (via yap start)"}`);
   print(`health     ${healthText} (${health.url})`);
   for (const note of notes) say(`note: ${note}`);
-  emit({ instance: dir, server, process: { running: pid !== null, pid }, health, notes });
+  emit({ name, instance: dir, server, process: { running: pid !== null, pid }, health, notes });
 }
 
 export async function cmdLogs(dir: string, argv: string[]): Promise<void> {

@@ -60,7 +60,9 @@ yap users create ada      # create your user; prints the key for your MCP or RES
 ```
 
 Or all of that in one go: `yap create my-yap`. In a terminal, `init` and
-`create` ask where the data goes: the database (SQLite, or Postgres),
+`create` first ask for the instance's name (see
+[*Instance names*](#instance-names); the folder's name by default, `--name`
+to give it), then where the data goes: the database (SQLite, or Postgres),
 files (on disk, or S3 and compatibles such as R2 and MinIO), the port and
 the public URL (and, for `create`, the first user's name). Each question
 shows its default in brackets, so Enter all the way through gives SQLite
@@ -115,7 +117,8 @@ By hand, with npm alone:
 npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz
 ```
 
-**An instance is a directory.** `yap init` writes a `.env` (generated
+**An instance is a directory.** `yap init` records the instance's name in
+`.yap/instance.json`, writes a `.env` (generated
 **sysadmin key** and master key — printed once, never overwritten — and the
 database and storage settings chosen, with the options not chosen left in
 as comments), a `data/` folder for the database and files, and vendors the
@@ -168,7 +171,7 @@ commands; `yap help <command>` (or `yap <command> --help`) shows one without
 running it:
 
 ```sh
-yap status                      # pid, health, server version
+yap status                      # name, pid, health, server version
 yap logs -f                     # follow .yap/logs/yap.log
 yap check                       # can the server reach its database and file storage?
 ```
@@ -200,6 +203,58 @@ The command then behaves as if run from inside it, so a relative path in an argu
 (`backup --out`, `restore <path>`, `driver add ./pkg`) is relative to the
 instance directory. `yap create <dir>` takes its directory as an argument: it
 refuses `--dir` and ignores `YAP_DIR`.
+
+### Instance names
+
+Every instance has a name: the one handle an operator uses for it. Its
+service is named after it (`yap-<name>.service`, `tools.yap.<name>`). The
+instance is still a folder; the name is a property of that folder, kept in
+`.yap/instance.json` as `{ "name": "<name>" }`. It is not in the `.env`, so it
+is not edited alongside the settings and does not reach the server's
+environment.
+
+A name is 1-40 characters of `a-z`, `0-9` and `-`, not starting or ending
+with `-`. Anything else is a usage error (exit 2) naming the rule. The
+suggested name is the folder's, lower-cased, with every run of other
+characters turned into one `-` (`My Yap` becomes `my-yap`), or `yap` if
+nothing is left.
+
+`yap init` and `yap create` ask for it first (`Instance name [<default>]`),
+or take `--name <name>`. Without a terminal, or with `--yes` or `--json`,
+the default is used unless `--name` is given. An invalid `--name` stops
+before anything is written. `yap status` shows it.
+
+```sh
+yap rename team-prod      # the only way to change it
+```
+
+`yap rename <new-name>` works on named and unnamed instances, and the same
+name again changes nothing. If the instance has a service under its old name
+(or, for an instance from before names, under the folder's name, which is
+what `yap daemon install` used then) that runs this folder, the service moves
+with it: it is stopped and disabled, the same unit or plist is written under
+the new name with only the name-derived parts changed (file name,
+`Description`, launchd `Label`), the old file is removed (a systemd drop-in
+folder, `yap-<old>.service.d`, moves along), systemd is reloaded, and the new one is enabled and started, then `/health` is waited
+for. A service that was not enabled is not enabled under the new name, and one
+that was not running is not started. If a service with the new name already
+exists, the rename is refused before anything changes, unless it already runs
+this folder and nothing is being moved onto it. Then the name is written.
+`--json` prints `{name, previous, service: {from, to} | null}`.
+
+Nothing is rolled back when a service step fails midway. The error lists the
+steps done and not done, as the commands to finish by hand, and which unit
+files exist; the name stays as it was. Finish the steps, then run
+`yap rename <new-name>` again to record the name.
+
+An instance from before names keeps working without one; `yap status` shows
+`name  (none): run yap rename <name>`. `yap upgrade` names it before anything
+else: in a terminal it asks (`This instance has no name yet. Name
+[<default>]:`); without one, or with `--yes` or `--json`, it takes the
+default and says so. It names the instance the way `yap rename` does, so a
+service moves with it, then carries on with the upgrade. `upgrade --check`
+names nothing. `yap daemon install` does the same for an unnamed instance,
+or takes `--name` as the name.
 
 ### Scripting and agents
 
@@ -281,10 +336,22 @@ Three ways to run an instance, by how much you need it to survive:
 `yap daemon install` generates a systemd unit (Linux) or launchd plist
 (macOS) pointing at the instance directory and prints the activation
 commands — the OS owns supervision; the CLI deliberately is not a process
-manager. `yap upgrade [version]` reinstalls the vendored server and restarts
+manager. The service is named after the instance (see
+[*Instance names*](#instance-names)): `yap-<name>.service` or
+`tools.yap.<name>`. On a named instance, a `--name` other than its own is a
+usage error pointing at `yap rename`; a service of that name that runs
+another folder is refused, never overwritten. `yap daemon uninstall` removes
+the instance's service, or, on an instance without a name, the one named
+after the folder (or the one `--name` names, by the looser rule
+`daemon install --name` followed before names).
+
+`yap upgrade [version]` reinstalls the vendored server and restarts
 a running instance (see *Upgrading* below).
 
 ### Upgrading
+
+An instance without a name is named first (see
+[*Instance names*](#instance-names)); `--check` names nothing.
 
 `yap upgrade [version]` checks the new version against the instance's data
 before it installs anything, so an upgrade cannot leave an instance that

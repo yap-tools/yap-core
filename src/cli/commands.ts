@@ -15,6 +15,7 @@ import { cmdDriver } from "./driver.js";
 import { cmdLogs, cmdServe, cmdStart, cmdStatus, cmdStop } from "./lifecycle.js";
 import { emit, jsonMode, print, refuseArgs, refuseJson } from "./output.js";
 import { cmdPreflight } from "./preflight.js";
+import { cmdRename } from "./rename.js";
 import { cmdApi, cmdUsers, refuseSave, USERS_COMMANDS } from "./resources.js";
 import { cmdCreate, cmdDaemon, cmdInit, cmdUpgrade } from "./setup.js";
 import { isHelpFlag, type Target } from "./target.js";
@@ -156,10 +157,10 @@ export const COMMANDS: Entry[] = [
     group: "Instance",
     usage: [
       {
-        form: "init [--version v|branch] [--no-install] [--yes] [choices]",
+        form: "init [--name n] [--version v|branch] [--no-install] [--yes] [choices]",
         note:
-          "Scaffold here, install the server from GitHub and `yap check` it. In a terminal, asks for each choice " +
-          "not given (Enter keeps the default); --yes or --json never asks",
+          "Scaffold here, install the server from GitHub and `yap check` it. In a terminal, asks for the instance's " +
+          "name (default: the folder's) and each choice not given (Enter keeps the default); --yes or --json never asks",
       },
       {
         form: "init --db sqlite|postgres --storage fs|s3",
@@ -174,7 +175,7 @@ export const COMMANDS: Entry[] = [
   {
     name: "create",
     group: "Instance",
-    usage: [{ form: "create <dir> [--user n] [init's flags]" }],
+    usage: [{ form: "create <dir> [--name n] [--user n] [init's flags]" }],
     summary: "mkdir + init + start + users create, in one go (asks for the first user's name too; default admin)",
     takesDirectory: true,
     run: (argv) => cmdCreate(argv),
@@ -184,10 +185,11 @@ export const COMMANDS: Entry[] = [
     group: "Instance",
     usage: [
       {
-        form: "upgrade [version|branch] [--no-restart] [--skip-backup]",
+        form: "upgrade [version|branch] [--no-restart] [--skip-backup] [--yes]",
         note:
           "Check the target against this instance's data, then reinstall the server " +
-          "and restart if running; stops first if it can't start",
+          "and restart if running; stops first if it can't start. Names an instance that has no name " +
+          "first (asks in a terminal; --yes or --json takes the folder's)",
       },
       {
         form: "upgrade [version|branch] --check",
@@ -196,6 +198,15 @@ export const COMMANDS: Entry[] = [
     ],
     summary: "Move this instance to another server version",
     run: (argv, { dir }) => cmdUpgrade(dir, argv),
+  },
+  {
+    name: "rename",
+    group: "Instance",
+    usage: [{ form: "rename <new-name>" }],
+    summary:
+      "Change the instance's name (a-z, 0-9, -; up to 40), moving its systemd/launchd service " +
+      "to the new name and restarting it if it ran",
+    run: (argv, { dir }) => cmdRename(dir, argv),
   },
   {
     name: "preflight",
@@ -268,7 +279,7 @@ export const COMMANDS: Entry[] = [
     name: "status",
     group: "Run",
     usage: [{ form: "status" }],
-    summary: "Show the server version, process and health",
+    summary: "Show the instance's name, server version, process and health",
     run: (argv, { dir }) => {
       refuseArgs("status", argv);
       return cmdStatus(dir);
@@ -284,7 +295,14 @@ export const COMMANDS: Entry[] = [
   {
     name: "daemon",
     group: "Run",
-    usage: [{ form: "daemon install|uninstall [--name n]" }],
+    usage: [
+      {
+        form: "daemon install|uninstall [--name n] [--yes]",
+        note:
+          "Generate a systemd/launchd unit for real supervision, named after the instance (yap-<name>.service, " +
+          "tools.yap.<name>). Names an instance that has none first (--name, else asks; --yes or --json takes the folder's)",
+      },
+    ],
     summary: "Generate a systemd/launchd unit for real supervision",
     run: (argv, { dir }) => cmdDaemon(dir, argv),
   },

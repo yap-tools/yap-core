@@ -9,9 +9,12 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { PassThrough } from "node:stream";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { defaultName, readName, writeName } from "../../src/cli/name.js";
+import { Prompter } from "../../src/cli/prompt.js";
 import type { InstallOptions, Source } from "../../src/instance/server.js";
 
 interface FakeServer {
@@ -81,6 +84,8 @@ let dir: string;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "yap-upgrade-"));
+  // Naming an unnamed instance looks for its service under HOME.
+  vi.stubEnv("HOME", join(dir, "home"));
   writeFileSync(join(dir, ".env"), "");
   writeFakeServer(dir, { version: "1.0.0", preflight: 0 }, "old");
   installs.length = 0;
@@ -92,6 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -201,5 +207,58 @@ describe("yap upgrade when staging produced no server", () => {
     expect(installs).toHaveLength(1);
     expect(calls()).toEqual([]);
     expect(vendoredServerVersion(dir)).toBe("1.0.0");
+  });
+});
+
+describe("yap upgrade on an instance from before names", () => {
+  function prompter(answers: string[]) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let text = "";
+    output.on("data", (chunk: Buffer) => (text += chunk.toString()));
+    input.write(answers.map((a) => `${a}\n`).join(""));
+    return { asker: new Prompter(input, output, false), shown: () => text };
+  }
+
+  beforeEach(() => {
+    fakes.staged = { version: "2.0.0", preflight: 0 };
+    fakes.installed = { version: "2.0.0", preflight: 0 };
+  });
+
+  it("asks for a name first in a terminal, then carries on with the upgrade", async () => {
+    const { asker, shown } = prompter(["named-box"]);
+    await cmdUpgrade(dir, [], { asker });
+    expect(shown()).toBe(`This instance has no name yet. Name [${defaultName(dir)}]: `);
+    expect(readName(dir)).toBe("named-box");
+    expect(vendoredServerVersion(dir)).toBe("2.0.0");
+  });
+
+  it("takes the folder's default without a terminal, says so, and carries on", async () => {
+    await cmdUpgrade(dir, []);
+    expect(readName(dir)).toBe(defaultName(dir));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining(`This instance has no name yet; naming it ${defaultName(dir)}`));
+    expect(vendoredServerVersion(dir)).toBe("2.0.0");
+  });
+
+  it("takes the default with --yes even when a terminal is there", async () => {
+    const { asker, shown } = prompter([]);
+    await cmdUpgrade(dir, ["--yes"], { asker });
+    expect(shown()).toBe("");
+    expect(readName(dir)).toBe(defaultName(dir));
+  });
+
+  it("asks nothing of a named instance", async () => {
+    writeName(dir, "already");
+    const { asker, shown } = prompter([]);
+    await cmdUpgrade(dir, [], { asker });
+    expect(shown()).toBe("");
+    expect(readName(dir)).toBe("already");
+  });
+
+  it("names nothing with --check", async () => {
+    const { asker, shown } = prompter(["never"]);
+    await cmdUpgrade(dir, ["--check"], { asker });
+    expect(shown()).toBe("");
+    expect(readName(dir)).toBeNull();
   });
 });
