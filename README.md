@@ -43,13 +43,16 @@ session start).
 
 ## Quickstart
 
-Install the CLI once (Node 22+ is the only prerequisite — the CLI package
-has **zero dependencies**, ships prebuilt, no registry and no compiler
-involved), then create an instance:
+Install the CLI once, on Linux (WSL included) or macOS. Node 22+ with its
+npm is the only prerequisite:
 
 ```sh
-npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz
+curl -fsSL https://yap.tools/cli-install.sh | bash
+```
 
+Then create an instance:
+
+```sh
 mkdir my-yap && cd my-yap
 yap init                  # scaffold + install the server into this directory
 yap start                 # serve it in the background
@@ -57,6 +60,36 @@ yap users create ada      # create your user; prints the key for your MCP or RES
 ```
 
 Or all of that in one go: `yap create my-yap --user ada`.
+
+### How the CLI is installed
+
+**No npm account is needed.** Nothing is published to the npm registry: npm
+only installs a file, `yap-cli.tgz`, from the GitHub release. The package is
+prebuilt and has **zero dependencies**, so no compiler is involved.
+
+The one-liner runs [`scripts/install.sh`](scripts/install.sh), which every
+release carries as `install.sh`. The same script straight from GitHub:
+
+```sh
+curl -fsSL https://github.com/yap-tools/yap-core/releases/latest/download/install.sh | bash
+```
+
+- It stops, and says where to get Node 22, when `node` or `npm` is missing or
+  Node is older. It never installs Node and never uses sudo.
+- It installs into the global npm prefix. When you cannot write there, it
+  installs into `~/.local` instead, and prints the line to add to your shell
+  profile if `~/.local/bin` is not on your `PATH`. It edits no profile itself.
+- Running it again upgrades the CLI. Instances are not touched; each moves with
+  `yap upgrade`.
+- `YAP_VERSION=v0.10.0` installs that release instead of the latest, and
+  `YAP_INSTALL_PREFIX=<dir>` installs under that directory. Set them on the
+  shell that runs the script: `curl … | YAP_VERSION=v0.10.0 bash`.
+
+By hand, with npm alone:
+
+```sh
+npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz
+```
 
 **An instance is a directory.** `yap init` writes a `.env` (generated
 **sysadmin key** and master key — printed once, never overwritten), a `data/`

@@ -55,11 +55,13 @@ Full endpoint map, query operators, datatypes: [reference.md](reference.md)
 
 ## Run an instance
 
-Install the CLI (Node 22+; **not on the npm registry** — prebuilt, dependency-free tarball from GitHub Releases):
+Install the CLI (Linux or macOS, Node 22+; **not on the npm registry** and no npm account needed — npm installs a prebuilt, dependency-free tarball from GitHub Releases):
 
 ```sh
-npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz
+curl -fsSL https://yap.tools/cli-install.sh | bash
 ```
+
+The script never installs Node or uses sudo: without a writable global npm prefix it installs into `~/.local` and prints the `PATH` line to add (call `~/.local/bin/yap` by full path until then). Running it again upgrades the CLI only (instances move with `yap upgrade`). `curl … | YAP_VERSION=vX.Y.Z bash` pins a release; `YAP_INSTALL_PREFIX=<dir>` picks the prefix. The same script is the release asset `https://github.com/yap-tools/yap-core/releases/latest/download/install.sh`. By hand: `npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz`.
 
 **An instance is a directory.** One-shot setup:
 
