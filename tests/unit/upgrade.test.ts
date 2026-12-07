@@ -46,12 +46,12 @@ vi.mock("../../src/instance/proc.js", async (importOriginal) => ({
 }));
 vi.mock("../../src/cli/lifecycle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/cli/lifecycle.js")>()),
-  cmdStart: vi.fn(async () => {}),
+  startServer: vi.fn(async () => ({ pid: 4243, url: "http://localhost:0" })),
 }));
 
 const { cmdUpgrade } = await import("../../src/cli/setup.js");
 const { stopInstance } = await import("../../src/instance/proc.js");
-const { cmdStart } = await import("../../src/cli/lifecycle.js");
+const { startServer } = await import("../../src/cli/lifecycle.js");
 const { installSpec, vendoredServerVersion } = await import("../../src/instance/server.js");
 
 /** A fake yap-core under `prefix`: package.json, dist/index.js, backup/run.js and, if it has one, db/preflight.js. */
@@ -85,7 +85,7 @@ beforeEach(() => {
   writeFakeServer(dir, { version: "1.0.0", preflight: 0 }, "old");
   installs.length = 0;
   vi.mocked(stopInstance).mockClear();
-  vi.mocked(cmdStart).mockClear();
+  vi.mocked(startServer).mockClear();
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -116,7 +116,7 @@ describe("yap upgrade with a failing preflight", () => {
     expect(installs.map((i) => i.prefix !== undefined)).toEqual([true]); // only the staging install
     expect(calls()).toEqual([{ who: "staged 2.0.0", args: ["preflight"], envFile: join(dir, ".env") }]);
     expect(stopInstance).not.toHaveBeenCalled();
-    expect(cmdStart).not.toHaveBeenCalled();
+    expect(startServer).not.toHaveBeenCalled();
     expect(stagingLeftovers()).toEqual([]);
   });
 });
@@ -140,7 +140,7 @@ describe("yap upgrade with a passing preflight", () => {
     });
     expect(vendoredServerVersion(dir)).toBe("2.0.0");
     expect(stopInstance).toHaveBeenCalledOnce();
-    expect(cmdStart).toHaveBeenCalledOnce();
+    expect(startServer).toHaveBeenCalledOnce();
     expect(stagingLeftovers()).toEqual([]);
   });
 
@@ -171,7 +171,7 @@ describe("yap upgrade --check", () => {
     expect(installs.map((i) => i.prefix !== undefined)).toEqual([true]);
     expect(calls().map((c) => c.args[0])).toEqual(["preflight"]);
     expect(vendoredServerVersion(dir)).toBe("1.0.0");
-    expect(cmdStart).not.toHaveBeenCalled();
+    expect(startServer).not.toHaveBeenCalled();
     expect(stagingLeftovers()).toEqual([]);
   });
 

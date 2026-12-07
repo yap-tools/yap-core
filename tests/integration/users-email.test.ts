@@ -3,9 +3,6 @@
  * another user has is a 409 naming the conflict, any number of users may
  * have none, and a repeated create by externalId stays a plain read.
  */
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { cmdUserCreate } from "../../src/cli/resources.js";
@@ -97,17 +94,15 @@ describeEachAdapter("users: unique email", (adapter) => {
   });
 
   it("yap user create --email reports the conflict", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "yap-user-email-"));
     vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      const target = { baseUrl: app.baseUrl, remote: false, userKey: () => "unused", sysKey: () => TEST_SYSADMIN_KEY };
-      await cmdUserCreate(target, dir, ["Gus", "--email", "gus@example.com"]);
-      await expect(cmdUserCreate(target, dir, ["Gus Two", "--email", "GUS@example.com"])).rejects.toThrow(
+      const target = { baseUrl: app.baseUrl, sysKey: () => TEST_SYSADMIN_KEY };
+      await cmdUserCreate(target, ["Gus", "--email", "gus@example.com"]);
+      await expect(cmdUserCreate(target, ["Gus Two", "--email", "GUS@example.com"])).rejects.toThrow(
         /email gus@example\.com is already used by user/,
       );
     } finally {
       vi.restoreAllMocks();
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

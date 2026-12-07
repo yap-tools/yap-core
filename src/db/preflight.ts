@@ -20,7 +20,9 @@ import BetterSqlite3 from "better-sqlite3";
 import pg from "pg";
 
 import { ConfigError, loadConfig, type PgDbConfig, type SqliteDbConfig } from "../config.js";
+import { emit, jsonMode, print } from "../cli/output.js";
 import { resolveEnvFile } from "../instance/env.js";
+import { CliError, usageError } from "../instance/errors.js";
 import { MIGRATIONS_TABLE, shippedMigrationCount } from "./index.js";
 import { pendingMigrationRefusals, type MigrationRefused, type RawQuery } from "./migrationGuards.js";
 
@@ -106,15 +108,13 @@ export async function preflight(config: SqliteDbConfig | PgDbConfig): Promise<Pr
 
 /**
  * `yap preflight`, in-process: loads the instance's env and config the way
- * serve does, checks, prints, and returns the exit code (0 = this build can
- * start on the database as it stands, 1 = it cannot). A configuration this
- * build refuses counts as a failure too: it would stop the server at startup.
+ * serve does, checks, and prints the outcome. It returns when this build can
+ * start on the database as it stands, and throws a `refused` CliError when it
+ * cannot (the refusals in its details). A configuration this build refuses
+ * counts as a refusal too: it would stop the server at startup.
  */
-export async function runPreflightCommand(argv: string[]): Promise<number> {
-  if (argv.length > 0) {
-    console.error(`yap preflight: takes no arguments, got ${argv.join(" ")}`);
-    return 1;
-  }
+export async function runPreflightCommand(argv: string[]): Promise<void> {
+  if (argv.length > 0) throw usageError(`yap preflight takes no arguments, got ${argv.join(" ")}`);
   const envFile = resolveEnvFile();
   if (envFile) process.loadEnvFile(envFile);
   let dbConfig: SqliteDbConfig | PgDbConfig;
@@ -122,23 +122,27 @@ export async function runPreflightCommand(argv: string[]): Promise<number> {
     dbConfig = loadConfig().db;
   } catch (err) {
     if (!(err instanceof ConfigError)) throw err;
-    console.error(`yap preflight: this version would not start with this configuration: ${err.message}`);
-    return 1;
+    throw new CliError(`this version would not start with this configuration: ${err.message}`, "refused", {
+      refusals: [err.message],
+    });
   }
 
   const { applied, shipped, refusals } = await preflight(dbConfig);
   const pending = Math.max(0, shipped - applied);
   if (refusals.length > 0) {
-    for (const refusal of refusals) console.error(`yap preflight: ${refusal.message}`);
-    console.error(
-      `yap preflight: ${refusals.length} of ${pending} pending migration(s) cannot be applied to this data; ` +
+    const messages = refusals.map((refusal) => refusal.message);
+    // The JSON error carries them in its details instead.
+    if (!jsonMode()) for (const message of messages) console.error(`yap preflight: ${message}`);
+    throw new CliError(
+      `${refusals.length} of ${pending} pending migration(s) cannot be applied to this data; ` +
         "this version would refuse to start",
+      "refused",
+      { refusals: messages },
     );
-    return 1;
   }
-  if (applied === 0) console.log("preflight passed: no existing database to check (the first start creates it)");
+  if (applied === 0) print("preflight passed: no existing database to check (the first start creates it)");
   else if (applied > shipped) {
-    console.log(`preflight passed: the database is ${applied - shipped} migration(s) ahead of this version; none to apply`);
-  } else console.log(`preflight passed: ${pending} pending migration(s), none refused`);
-  return 0;
+    print(`preflight passed: the database is ${applied - shipped} migration(s) ahead of this version; none to apply`);
+  } else print(`preflight passed: ${pending} pending migration(s), none refused`);
+  emit({ ok: true, refusals: [] });
 }

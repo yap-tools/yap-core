@@ -1,17 +1,20 @@
 /**
  * serve/start/stop/status/logs — the instance lifecycle. `serve` always
  * executes the instance's vendored server so the running version is the
- * directory's, never the global CLI's.
+ * directory's, never the global CLI's. Each command builds its result as data
+ * first, then prints it as text or emits it as JSON (see output.ts).
  */
-import { openSync, readSync, statSync } from "node:fs";
+import { existsSync, openSync, readSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { instanceBaseUrl, loadInstanceEnv } from "../instance/env.js";
-import { CliError } from "../instance/errors.js";
-import { logPath } from "../instance/layout.js";
-import { runningPid, startInstance, stopInstance, tailLog } from "../instance/proc.js";
+import { CliError, usageError } from "../instance/errors.js";
+import { logPath, stateDir } from "../instance/layout.js";
+import { runningPid, startInstance, stopInstance, tailLog, tailLogLines } from "../instance/proc.js";
 import { execInServer, installedGitCommit, readSource, vendoredServerVersion } from "../instance/server.js";
+import { emit, jsonMode, print, say } from "./output.js";
 
 /**
  * Foreground serve. Delegates to the vendored server when the directory has
@@ -28,63 +31,109 @@ export async function cmdServe(dir: string): Promise<void> {
     serve = (await import("../serve.js")).serve;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw err;
-    throw new CliError("no server installed here — `yap init` first (instances vendor their own server)");
+    throw new CliError("no server installed here — `yap init` first (instances vendor their own server)", "not_found");
   }
   await serve();
 }
 
-export async function cmdStart(dir: string): Promise<void> {
+/**
+ * Starts the instance in the background and waits for /health to answer.
+ * `create` and `upgrade` reuse it, so it returns what it did and prints
+ * nothing; the `start` command prints it.
+ */
+export async function startServer(dir: string): Promise<{ pid: number; url: string }> {
   const pid = startInstance(dir);
-  const baseUrl = instanceBaseUrl(loadInstanceEnv(dir));
+  const url = instanceBaseUrl(loadInstanceEnv(dir));
   for (let waited = 0; waited < 15_000; waited += 300) {
     try {
-      const res = await fetch(`${baseUrl}/health`);
-      if (res.ok) {
-        console.log(`started (pid ${pid}) — ${baseUrl}`);
-        return;
-      }
+      const res = await fetch(`${url}/health`);
+      if (res.ok) return { pid, url };
     } catch {
       // not up yet
     }
     await sleep(300);
   }
-  console.error(`started pid ${pid}, but ${baseUrl}/health has not answered after 15s — check \`yap logs\``);
-  process.exit(1);
+  throw new CliError(
+    `started pid ${pid}, but ${url}/health has not answered after 15s — check \`yap logs\``,
+    "unreachable",
+    { pid, url },
+  );
+}
+
+/** The line `start` prints, and `create` and `upgrade` print as progress. */
+export function startedLine({ pid, url }: { pid: number; url: string }): string {
+  return `started (pid ${pid}) — ${url}`;
+}
+
+export async function cmdStart(dir: string): Promise<void> {
+  const started = await startServer(dir);
+  print(startedLine(started));
+  emit(started);
 }
 
 export async function cmdStop(dir: string): Promise<void> {
   const pid = await stopInstance(dir);
-  console.log(`stopped (pid ${pid})`);
+  print(`stopped (pid ${pid})`);
+  emit({ pid });
+}
+
+/** The vendored server's version and where it comes from; `version` is null when none is installed. */
+export interface ServerInfo {
+  version: string | null;
+  source: "release" | "git";
+  /** The git ref it tracks; null for a release. */
+  ref: string | null;
+  /** The short commit it was built from, when known; null for a release. */
+  commit: string | null;
+}
+
+export function serverInfo(dir: string): ServerInfo {
+  const source = readSource(dir);
+  const version = vendoredServerVersion(dir) ?? null;
+  if (source.kind !== "git") return { version, source: "release", ref: null, commit: null };
+  return { version, source: "git", ref: source.ref, commit: (version && installedGitCommit(dir)) || null };
 }
 
 /** The server line for `yap status`: just the version for a release, or the
  * version plus the git ref (and commit, when known) for a branch-tracked one. */
-function describeServer(dir: string): string {
-  const version = vendoredServerVersion(dir);
-  if (!version) return "(not installed)";
-  const source = readSource(dir);
-  if (source.kind !== "git") return version;
-  const sha = installedGitCommit(dir);
-  return `${version} (${source.ref}${sha ? ` @ ${sha}` : ""}, git)`;
+function describeServer(server: ServerInfo): string {
+  if (!server.version) return "(not installed)";
+  if (server.source !== "git") return server.version;
+  return `${server.version} (${server.ref}${server.commit ? ` @ ${server.commit}` : ""}, git)`;
 }
 
 export async function cmdStatus(dir: string): Promise<void> {
-  const pid = runningPid(dir);
+  const pid = runningPid(dir) ?? null;
   const baseUrl = instanceBaseUrl(loadInstanceEnv(dir));
-  let health = "unreachable";
+  const health = { ok: false, status: null as number | null, url: `${baseUrl}/health` };
   try {
-    const res = await fetch(`${baseUrl}/health`);
-    health = res.ok ? "ok" : `status ${res.status}`;
+    const res = await fetch(health.url);
+    health.ok = res.ok;
+    health.status = res.status;
   } catch {
-    // unreachable
+    // unreachable: status stays null
   }
-  console.log(`instance   ${dir}`);
-  console.log(`server     ${describeServer(dir)}`);
-  console.log(`process    ${pid ? `running (pid ${pid})` : "not running (via yap start)"}`);
-  console.log(`health     ${health} (${baseUrl}/health)`);
-  if (!pid && health === "ok") {
-    console.log("note: answering but not started by `yap start` — foreground shell or service manager.");
+  const notes: string[] = [];
+  if (!pid && health.ok) {
+    notes.push("answering but not started by `yap start` — foreground shell or service manager.");
   }
+  // Earlier CLIs could save a user's key here (`user create --save`). It is
+  // reported, never deleted: it is a live credential the operator may still use.
+  if (existsSync(join(stateDir(dir), "credentials.json"))) {
+    notes.push(
+      ".yap/credentials.json holds a user access key the CLI no longer uses. " +
+        "Delete it, and revoke the key if nothing else uses it.",
+    );
+  }
+  const server = serverInfo(dir);
+
+  const healthText = health.ok ? "ok" : health.status === null ? "unreachable" : `status ${health.status}`;
+  print(`instance   ${dir}`);
+  print(`server     ${describeServer(server)}`);
+  print(`process    ${pid ? `running (pid ${pid})` : "not running (via yap start)"}`);
+  print(`health     ${healthText} (${health.url})`);
+  for (const note of notes) say(`note: ${note}`);
+  emit({ instance: dir, server, process: { running: pid !== null, pid }, health, notes });
 }
 
 export async function cmdLogs(dir: string, argv: string[]): Promise<void> {
@@ -92,8 +141,15 @@ export async function cmdLogs(dir: string, argv: string[]): Promise<void> {
     args: argv,
     options: { follow: { type: "boolean", short: "f" }, lines: { type: "string", short: "n" } },
   });
-  const lines = values.lines ? Number(values.lines) : 50;
-  const existing = tailLog(dir, Number.isFinite(lines) && lines > 0 ? lines : 50);
+  // A stream has no end to close one document with.
+  if (values.follow && jsonMode()) throw usageError("yap logs -f does not take --json");
+  const requested = values.lines ? Number(values.lines) : 50;
+  const count = Number.isFinite(requested) && requested > 0 ? requested : 50;
+  if (jsonMode()) {
+    emit({ lines: tailLogLines(dir, count) });
+    return;
+  }
+  const existing = tailLog(dir, count);
   if (existing) console.log(existing);
 
   if (!values.follow) return;

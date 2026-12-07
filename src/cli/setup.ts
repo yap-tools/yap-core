@@ -1,13 +1,16 @@
 /**
  * init / upgrade / create / daemon — commands that shape an instance rather
- * than talk to it. The one network act is vendoring the server from GitHub;
- * everything else is local file generation.
+ * than talk to it. The network acts are vendoring the server from GitHub and,
+ * through that server, `yap check` reaching the chosen database and storage;
+ * everything else is local file generation. Under `--json` each prints one
+ * document (see output.ts); npm's and the staged server's own output then
+ * goes to stderr with the progress lines.
  */
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { CliError } from "../instance/errors.js";
+import { CliError, usageError } from "../instance/errors.js";
 import { envPath, stagingDir } from "../instance/layout.js";
 import { runningPid, stopInstance } from "../instance/proc.js";
 import {
@@ -26,50 +29,177 @@ import {
   type Source,
   vendoredServerVersion,
 } from "../instance/server.js";
-import { initInstance } from "./init.js";
-import { cmdStart } from "./lifecycle.js";
-import { cmdUserCreate } from "./resources.js";
+import { runInstalledCheck } from "./check.js";
+import { CHOICE_OPTIONS, chooseInstance, DEFAULT_USER, summarize, type ChoiceFlags, type InstanceChoices } from "./choices.js";
+import { initInstance, overriddenSettings } from "./init.js";
+import { serverInfo, startedLine, startServer, type ServerInfo } from "./lifecycle.js";
+import { childStdio, emit, jsonMode, print, say } from "./output.js";
+import { Prompter, type Asker } from "./prompt.js";
+import { createUser, printCreatedUser } from "./resources.js";
 import { installService, planService, serviceName, uninstallService } from "./service.js";
 import { localTarget } from "./target.js";
 
-export async function cmdInit(dir: string, argv: string[]): Promise<void> {
+export interface InitResult {
+  envPath: string;
+  sysadminKey: string;
+  db: InstanceChoices["db"]["kind"];
+  storage: InstanceChoices["storage"]["kind"];
+  port: number;
+  /** As written to the .env; null when it is the localhost default. */
+  baseUrl: string | null;
+  /** The server installed, or null with --no-install. */
+  installed: ServerInfo | null;
+  /** True when `yap check` passed; null when it did not run (--no-install, or a server that predates it). */
+  checked: true | null;
+}
+
+/**
+ * `asker` replaces the terminal (tests drive the questions through streams);
+ * `--yes` and `--json` still mean nothing is asked.
+ */
+export async function cmdInit(dir: string, argv: string[], io: { asker?: Asker } = {}): Promise<void> {
   const { values } = parseArgs({
     args: argv,
-    options: { version: { type: "string" }, port: { type: "string" }, "no-install": { type: "boolean" } },
+    options: { ...CHOICE_OPTIONS, version: { type: "string" }, "no-install": { type: "boolean" } },
   });
-  if (values.port && !/^\d+$/.test(values.port)) throw new CliError("--port must be a number");
+  const { result } = await initialize(dir, values, {
+    afterFix: "run `yap check` again, then `yap start`",
+    asker: io.asker,
+  });
+  emit(result);
+}
 
-  const result = initInstance(dir, { port: values.port });
-  if (!result.created) {
-    console.error(`yap: ${result.envPath} already exists — not overwriting.`);
-    console.error("Edit it directly, or remove it and run `yap init` again to start fresh.");
-    process.exit(1);
+/**
+ * Who answers the questions, or null when nothing may be asked: `--yes`,
+ * `--json` (an agent is reading), or no terminal on both ends.
+ */
+function chooseAsker(yes: boolean | undefined, given: Asker | undefined): Asker | null {
+  if (yes || jsonMode()) return null;
+  if (given) return given;
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
+  return new Prompter(process.stdin, process.stdout, true);
+}
+
+/** Asks `Write this? [Y/n]` until it gets a yes or a no. */
+async function confirm(asker: Asker): Promise<boolean> {
+  for (;;) {
+    const answer = (await asker.ask("Write this? [Y/n]")).toLowerCase();
+    if (answer === "" || answer === "y" || answer === "yes") return true;
+    if (answer === "n" || answer === "no") return false;
+    asker.say("  answer y or n");
   }
-  console.log("Scaffolded a Yap instance in this directory (.env with generated keys, data under ./data).");
-  console.log("");
-  console.log("Your sysadmin key (shown once here; it stays readable in the .env file):");
-  console.log(`  ${result.sysadminKey}`);
+}
 
+interface InitFlags extends ChoiceFlags {
+  version?: string;
+  "no-install"?: boolean;
+}
+
+/**
+ * `yap init` without its JSON document, which `create` folds into its own:
+ * settle the choices (asking in a terminal), write the .env, install the
+ * server and check the database and storage through it. `askUser` (create)
+ * adds the first user's name to the questions; `afterFix` is what to do once
+ * a failed check is fixed; `nextSteps: false` (create, which carries them out
+ * itself) leaves out the closing "Next steps" lines.
+ */
+async function initialize(
+  dir: string,
+  values: InitFlags,
+  opts: { askUser?: { flag: string | undefined }; afterFix: string; asker?: Asker; nextSteps?: boolean },
+): Promise<{ result: InitResult; user?: string }> {
+  const path = envPath(dir);
+  // Before any question: answering them all to be told no is a waste.
+  if (existsSync(path)) {
+    throw new CliError(
+      `${path} already exists — not overwriting. ` +
+        "Edit it directly, or remove it and run `yap init` again to start fresh.",
+    );
+  }
+
+  const asker = chooseAsker(values.yes, opts.asker);
+  let chosen: Awaited<ReturnType<typeof chooseInstance>>;
+  try {
+    chosen = await chooseInstance(values, process.env, asker, opts.askUser);
+    if (asker) {
+      asker.say("");
+      asker.say(`About to write ${path}:`);
+      for (const line of summarize(chosen.choices, chosen.user)) asker.say(line);
+      if (!(await confirm(asker))) throw new CliError("not confirmed — nothing was written");
+    }
+  } finally {
+    asker?.close?.();
+  }
+  const { choices } = chosen;
+
+  const result = initInstance(dir, choices);
+  if (!result.created) throw new CliError(`${result.envPath} appeared meanwhile — not overwriting it`);
+  const where = [
+    choices.db.kind === "postgres" ? "Postgres database" : "SQLite database under ./data",
+    choices.storage.kind === "s3" ? `files in S3 bucket ${choices.storage.bucket}` : "files under ./data",
+  ].join(", ");
+  print(`Scaffolded a Yap instance in ${dir} (.env with generated keys; ${where}).`);
+  const overridden = overriddenSettings(result.envPath, process.env);
+  if (overridden.length > 0) {
+    // The server lets real variables win over the .env, so the check below and
+    // every start from this shell use them, not what was just written.
+    console.error(
+      `warning: ${overridden.join(", ")} set in this environment override${overridden.length === 1 ? "s" : ""} ` +
+        "the .env wherever yap runs with it, `yap check` included; unset to use what was written",
+    );
+  }
+  print("");
+  print("Your sysadmin key (shown once here; it stays readable in the .env file):");
+  print(`  ${result.sysadminKey}`);
+
+  let installed: ServerInfo | null = null;
+  let checked: true | null = null;
   if (!values["no-install"]) {
     const source = classifyVersion(values.version);
-    console.log("");
-    console.log(`Installing the Yap server into this directory (${sourceLabel(source)})…`);
-    await installServer(dir, source);
-    const installed = vendoredServerVersion(dir);
-    if (source.kind === "git") {
-      const sha = installedGitCommit(dir);
-      console.log(`Installed yap-core ${sourceLabel(source)}${sha ? ` @ ${sha}` : ""} (reports ${installed}).`);
+    say("");
+    say(`Installing the Yap server into ${dir} (${sourceLabel(source)})…`);
+    await installServer(dir, source, { stdio: childStdio() });
+    installed = serverInfo(dir);
+    if (installed.source === "git") {
+      const sha = installed.commit;
+      print(`Installed yap-core ${sourceLabel(source)}${sha ? ` @ ${sha}` : ""} (reports ${installed.version}).`);
     } else {
-      console.log(`Installed yap-core ${installed ?? ""}`.trimEnd() + ".");
+      print(`Installed yap-core ${installed.version ?? ""}`.trimEnd() + ".");
     }
+
+    say("");
+    say("Checking the database and file storage through the installed server…");
+    const passed = await runInstalledCheck(dir);
+    if (passed === false) {
+      throw new CliError(
+        `the check failed (see above). ${path} is written as it stands: fix it (or the environment), then ${opts.afterFix}.`,
+        "refused",
+      );
+    }
+    if (passed === null) {
+      say(`note: ${installed.version ?? "the installed server"} predates \`yap check\`; the database and storage were not checked`);
+    } else checked = true;
   }
 
-  console.log("");
-  console.log("Next steps:");
-  console.log("  yap start                 # serve this instance in the background");
-  console.log("  yap user create <name> --save   # create your user; --save keeps its key as the CLI credential");
-  console.log("");
-  console.log(`Then connect any MCP client to http://localhost:${values.port ?? 8787}/mcp with that user's key.`);
+  if (opts.nextSteps !== false) {
+    print("");
+    print("Next steps (from the instance directory, or with --dir):");
+    print("  yap start                 # serve this instance in the background");
+    print("  yap users create <name>   # create a user; prints the key to give the person's MCP or REST client");
+  }
+  return {
+    result: {
+      envPath: result.envPath,
+      sysadminKey: result.sysadminKey,
+      db: choices.db.kind,
+      storage: choices.storage.kind,
+      port: choices.port,
+      baseUrl: choices.baseUrl,
+      installed,
+      checked,
+    },
+    user: chosen.user,
+  };
 }
 
 /**
@@ -99,40 +229,44 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
     allowPositionals: true,
   });
   const before = vendoredServerVersion(dir);
-  if (!before) throw new CliError("no server installed here — `yap init` first");
+  if (!before) throw new CliError("no server installed here — `yap init` first", "not_found");
 
   // An explicit ref switches (and re-pins) the source; a bare upgrade re-pulls
   // whatever the instance already tracks — the tip of its branch, or the
   // latest release.
   const source = positionals[0] ? classifyVersion(positionals[0]) : readSource(dir);
 
-  const spec = await checkStaged(dir, source, before);
+  const { spec, target } = await checkStaged(dir, source, before);
   if (values.check) {
-    console.log(`check only: nothing was installed or backed up (${before} unchanged)`);
+    print(`check only: nothing was installed or backed up (${before} unchanged)`);
+    emit({ from: before, to: target, source: source.kind, changed: false, restarted: false, backedUp: false, checkOnly: true });
     return;
   }
 
   // Portable safety copy of data/ before the code swap, taken by the
   // currently-installed server (which matches the data's schema). Versions
   // that predate backup support can't take one — say so and continue.
+  let backedUp = false;
   if (!values["skip-backup"]) {
     if (serverSupportsBackup(dir)) {
-      console.log("backing up before upgrade… (--skip-backup to skip)");
-      const r = await execInServer(dir, ["backup", "--trigger", "pre-upgrade"]);
+      say("backing up before upgrade… (--skip-backup to skip)");
+      const r = await execInServer(dir, ["backup", "--trigger", "pre-upgrade"], childStdio());
       if (r.status === "ran" && r.code !== 0) {
         throw new CliError("pre-upgrade backup failed — fix it or rerun with --skip-backup");
       }
       if (r.status === "self") {
         // We are the vendored server upgrading our own instance — back up in-process.
-        await (await import("../backup/run.js")).runBackup(dir, ["--trigger", "pre-upgrade"]);
+        const { line } = await (await import("../backup/run.js")).takeBackup(dir, ["--trigger", "pre-upgrade"]);
+        say(line);
       }
+      backedUp = true;
     } else {
       console.error("note: the installed server predates backup support — upgrading without a backup");
     }
   }
 
-  await installServer(dir, source, { spec });
-  const after = vendoredServerVersion(dir);
+  await installServer(dir, source, { spec, stdio: childStdio() });
+  const after = vendoredServerVersion(dir) ?? null;
 
   // A git ref keeps the same package version across commits, so the version
   // string can't tell us whether the code moved — assume a branch build always
@@ -140,16 +274,19 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
   const changed = source.kind === "git" ? true : before !== after;
   if (source.kind === "git") {
     const sha = installedGitCommit(dir);
-    console.log(`reinstalled ${sourceLabel(source)}${sha ? ` @ ${sha}` : ""} (reports ${after})`);
+    print(`reinstalled ${sourceLabel(source)}${sha ? ` @ ${sha}` : ""} (reports ${after})`);
   } else {
-    console.log(before === after ? `already at ${after}` : `upgraded ${before} → ${after}`);
+    print(before === after ? `already at ${after}` : `upgraded ${before} → ${after}`);
   }
 
+  let restarted = false;
   if (runningPid(dir) && !values["no-restart"] && changed) {
-    console.log("restarting…");
+    say("restarting…");
     await stopInstance(dir);
-    await cmdStart(dir);
+    say(startedLine(await startServer(dir)));
+    restarted = true;
   }
+  emit({ from: before, to: after, source: source.kind, changed, restarted, backedUp, checkOnly: false });
 }
 
 /**
@@ -157,41 +294,48 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
  * preflight against the live database, and throw when it refuses. The
  * staging copy is removed whatever happens, and one an interrupted upgrade
  * left behind is cleared at the start (so two upgrades of one instance must
- * not run at once, as they never could: both would install in place). Returns the pinned spec of what was
- * checked, for the real install.
+ * not run at once, as they never could: both would install in place). Returns
+ * the pinned spec of what was checked, for the real install, and the version
+ * the target reports (null if it reports none).
  */
-async function checkStaged(dir: string, source: Source, before: string): Promise<string | undefined> {
+async function checkStaged(
+  dir: string,
+  source: Source,
+  before: string,
+): Promise<{ spec: string | undefined; target: string | null }> {
   const staging = stagingDir(dir);
   rmSync(staging, { recursive: true, force: true }); // a copy left by an interrupted run
   try {
-    console.log(`checking ${sourceLabel(source)} against this instance before installing it…`);
+    say(`checking ${sourceLabel(source)} against this instance before installing it…`);
     try {
-      await installServer(dir, source, { prefix: staging });
+      await installServer(dir, source, { prefix: staging, stdio: childStdio() });
     } catch (err) {
       if (!(err instanceof CliError)) throw err;
-      throw new CliError(`${err.message} (while staging it to check; nothing was changed)`);
+      throw new CliError(`${err.message} (while staging it to check; nothing was changed)`, err.code, err.details);
     }
     const entry = serverEntryIn(staging);
     // Fail closed: a staged copy without a server is not an older release.
     if (!existsSync(entry)) throw new CliError(`staging ${sourceLabel(source)} produced no server — nothing was changed`);
-    const target = serverVersionIn(staging) ?? "the target";
+    const version = serverVersionIn(staging) ?? null;
     const spec = pinnedSpec(staging, source);
     if (!entrySupportsPreflight(entry)) {
-      console.error(`note: ${target} predates upgrade preflight — nothing to check before installing it`);
-      return spec;
+      console.error(`note: ${version ?? "the target"} predates upgrade preflight — nothing to check before installing it`);
+      return { spec, target: version };
     }
     // The staged build finds the instance's .env from the instance directory;
-    // an explicit YAP_ENV_FILE already in the environment still wins.
+    // an explicit YAP_ENV_FILE already in the environment still wins. It runs
+    // without --json (it may predate it): its words are progress here.
     const env: Record<string, string> = {};
     if (!process.env.YAP_ENV_FILE && existsSync(envPath(dir))) env.YAP_ENV_FILE = envPath(dir);
-    const code = await execEntry(entry, dir, ["preflight"], env);
+    const code = await execEntry(entry, dir, ["preflight"], env, childStdio());
     if (code !== 0) {
       throw new CliError(
-        `${target} cannot start on this instance as it stands (see above) — nothing was installed, ` +
+        `${version ?? "the target"} cannot start on this instance as it stands (see above) — nothing was installed, ` +
           `and ${before} is still installed${runningPid(dir) ? " and running" : ""}`,
+        "refused",
       );
     }
-    return spec;
+    return { spec, target: version };
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
@@ -200,24 +344,35 @@ async function checkStaged(dir: string, source: Source, before: string): Promise
 export async function cmdCreate(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { user: { type: "string" }, version: { type: "string" }, port: { type: "string" } },
+    options: { ...CHOICE_OPTIONS, user: { type: "string" }, version: { type: "string" } },
     allowPositionals: true,
   });
   const target = positionals[0];
-  if (!target) throw new CliError("usage: yap create <directory> [--user <name>] [--version <ref>] [--port <n>]");
+  if (!target) throw usageError("usage: yap create <directory> [--user <name>] [init's flags]");
+  // init makes the directory when it writes the .env, so a refusal or a
+  // "no" at the summary leaves nothing behind.
   const dir = resolve(target);
-  mkdirSync(dir, { recursive: true });
 
-  const initArgs = [
-    ...(values.version ? ["--version", values.version] : []),
-    ...(values.port ? ["--port", values.port] : []),
-  ];
-  await cmdInit(dir, initArgs);
-  console.log("");
-  await cmdStart(dir);
-  await cmdUserCreate(localTarget(dir), dir, [values.user ?? "admin", "--save"]);
-  console.log("");
-  console.log(`Instance ready in ${dir}.`);
+  const { user = DEFAULT_USER } = await initialize(dir, values, {
+    askUser: { flag: values.user },
+    nextSteps: false,
+    afterFix: `run \`yap check --dir ${dir}\` again, then \`yap start\` and \`yap users create <name>\` there`,
+  });
+  say("");
+  const started = await startServer(dir);
+  say(startedLine(started));
+  const instance = localTarget(dir);
+  const created = await createUser(instance, [user]);
+  printCreatedUser(instance, created);
+  print("");
+  print(`Instance ready in ${dir}.`);
+  emit({
+    dir,
+    url: started.url,
+    user: created.body.user,
+    personalSpaceId: created.body.personalSpaceId,
+    key: created.body.initialKey?.key ?? null,
+  });
 }
 
 export async function cmdDaemon(dir: string, argv: string[]): Promise<void> {
@@ -227,24 +382,23 @@ export async function cmdDaemon(dir: string, argv: string[]): Promise<void> {
     allowPositionals: true,
   });
   const sub = positionals[0];
+  if (sub !== "install" && sub !== "uninstall") throw usageError("usage: yap daemon install|uninstall [--name <name>]");
   const plan = planService(dir, serviceName(dir, values.name));
 
   if (sub === "install") {
     installService(plan);
-    console.log(`Wrote ${plan.path}`);
-    console.log("");
-    console.log("Activate it (the OS owns restart-on-crash and start-on-boot from here):");
-    for (const cmd of plan.activate) console.log(`  ${cmd}`);
-    console.log("");
-    console.log("Stop `yap start`-style processes first (`yap stop`) so the port is free.");
+    print(`Wrote ${plan.path}`);
+    print("");
+    print("Activate it (the OS owns restart-on-crash and start-on-boot from here):");
+    for (const cmd of plan.activate) print(`  ${cmd}`);
+    print("");
+    print("Stop `yap start`-style processes first (`yap stop`) so the port is free.");
+    emit({ path: plan.path, activate: plan.activate });
     return;
   }
-  if (sub === "uninstall") {
-    if (!uninstallService(plan)) throw new CliError(`no service file at ${plan.path}`);
-    console.log(`Removed ${plan.path}`);
-    console.log("Deactivate it if it was loaded:");
-    for (const cmd of plan.deactivate) console.log(`  ${cmd}`);
-    return;
-  }
-  throw new CliError("usage: yap daemon install|uninstall [--name <name>]");
+  if (!uninstallService(plan)) throw new CliError(`no service file at ${plan.path}`, "not_found");
+  print(`Removed ${plan.path}`);
+  print("Deactivate it if it was loaded:");
+  for (const cmd of plan.deactivate) print(`  ${cmd}`);
+  emit({ path: plan.path, deactivate: plan.deactivate });
 }

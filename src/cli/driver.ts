@@ -7,19 +7,19 @@
  * process already is the vendored server (execInServer's "self" case).
  */
 import { CliError } from "../instance/errors.js";
-import { execInServer } from "../instance/server.js";
+import { delegate } from "./delegate.js";
 
 async function inProcess(): Promise<typeof import("./driver-impl.js")> {
   try {
     return await import("./driver-impl.js");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw err;
-    throw new CliError("no server installed here — `yap init` first (instances vendor their own server)");
+    throw new CliError("no server installed here — `yap init` first (instances vendor their own server)", "not_found");
   }
 }
 
 export async function cmdDriver(dir: string, argv: string[]): Promise<void> {
-  const r = await execInServer(dir, ["driver", ...argv]);
+  const r = await delegate(dir, ["driver", ...argv]);
   if (r.status === "ran") {
     if (r.code !== 0) process.exit(r.code);
     return;

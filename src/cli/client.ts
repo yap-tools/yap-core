@@ -1,7 +1,8 @@
 /**
- * The CLI's API client. Everything the CLI does after bootstrap goes through
- * the instance's HTTP API — never the database or the filesystem — so the CLI
- * has exactly the authority of the credential it presents, like any client.
+ * The CLI's API client. Commands that act on the running instance go through
+ * its HTTP API — never the database or the filesystem — with the sysadmin key
+ * from .env, so the CLI has exactly the sysadmin lane's authority, like any
+ * other client presenting that key.
  */
 import { CliError } from "../instance/errors.js";
 
@@ -16,7 +17,6 @@ export async function apiRequest(
   path: string,
   key: string,
   body?: unknown,
-  opts: { remote?: boolean } = {},
 ): Promise<ApiResult> {
   let res: Response;
   try {
@@ -29,12 +29,7 @@ export async function apiRequest(
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
-    // `yap start` only makes sense for the instance in the cwd.
-    throw new CliError(
-      opts.remote
-        ? `could not reach ${baseUrl}`
-        : `could not reach ${baseUrl} — is the instance running? (\`yap start\`)`,
-    );
+    throw new CliError(`could not reach ${baseUrl} — is the instance running? (\`yap start\`)`, "unreachable");
   }
   const text = await res.text();
   let parsed: unknown = text;
@@ -49,30 +44,18 @@ export async function apiRequest(
 }
 
 /**
- * The CLI's user lane can only present an access key: the instance's OAuth
- * flow has no grant a terminal can use. Where key login is switched off (for
- * the instance, or for the saved key's user) the API refuses the key with
- * `details.reason`, and this says so plainly instead of a bare 401.
+ * The `api` error for a failed answer: the API's own message, and in its
+ * details the HTTP status and the API's own error code (null if it gave none).
  */
-function keyRefusedHint(res: ApiResult): string | null {
-  if (res.status !== 401) return null;
-  const reason = (res.body as { error?: { details?: { reason?: unknown } } } | undefined)?.error?.details?.reason;
-  if (reason === "key_login_off") {
-    return "This instance accepts only provider login, and the CLI can only connect with an access key, so it cannot connect to this instance yet.";
-  }
-  if (reason === "provider_login_only") {
-    return "This account logs in only through a login provider, so the CLI's access key is refused. The instance operator can clear provider login only for the account (PATCH /v1/users/:id) and issue a key.";
-  }
-  return null;
+export function apiError(res: ApiResult): CliError {
+  const error = (res.body as { error?: { message?: unknown; code?: unknown } } | undefined)?.error;
+  const message = typeof error?.message === "string" ? error.message : `request failed with status ${res.status}`;
+  const code = typeof error?.code === "string" ? error.code : null;
+  return new CliError(message, "api", { status: res.status, code });
 }
 
 /** Unwrap a 2xx body or throw the API's own error message. */
 export function requireOk(res: ApiResult): unknown {
   if (res.status >= 200 && res.status < 300) return res.body;
-  const hint = keyRefusedHint(res);
-  if (hint) throw new CliError(hint);
-  const message =
-    (res.body as { error?: { message?: string } } | undefined)?.error?.message ??
-    `request failed with status ${res.status}`;
-  throw new CliError(message);
+  throw apiError(res);
 }

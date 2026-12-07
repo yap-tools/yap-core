@@ -5,7 +5,7 @@
  * global CLI's version. This module owns locating it, installing it, and
  * delegation — running a server-side command by spawning the vendored entry.
  */
-import { spawn } from "node:child_process";
+import { spawn, type StdioOptions } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -125,6 +125,8 @@ export interface InstallOptions {
   prefix?: string;
   /** npm spec to install instead of the source's own (see pinnedSpec); the source is still what gets saved. */
   spec?: string;
+  /** npm's stdio; the CLI sends its stdout to stderr under `--json` (cli/output.ts childStdio). */
+  stdio?: StdioOptions;
 }
 
 export async function installServer(dir: string, source: Source, opts: InstallOptions = {}): Promise<void> {
@@ -141,7 +143,7 @@ export async function installServer(dir: string, source: Source, opts: InstallOp
   }
   args.push(opts.spec ?? installSpec(source));
   await new Promise<void>((resolvePromise, reject) => {
-    const child = spawn(npm, args, { cwd: opts.prefix ?? dir, stdio: "inherit" });
+    const child = spawn(npm, args, { cwd: opts.prefix ?? dir, stdio: opts.stdio ?? "inherit" });
     child.on("error", (err) => reject(new CliError(`could not run npm: ${err.message}`)));
     child.on("exit", (code) => {
       if (code === 0) return resolvePromise();
@@ -181,6 +183,11 @@ export function entrySupportsPreflight(entry: string): boolean {
   return entryShips(entry, "db/preflight.js");
 }
 
+/** Whether a server entry ships `yap check`; builds from before it do not. */
+export function entrySupportsCheck(entry: string): boolean {
+  return entryShips(entry, "check/run.js");
+}
+
 /** The vendored server's entry point, when one is installed. */
 export function vendoredServerEntry(dir: string): string | undefined {
   const entry = serverEntryIn(dir);
@@ -195,7 +202,17 @@ export function serverEntry(dir: string): string {
   if (vendored) return vendored;
   throw new CliError(
     "no server installed in this directory — run `yap init` (or `yap init --no-install` plus a manual install) first",
+    "not_found",
   );
+}
+
+/**
+ * Whether a server entry implements the CLI's `--json` contract for the
+ * commands delegated to it (backup, restore, driver, preflight, check). Builds from
+ * before it ignore or reject the flag, so the CLI checks first.
+ */
+export function entrySupportsJson(entry: string): boolean {
+  return entryShips(entry, "cli/output.js");
 }
 
 /** Whether the installed server ships backup/restore (added in 0.5.0). */
@@ -225,26 +242,31 @@ function sameFile(a: string, b: string): boolean {
  * in-process instead), `absent` means no server is installed here. What to do
  * about `self` and `absent` is the caller's policy.
  */
-export async function execInServer(dir: string, args: string[]): Promise<DelegateResult> {
+export async function execInServer(
+  dir: string,
+  args: string[],
+  stdio: StdioOptions = "inherit",
+): Promise<DelegateResult> {
   const vendored = vendoredServerEntry(dir);
   if (!vendored) return { status: "absent" };
   const self = process.argv[1];
   if (self && sameFile(vendored, self)) return { status: "self" };
-  return { status: "ran", code: await execEntry(vendored, dir, args) };
+  return { status: "ran", code: await execEntry(vendored, dir, args, {}, stdio) };
 }
 
 /**
  * Runs a server entry (any installed yap-core's dist/index.js) as a child
- * process from the instance directory, stdio inherited, and returns its exit
- * code. `env` is added to this process's environment.
+ * process from the instance directory and returns its exit code. `env` is
+ * added to this process's environment; stdio is inherited unless given.
  */
 export async function execEntry(
   entry: string,
   dir: string,
   args: string[],
   env: Record<string, string> = {},
+  stdio: StdioOptions = "inherit",
 ): Promise<number> {
-  const child = spawn(process.execPath, [entry, ...args], { cwd: dir, stdio: "inherit", env: { ...process.env, ...env } });
+  const child = spawn(process.execPath, [entry, ...args], { cwd: dir, stdio, env: { ...process.env, ...env } });
   return new Promise<number>((res, rej) => {
     child.on("error", rej);
     child.on("exit", (c) => res(c ?? 1));

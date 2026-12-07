@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { CliError } from "../instance/errors.js";
+import { CliError, usageError } from "../instance/errors.js";
 import { logPath } from "../instance/layout.js";
 import { serverEntry } from "../instance/server.js";
 
@@ -24,7 +24,7 @@ export interface ServicePlan {
 export function serviceName(dir: string, name?: string): string {
   const base = name ?? basename(dir);
   if (!/^[A-Za-z0-9._-]+$/.test(base)) {
-    throw new CliError(`service name ${JSON.stringify(base)} — use --name with letters, digits, ., _, -`);
+    throw usageError(`service name ${JSON.stringify(base)} — use --name with letters, digits, ., _, -`);
   }
   return base;
 }

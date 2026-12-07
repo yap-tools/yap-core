@@ -1,10 +1,11 @@
 name: release
 
-# Every version tag gets a GitHub Release carrying two prebuilt npm tarballs
-# under constant asset names: yap-cli.tgz (the manager-only CLI, zero
-# dependencies — what the install one-liner downloads) and yap-core.tgz (the
-# full server — what `yap init` vendors into each instance). No TypeScript
-# toolchain ever runs on an operator's machine.
+# Every version tag gets a GitHub Release carrying three assets under constant
+# names: install.sh (scripts/install.sh, what the install one-liner pipes into a
+# shell), yap-cli.tgz (the manager-only CLI, zero dependencies — what that
+# script installs) and yap-core.tgz (the full server — what `yap init` vendors
+# into each instance). No TypeScript toolchain ever runs on an operator's
+# machine.
 on:
   push:
     tags: ["v*"]
@@ -26,6 +27,6 @@ jobs:
       - run: npm pack
       - run: mv yap-core-*.tgz yap-core.tgz
       - run: npm run pack:cli
-      - run: gh release create "$GITHUB_REF_NAME" yap-cli.tgz yap-core.tgz --title "Yap $GITHUB_REF_NAME" --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" yap-cli.tgz yap-core.tgz scripts/install.sh --title "Yap $GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

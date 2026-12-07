@@ -1,18 +1,17 @@
 /**
  * The packed manager-only CLI, end to end: yap-cli.tgz installs with zero
  * dependencies, the installed bin runs, refuses to serve where no server is
- * vendored, and drives a remote instance — proving the manager needs nothing
- * but Node.
+ * vendored, and drives a running instance over its API with the sysadmin key
+ * from .env — proving the manager needs nothing but Node.
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { packCli } from "../../scripts/pack-cli.js";
-import { apiClient } from "../helpers/api.js";
 import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
 
 const run = promisify(execFile);
@@ -20,7 +19,6 @@ const ROOT = resolve(import.meta.dirname, "../..");
 
 describe("packed CLI (yap-cli.tgz)", () => {
   let app: TestApp;
-  let userKey: string;
   let work: string;
   let entry: string;
 
@@ -50,9 +48,6 @@ describe("packed CLI (yap-cli.tgz)", () => {
     entry = join(work, "node_modules", "yap-cli", "dist", "index.js");
 
     app = await bootTestApp();
-    const created = await apiClient(app.baseUrl, TEST_SYSADMIN_KEY).post("/v1/users", { name: "Packed" });
-    expect(created.status).toBe(201);
-    userKey = created.body.initialKey.key;
   }, 120_000);
 
   afterAll(async () => {
@@ -86,10 +81,44 @@ describe("packed CLI (yap-cli.tgz)", () => {
     expect(res.stderr).toContain("yap init");
   });
 
-  it("drives a remote instance with no server dependencies installed", async () => {
-    const res = await yap(["--url", app.baseUrl, "--key", userKey, "spaces", "list", "--json"], work);
-    expect(res.stderr).toBe("");
-    expect(res.code).toBe(0);
-    expect(JSON.parse(res.stdout).data.length).toBeGreaterThan(0);
+  it("hands `yap check` to the installed server, and refuses one that predates it", async () => {
+    const dir = join(work, "check-instance");
+    const dist = join(dir, "node_modules", "yap-core", "dist");
+    mkdirSync(join(dist, "cli"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "yap-core", "package.json"), JSON.stringify({ version: "0.8.0", type: "module" }));
+    writeFileSync(join(dist, "cli", "output.js"), "");
+    writeFileSync(join(dist, "index.js"), 'console.log("server got " + process.argv.slice(2).join(" "));\n');
+
+    const old = await yap(["check"], dir);
+    expect(old.code).toBe(2);
+    expect(old.stderr).toContain("predates `yap check`");
+    expect(old.stderr).toContain("yap upgrade");
+
+    mkdirSync(join(dist, "check"));
+    writeFileSync(join(dist, "check", "run.js"), "");
+    const current = await yap(["check"], dir);
+    expect(current.code).toBe(0);
+    expect(current.stdout.trim()).toBe("server got check");
+  });
+
+  it("drives an instance's API with the sysadmin key, with no server dependencies installed", async () => {
+    const dir = join(work, "instance");
+    mkdirSync(dir);
+    writeFileSync(join(dir, ".env"), `YAP_BASE_URL=${app.baseUrl}\nYAP_SYSADMIN_KEY=${TEST_SYSADMIN_KEY}\n`);
+
+    const created = await yap(["users", "create", "Packed"], dir);
+    expect(created.stderr).toBe("");
+    expect(created.code).toBe(0);
+    expect(created.stdout).toContain(`  MCP  ${app.baseUrl}/mcp  (Authorization: Bearer <key>)`);
+    expect(created.stdout).toContain(`  REST ${app.baseUrl}/v1`);
+
+    const listed = await yap(["users", "list", "--json"], dir);
+    expect(listed.code).toBe(0);
+    expect(JSON.parse(listed.stdout).data.some((u: { name: string }) => u.name === "Packed")).toBe(true);
+
+    // A content route refuses the sysadmin key; yap api passes the refusal on.
+    const content = await yap(["api", "GET", "/v1/spaces"], dir);
+    expect(content.code).toBe(1);
+    expect(JSON.parse(content.stdout).error).toBeDefined();
   });
 }, 180_000);
