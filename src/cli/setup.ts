@@ -100,12 +100,13 @@ interface InitFlags extends ChoiceFlags {
  * settle the choices (asking in a terminal), write the .env, install the
  * server and check the database and storage through it. `askUser` (create)
  * adds the first user's name to the questions; `afterFix` is what to do once
- * a failed check is fixed.
+ * a failed check is fixed; `nextSteps: false` (create, which carries them out
+ * itself) leaves out the closing "Next steps" lines.
  */
 async function initialize(
   dir: string,
   values: InitFlags,
-  opts: { askUser?: { flag: string | undefined }; afterFix: string; asker?: Asker },
+  opts: { askUser?: { flag: string | undefined }; afterFix: string; asker?: Asker; nextSteps?: boolean },
 ): Promise<{ result: InitResult; user?: string }> {
   const path = envPath(dir);
   // Before any question: answering them all to be told no is a waste.
@@ -180,10 +181,12 @@ async function initialize(
     } else checked = true;
   }
 
-  print("");
-  print("Next steps (from the instance directory, or with --dir):");
-  print("  yap start                 # serve this instance in the background");
-  print("  yap users create <name>   # create a user; prints the key to give the person's MCP or REST client");
+  if (opts.nextSteps !== false) {
+    print("");
+    print("Next steps (from the instance directory, or with --dir):");
+    print("  yap start                 # serve this instance in the background");
+    print("  yap users create <name>   # create a user; prints the key to give the person's MCP or REST client");
+  }
   return {
     result: {
       envPath: result.envPath,
@@ -352,6 +355,7 @@ export async function cmdCreate(argv: string[]): Promise<void> {
 
   const { user = DEFAULT_USER } = await initialize(dir, values, {
     askUser: { flag: values.user },
+    nextSteps: false,
     afterFix: `run \`yap check --dir ${dir}\` again, then \`yap start\` and \`yap users create <name>\` there`,
   });
   say("");

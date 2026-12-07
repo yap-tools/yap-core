@@ -211,6 +211,22 @@ describe("--json output", () => {
     expect(existsSync(join(dir, ".yap", "yap.pid"))).toBe(false);
   });
 
+  it("create leaves out init's next steps, which it carries out itself", async () => {
+    const env = fakeNpmEnv();
+    const init = await yap(["init"], tempDir(), env);
+    expect(init.code, init.stderr).toBe(0);
+    expect(init.stdout).toContain("check passed\n\nNext steps (from the instance directory, or with --dir):\n  yap start ");
+    expect(init.stdout).toContain("\n  yap users create <name> ");
+
+    const dir = join(tempDir(), "inst");
+    const create = await yap(["create", dir, "--port", String(await freePort())], tempDir(), env);
+    started.push(dir);
+    expect(create.code, create.stderr).toBe(0);
+    expect(create.stdout).not.toContain("Next steps");
+    expect(create.stdout).toMatch(/check passed\n\nstarted \(pid /);
+    expect(create.stdout).toContain(`Instance ready in ${dir}.`);
+  });
+
   it(
     "create, status, logs, upgrade, daemon and stop on a running instance",
     async () => {
