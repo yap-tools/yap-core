@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { packCli } from "../../scripts/pack-cli.js";
+import { buildInfo, packCli } from "../../scripts/pack-cli.js";
 import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
 
 const run = promisify(execFile);
@@ -65,11 +65,29 @@ describe("packed CLI (yap-cli.tgz)", () => {
     expect(installed).toEqual(["node_modules/yap-cli"]);
   });
 
-  it("runs: version prints the package version", async () => {
-    const version = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
-    const res = await yap(["version"], work);
-    expect(res.code).toBe(0);
-    expect(res.stdout.trim()).toBe(version);
+  it("ships build-info.json, and version shows the commit it records", async () => {
+    const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    const file = join(work, "node_modules", "yap-cli", "dist", "build-info.json");
+    const packed = readFileSync(file, "utf8");
+    expect(JSON.parse(packed)).toEqual(buildInfo(ROOT, version));
+
+    try {
+      for (const [info, shown, commit] of [
+        [{ commit: "2440b62" }, `${version}+2440b62`, "2440b62"],
+        [{}, version, null],
+      ] as const) {
+        writeFileSync(file, JSON.stringify(info));
+        for (const name of ["version", "--version", "-v"]) {
+          const res = await yap([name], work);
+          expect(res.code).toBe(0);
+          expect(res.stdout.trim()).toBe(shown);
+        }
+        const json = await yap(["version", "--json"], work);
+        expect(JSON.parse(json.stdout)).toEqual({ version, commit });
+      }
+    } finally {
+      writeFileSync(file, packed);
+    }
   });
 
   it("refuses to serve where no server is vendored, with a clear error", async () => {
