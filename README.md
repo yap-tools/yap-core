@@ -340,9 +340,8 @@ same string is what `yap version`, `yap status`, `init` and `upgrade` print
 and what the MCP handshake carries. JSON keeps the two apart, as `version` and
 `commit` (null for a release): `--json` output, the MCP `whoami` tool and
 `GET /v1/whoami`. npm builds a server installed from a GitHub ref (above) from
-a source archive without `.git`, so that server records no commit: its
-handshake, `whoami` and backups give the plain version, while `yap status`,
-`init` and `upgrade` take the commit from npm's lockfile.
+a source archive without `.git`, so `init`, `create` and `upgrade` write the
+commit npm's lockfile names into the installed server's `build-info.json`.
 
 Running from a checkout: the repo root is itself an instance directory
 (`cp .env.example .env`, then `npm run dev` — serve runs in-process when no

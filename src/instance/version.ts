@@ -20,7 +20,8 @@ export function displayVersion({ version, commit }: BuildInfo): string {
 
 /**
  * The build of the package at `packageRoot`: the version from package.json and
- * the commit from dist/build-info.json, which scripts/build-info.mjs writes.
+ * the commit from dist/build-info.json (written by scripts/build-info.mjs, and
+ * by installServer for a server installed from a git ref).
  */
 export function readBuildInfo(packageRoot: string): BuildInfo {
   const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };

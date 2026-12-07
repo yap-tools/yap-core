@@ -2,8 +2,8 @@
  * Records the commit a package is built from, in dist/build-info.json (read by
  * src/instance/version.ts). `npm run build` runs this file, so every server
  * build has one; pack-cli.ts uses the same rule for the CLI package. npm
- * builds a GitHub git ref from a source archive, which has no `.git` and so
- * records no commit.
+ * builds a GitHub git ref from a source archive, which has no `.git`; for
+ * that case installServer (src/instance/server.ts) records the commit.
  *
  * Plain JavaScript: it needs nothing but Node wherever `prepare` runs.
  */
