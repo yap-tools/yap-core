@@ -150,6 +150,7 @@ describe("--json output", () => {
     const dir = tempDir();
     expect(doc(await yap(["version", "--json"], dir))).toEqual({
       version: JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version,
+      commit: null,
     });
 
     const all = doc(await yap(["--json", "help"], dir));

@@ -252,6 +252,15 @@ describe("pidfile", () => {
 });
 
 describe("table", () => {
+  it.each([
+    ["id", "ID"],
+    ["providerLoginOnly", "PROVIDER LOGIN ONLY"],
+    ["createdAt", "CREATED AT"],
+    ["scope.role", "SCOPE ROLE"],
+  ])("heads the %s column %s", (column, header) => {
+    expect(table([{}], [column]).split("\n")[0]).toBe(header);
+  });
+
   it("formats columns, nested paths, and missing values", () => {
     const out = table(
       [
@@ -260,7 +269,7 @@ describe("table", () => {
       ],
       ["id", "client.name", "lastUsedAt"],
     );
-    expect(out).toContain("ID  CLIENT.NAME  LASTUSEDAT");
+    expect(out).toContain("ID  CLIENT NAME  LAST USED AT");
     expect(out).toContain("a1  App          -");
     expect(out).toContain("b2  Other        2026-06-12");
     expect(table([], ["id"])).toBe("(none)");

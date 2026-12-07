@@ -19,6 +19,23 @@ import { cmdApi, cmdUsers, refuseSave, USERS_COMMANDS } from "./resources.js";
 import { cmdCreate, cmdDaemon, cmdInit, cmdUpgrade } from "./setup.js";
 import { isHelpFlag, type Target } from "./target.js";
 
+/**
+ * The package's version, and the commit `pack:cli` recorded for a build between
+ * releases (null for a release, and wherever nothing was recorded). Both paths
+ * resolve from src/ (tsx) and dist/ (built) alike.
+ */
+function cliVersion(): { version: string; commit: string | null } {
+  const load = createRequire(import.meta.url);
+  const { version } = load("../../package.json") as { version: string };
+  try {
+    const { commit } = load("../build-info.json") as { commit?: string };
+    return { version, commit: commit ?? null };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND") throw err;
+    return { version, commit: null };
+  }
+}
+
 /** The help sections, in the order they print. */
 const GROUPS = {
   Instance: "Instance:",
@@ -332,11 +349,9 @@ export const COMMANDS: Entry[] = [
     summary: "Print the CLI's version",
     run: (argv) => {
       refuseArgs("version", argv);
-      // Resolves from src/ (tsx) and dist/ (built) alike — both sit two
-      // levels below the package root.
-      const { version } = createRequire(import.meta.url)("../../package.json") as { version: string };
-      print(version);
-      emit({ version });
+      const { version, commit } = cliVersion();
+      print(commit ? `${version}+${commit}` : version);
+      emit({ version, commit });
     },
   },
   {

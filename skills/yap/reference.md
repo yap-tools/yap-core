@@ -206,7 +206,7 @@ Removed until 1.0, each answering with one line and exit 2 (`usage`): `yap space
 | `daemon install` / `uninstall` | `{path, activate: [commands]}` / `{path, deactivate: [commands]}` |
 | `logs` | `{lines: [...]}` |
 | `users …`, `api` | the API's response body as returned (`users create` and `users keys issue` include the key); `users list` gathers every page as `{data, nextCursor: null}`; an empty body (a `204`) is `null` |
-| `version` | `{version}` |
+| `version` | `{version, commit}` — `commit` is the short sha a `yap-cli.tgz` built between releases was packed from (text form `0.9.0+2440b62`, semver build metadata), else null (text form `0.9.0`) |
 | `help [command]` | `[{name, group, usage: [{form, note?}], summary}]` — every live command, or the one asked about |
 | `backup` | `{name, path, size}` with `--out`, else `{name, sink, size}` (`size` in bytes) |
 | `backup list` | `{data: [{name, trigger, bytes}]}` |

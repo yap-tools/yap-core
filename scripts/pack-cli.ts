@@ -6,10 +6,13 @@
  * and backup/run.js, which are deliberately absent here. The full server
  * keeps shipping as yap-core.tgz via plain `npm pack`.
  *
+ * The package also gets dist/build-info.json, which `yap version` reads to
+ * tell a build between releases from the release itself (see buildInfo).
+ *
  * Usage: npm run pack:cli  (expects dist/ to be built)
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -46,6 +49,19 @@ export function cliPackageJson(base: PackageJson): PackageJson {
   return pkg;
 }
 
+/**
+ * What dist/build-info.json records: `{ commit }` (short sha) for a build from
+ * a git checkout between releases, `{}` for a release build. A release build
+ * is a tag run in CI, or a HEAD tagged v<version>. Sources that are not a
+ * checkout of their own count as a release, even inside another repository.
+ */
+export function buildInfo(root: string, version: string, env: NodeJS.ProcessEnv = process.env): { commit?: string } {
+  if (env.GITHUB_REF_TYPE === "tag" || !existsSync(join(root, ".git"))) return {};
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  if (git("tag", "--points-at", "HEAD").split("\n").includes(`v${version}`)) return {};
+  return { commit: git("rev-parse", "--short", "HEAD") };
+}
+
 export function packCli(root: string): string {
   const base = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as PackageJson;
   const staging = mkdtempSync(join(tmpdir(), "yap-cli-pack-"));
@@ -55,14 +71,21 @@ export function packCli(root: string): string {
     }
     cpSync(join(root, "LICENSE"), join(staging, "LICENSE"));
     writeFileSync(join(staging, "package.json"), JSON.stringify(cliPackageJson(base), null, 2) + "\n");
+    writeFileSync(join(staging, "dist", "build-info.json"), JSON.stringify(buildInfo(root, String(base.version))) + "\n");
 
     const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-    const artifact = execFileSync(npm, ["pack", "--loglevel=error"], { cwd: staging, encoding: "utf8" })
+    // npm writes straight into the repo root: the temp dir can be on another
+    // filesystem, which a rename cannot cross.
+    const destination = resolve(root);
+    const artifact = execFileSync(npm, ["pack", "--loglevel=error", "--pack-destination", destination], {
+      cwd: staging,
+      encoding: "utf8",
+    })
       .trim()
       .split("\n")
       .pop()!;
-    const target = join(root, "yap-cli.tgz");
-    renameSync(join(staging, artifact), target);
+    const target = join(destination, "yap-cli.tgz");
+    renameSync(join(destination, artifact), target);
     return target;
   } finally {
     rmSync(staging, { recursive: true, force: true });

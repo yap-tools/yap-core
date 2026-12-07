@@ -97,7 +97,7 @@ describe("yap users list", () => {
     await users("list");
     expect(seen).toEqual([sent("GET", "/v1/users"), sent("GET", "/v1/users?cursor=c2")]);
     const lines = printed().split("\n");
-    expect(lines[0]!.split(/\s+/)).toEqual(["ID", "NAME", "EMAIL", "PROVIDERLOGINONLY", "CREATEDAT"]);
+    expect(lines[0]!.split(/\s{2,}/)).toEqual(["ID", "NAME", "EMAIL", "PROVIDER LOGIN ONLY", "CREATED AT"]);
     expect(lines[1]!.split(/\s+/)).toEqual(["u1", "Ada", "ada@example.com", "false", ADA.createdAt]);
     expect(lines[2]!.split(/\s+/)).toEqual(["u2", "Bea", "-", "true", ADA.createdAt]);
     expect(lines).toHaveLength(3);
@@ -305,7 +305,7 @@ describe("yap users keys", () => {
     await users("keys", "list", "u1");
     expect(seen).toEqual([sent("GET", "/v1/users/u1/keys")]);
     const lines = printed().split("\n");
-    expect(lines[0]!.split(/\s+/)).toEqual(["ID", "NAME", "ISSUER", "SCOPE.ROLE", "CREATEDAT"]);
+    expect(lines[0]!.split(/\s{2,}/)).toEqual(["ID", "NAME", "ISSUER", "SCOPE ROLE", "CREATED AT"]);
     expect(lines[1]!.split(/\s+/)).toEqual(["k1", "default", "sysadmin", "member", "t"]);
   });
 
@@ -347,7 +347,7 @@ describe("yap users connections", () => {
     await users("connections", "list", "u1");
     expect(seen).toEqual([sent("GET", "/v1/users/u1/oauth-grants")]);
     const lines = printed().split("\n");
-    expect(lines[0]!.split(/\s+/)).toEqual(["ID", "CLIENT.NAME", "SCOPE", "CREATEDAT", "LASTUSEDAT"]);
+    expect(lines[0]!.split(/\s{2,}/)).toEqual(["ID", "CLIENT NAME", "SCOPE", "CREATED AT", "LAST USED AT"]);
     expect(lines[1]!.split(/\s+/)).toEqual(["g1", "Cursor", "role:member", "t1", "t2"]);
   });
 
