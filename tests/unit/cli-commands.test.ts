@@ -95,8 +95,12 @@ describe("command table", () => {
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
 
     for (const text of [
-      "init [--version v|branch] [--port n] [--no-install]",
-      "create <dir> [--user n] [--version v|branch] [--port n]",
+      "init [--version v|branch] [--no-install] [--yes] [choices]",
+      "init --db sqlite|postgres --storage fs|s3",
+      "--s3-access-key-id",
+      "YAP_S3_SECRET_ACCESS_KEY",
+      "create <dir> [--user n] [init's flags]",
+      "check",
       "upgrade [version|branch] [--no-restart] [--skip-backup]",
       "upgrade [version|branch] --check",
       "preflight",

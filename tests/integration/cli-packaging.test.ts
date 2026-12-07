@@ -81,6 +81,26 @@ describe("packed CLI (yap-cli.tgz)", () => {
     expect(res.stderr).toContain("yap init");
   });
 
+  it("hands `yap check` to the installed server, and refuses one that predates it", async () => {
+    const dir = join(work, "check-instance");
+    const dist = join(dir, "node_modules", "yap-core", "dist");
+    mkdirSync(join(dist, "cli"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "yap-core", "package.json"), JSON.stringify({ version: "0.8.0", type: "module" }));
+    writeFileSync(join(dist, "cli", "output.js"), "");
+    writeFileSync(join(dist, "index.js"), 'console.log("server got " + process.argv.slice(2).join(" "));\n');
+
+    const old = await yap(["check"], dir);
+    expect(old.code).toBe(2);
+    expect(old.stderr).toContain("predates `yap check`");
+    expect(old.stderr).toContain("yap upgrade");
+
+    mkdirSync(join(dist, "check"));
+    writeFileSync(join(dist, "check", "run.js"), "");
+    const current = await yap(["check"], dir);
+    expect(current.code).toBe(0);
+    expect(current.stdout.trim()).toBe("server got check");
+  });
+
   it("drives an instance's API with the sysadmin key, with no server dependencies installed", async () => {
     const dir = join(work, "instance");
     mkdirSync(dir);

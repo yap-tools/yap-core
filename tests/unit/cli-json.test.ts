@@ -6,7 +6,7 @@
  *
  * npm and the vendored server are fakes: a stub `npm` on PATH writes a fake
  * yap-core package (and prints npm-like noise on stdout), whose entry serves
- * /health and POST /v1/users, passes or refuses `preflight`, and answers
+ * /health and POST /v1/users, passes or refuses `preflight` and `check`, and answers
  * anything else with a line on stdout — noise that must never reach the
  * parent's stdout under --json. The users commands talk to a fake API.
  */
@@ -103,6 +103,9 @@ if (args[0] === "serve") {
       res.end('{"error":{"code":"not_found","message":"no route"}}');
     });
   }).listen(Number(env.YAP_PORT));
+} else if (args[0] === "check") {
+  console.log(process.env.FAKE_CHECK_EXIT ? "database  FAILED  fake" : "check passed");
+  process.exit(Number(process.env.FAKE_CHECK_EXIT ?? 0));
 } else if (args[0] === "preflight") {
   console.log("preflight passed: fake");
   process.exit(Number(process.env.FAKE_PREFLIGHT_EXIT ?? 0));
@@ -119,10 +122,10 @@ const { join } = require("node:path");
 const args = process.argv.slice(2);
 const at = args.indexOf("--prefix");
 const pkg = join(at >= 0 ? args[at + 1] : process.cwd(), "node_modules", "yap-core");
-for (const sub of ["backup", "db", "cli"]) mkdirSync(join(pkg, "dist", sub), { recursive: true });
+for (const sub of ["backup", "db", "cli", "check"]) mkdirSync(join(pkg, "dist", sub), { recursive: true });
 writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: process.env.FAKE_NPM_VERSION || "1.2.3", type: "module" }));
 writeFileSync(join(pkg, "dist", "index.js"), process.env.FAKE_SERVER_SOURCE);
-for (const marker of ["backup/run.js", "db/preflight.js", "cli/output.js"]) writeFileSync(join(pkg, "dist", marker), "");
+for (const marker of ["backup/run.js", "db/preflight.js", "cli/output.js", "check/run.js"]) writeFileSync(join(pkg, "dist", marker), "");
 console.log("added 1 package in 0.1s");
 `;
 
@@ -164,13 +167,48 @@ describe("--json output", () => {
   it("init scaffolds and installs, with npm's output on stderr", async () => {
     const bare = tempDir();
     const noInstall = doc(await yap(["init", "--no-install", "--json"], bare));
-    expect(noInstall).toEqual({ envPath: join(bare, ".env"), sysadminKey: expect.stringMatching(/^yap_sys_/), installed: null });
+    expect(noInstall).toEqual({
+      envPath: join(bare, ".env"),
+      sysadminKey: expect.stringMatching(/^yap_sys_/),
+      db: "sqlite",
+      storage: "fs",
+      port: 8787,
+      baseUrl: null,
+      installed: null,
+      checked: null,
+    });
 
     const dir = tempDir();
     const r = await yap(["init", "--json"], dir, fakeNpmEnv());
     expect(doc(r).installed).toEqual({ version: "1.2.3", source: "release", ref: null, commit: null });
+    expect(doc(r).checked).toBe(true);
+    expect(r.stderr).toContain("check passed");
     expect(r.stderr).toContain("added 1 package");
     expect(r.stderr).toContain("Installing the Yap server");
+  });
+
+  it("init exits 1 when the installed server's check fails, keeping the .env", async () => {
+    const dir = tempDir();
+    const failed = failure(await yap(["init", "--json"], dir, fakeNpmEnv({ FAKE_CHECK_EXIT: "1" })), 1);
+    expect(failed.code).toBe("refused");
+    expect(failed.message).toContain("the check failed");
+    expect(failed.message).toContain("run `yap check` again");
+    expect(existsSync(join(dir, ".env"))).toBe(true);
+
+    const human = await yap(["init"], tempDir(), fakeNpmEnv({ FAKE_CHECK_EXIT: "1" }));
+    expect(human.code).toBe(1);
+    expect(human.stdout).toContain("database  FAILED  fake");
+    expect(human.stderr).toContain("yap: the check failed (see above)");
+  });
+
+  it("create stops before start when the check fails", async () => {
+    const dir = join(tempDir(), "inst");
+    const r = await yap(["create", dir, "--port", String(await freePort())], tempDir(), fakeNpmEnv({ FAKE_CHECK_EXIT: "1" }));
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("then `yap start`");
+    const calls = readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l)[0]);
+    expect(calls).toEqual(["check"]);
+    expect(existsSync(join(dir, ".yap", "yap.pid"))).toBe(false);
   });
 
   it(
@@ -408,7 +446,7 @@ describe("--json on the server side (in-process)", () => {
   /** A migrated instance with a user, served on a port nothing listens on. */
   async function migratedInstance(users: { id: string; email: string | null }[] = []): Promise<string> {
     const dir = tempDir();
-    initInstance(dir, { port: String(await freePort()) });
+    initInstance(dir, { port: await freePort() });
     const db = await createDb({ dialect: "sqlite", path: join(dir, "data", "yap.db") });
     if (users.length === 0) await db.migrate();
     else {

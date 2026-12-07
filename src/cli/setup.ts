@@ -1,11 +1,12 @@
 /**
  * init / upgrade / create / daemon — commands that shape an instance rather
- * than talk to it. The one network act is vendoring the server from GitHub;
+ * than talk to it. The network acts are vendoring the server from GitHub and,
+ * through that server, `yap check` reaching the chosen database and storage;
  * everything else is local file generation. Under `--json` each prints one
  * document (see output.ts); npm's and the staged server's own output then
  * goes to stderr with the progress lines.
  */
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -28,9 +29,12 @@ import {
   type Source,
   vendoredServerVersion,
 } from "../instance/server.js";
-import { initInstance } from "./init.js";
+import { runInstalledCheck } from "./check.js";
+import { CHOICE_OPTIONS, chooseInstance, DEFAULT_USER, summarize, type ChoiceFlags, type InstanceChoices } from "./choices.js";
+import { initInstance, overriddenSettings } from "./init.js";
 import { serverInfo, startedLine, startServer, type ServerInfo } from "./lifecycle.js";
-import { childStdio, emit, print, say } from "./output.js";
+import { childStdio, emit, jsonMode, print, say } from "./output.js";
+import { Prompter, type Asker } from "./prompt.js";
 import { createUser, printCreatedUser } from "./resources.js";
 import { installService, planService, serviceName, uninstallService } from "./service.js";
 import { localTarget } from "./target.js";
@@ -38,35 +42,117 @@ import { localTarget } from "./target.js";
 export interface InitResult {
   envPath: string;
   sysadminKey: string;
+  db: InstanceChoices["db"]["kind"];
+  storage: InstanceChoices["storage"]["kind"];
+  port: number;
+  /** As written to the .env; null when it is the localhost default. */
+  baseUrl: string | null;
   /** The server installed, or null with --no-install. */
   installed: ServerInfo | null;
+  /** True when `yap check` passed; null when it did not run (--no-install, or a server that predates it). */
+  checked: true | null;
 }
 
-export async function cmdInit(dir: string, argv: string[]): Promise<void> {
-  emit(await initialize(dir, argv));
-}
-
-/** `yap init` without its JSON document, which `create` folds into its own. */
-async function initialize(dir: string, argv: string[]): Promise<InitResult> {
+/**
+ * `asker` replaces the terminal (tests drive the questions through streams);
+ * `--yes` and `--json` still mean nothing is asked.
+ */
+export async function cmdInit(dir: string, argv: string[], io: { asker?: Asker } = {}): Promise<void> {
   const { values } = parseArgs({
     args: argv,
-    options: { version: { type: "string" }, port: { type: "string" }, "no-install": { type: "boolean" } },
+    options: { ...CHOICE_OPTIONS, version: { type: "string" }, "no-install": { type: "boolean" } },
   });
-  if (values.port && !/^\d+$/.test(values.port)) throw usageError("--port must be a number");
+  const { result } = await initialize(dir, values, {
+    afterFix: "run `yap check` again, then `yap start`",
+    asker: io.asker,
+  });
+  emit(result);
+}
 
-  const result = initInstance(dir, { port: values.port });
-  if (!result.created) {
+/**
+ * Who answers the questions, or null when nothing may be asked: `--yes`,
+ * `--json` (an agent is reading), or no terminal on both ends.
+ */
+function chooseAsker(yes: boolean | undefined, given: Asker | undefined): Asker | null {
+  if (yes || jsonMode()) return null;
+  if (given) return given;
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
+  return new Prompter(process.stdin, process.stdout, true);
+}
+
+/** Asks `Write this? [Y/n]` until it gets a yes or a no. */
+async function confirm(asker: Asker): Promise<boolean> {
+  for (;;) {
+    const answer = (await asker.ask("Write this? [Y/n]")).toLowerCase();
+    if (answer === "" || answer === "y" || answer === "yes") return true;
+    if (answer === "n" || answer === "no") return false;
+    asker.say("  answer y or n");
+  }
+}
+
+interface InitFlags extends ChoiceFlags {
+  version?: string;
+  "no-install"?: boolean;
+}
+
+/**
+ * `yap init` without its JSON document, which `create` folds into its own:
+ * settle the choices (asking in a terminal), write the .env, install the
+ * server and check the database and storage through it. `askUser` (create)
+ * adds the first user's name to the questions; `afterFix` is what to do once
+ * a failed check is fixed.
+ */
+async function initialize(
+  dir: string,
+  values: InitFlags,
+  opts: { askUser?: { flag: string | undefined }; afterFix: string; asker?: Asker },
+): Promise<{ result: InitResult; user?: string }> {
+  const path = envPath(dir);
+  // Before any question: answering them all to be told no is a waste.
+  if (existsSync(path)) {
     throw new CliError(
-      `${result.envPath} already exists — not overwriting. ` +
+      `${path} already exists — not overwriting. ` +
         "Edit it directly, or remove it and run `yap init` again to start fresh.",
     );
   }
-  print(`Scaffolded a Yap instance in ${dir} (.env with generated keys, data under ./data).`);
+
+  const asker = chooseAsker(values.yes, opts.asker);
+  let chosen: Awaited<ReturnType<typeof chooseInstance>>;
+  try {
+    chosen = await chooseInstance(values, process.env, asker, opts.askUser);
+    if (asker) {
+      asker.say("");
+      asker.say(`About to write ${path}:`);
+      for (const line of summarize(chosen.choices, chosen.user)) asker.say(line);
+      if (!(await confirm(asker))) throw new CliError("not confirmed — nothing was written");
+    }
+  } finally {
+    asker?.close?.();
+  }
+  const { choices } = chosen;
+
+  const result = initInstance(dir, choices);
+  if (!result.created) throw new CliError(`${result.envPath} appeared meanwhile — not overwriting it`);
+  const where = [
+    choices.db.kind === "postgres" ? "Postgres database" : "SQLite database under ./data",
+    choices.storage.kind === "s3" ? `files in S3 bucket ${choices.storage.bucket}` : "files under ./data",
+  ].join(", ");
+  print(`Scaffolded a Yap instance in ${dir} (.env with generated keys; ${where}).`);
+  const overridden = overriddenSettings(result.envPath, process.env);
+  if (overridden.length > 0) {
+    // The server lets real variables win over the .env, so the check below and
+    // every start from this shell use them, not what was just written.
+    console.error(
+      `warning: ${overridden.join(", ")} set in this environment override${overridden.length === 1 ? "s" : ""} ` +
+        "the .env wherever yap runs with it, `yap check` included; unset to use what was written",
+    );
+  }
   print("");
   print("Your sysadmin key (shown once here; it stays readable in the .env file):");
   print(`  ${result.sysadminKey}`);
 
   let installed: ServerInfo | null = null;
+  let checked: true | null = null;
   if (!values["no-install"]) {
     const source = classifyVersion(values.version);
     say("");
@@ -79,13 +165,38 @@ async function initialize(dir: string, argv: string[]): Promise<InitResult> {
     } else {
       print(`Installed yap-core ${installed.version ?? ""}`.trimEnd() + ".");
     }
+
+    say("");
+    say("Checking the database and file storage through the installed server…");
+    const passed = await runInstalledCheck(dir);
+    if (passed === false) {
+      throw new CliError(
+        `the check failed (see above). ${path} is written as it stands: fix it (or the environment), then ${opts.afterFix}.`,
+        "refused",
+      );
+    }
+    if (passed === null) {
+      say(`note: ${installed.version ?? "the installed server"} predates \`yap check\`; the database and storage were not checked`);
+    } else checked = true;
   }
 
   print("");
   print("Next steps (from the instance directory, or with --dir):");
   print("  yap start                 # serve this instance in the background");
   print("  yap users create <name>   # create a user; prints the key to give the person's MCP or REST client");
-  return { envPath: result.envPath, sysadminKey: result.sysadminKey, installed };
+  return {
+    result: {
+      envPath: result.envPath,
+      sysadminKey: result.sysadminKey,
+      db: choices.db.kind,
+      storage: choices.storage.kind,
+      port: choices.port,
+      baseUrl: choices.baseUrl,
+      installed,
+      checked,
+    },
+    user: chosen.user,
+  };
 }
 
 /**
@@ -230,24 +341,24 @@ async function checkStaged(
 export async function cmdCreate(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { user: { type: "string" }, version: { type: "string" }, port: { type: "string" } },
+    options: { ...CHOICE_OPTIONS, user: { type: "string" }, version: { type: "string" } },
     allowPositionals: true,
   });
   const target = positionals[0];
-  if (!target) throw usageError("usage: yap create <directory> [--user <name>] [--version <ref>] [--port <n>]");
+  if (!target) throw usageError("usage: yap create <directory> [--user <name>] [init's flags]");
+  // init makes the directory when it writes the .env, so a refusal or a
+  // "no" at the summary leaves nothing behind.
   const dir = resolve(target);
-  mkdirSync(dir, { recursive: true });
 
-  const initArgs = [
-    ...(values.version ? ["--version", values.version] : []),
-    ...(values.port ? ["--port", values.port] : []),
-  ];
-  await initialize(dir, initArgs);
+  const { user = DEFAULT_USER } = await initialize(dir, values, {
+    askUser: { flag: values.user },
+    afterFix: `run \`yap check --dir ${dir}\` again, then \`yap start\` and \`yap users create <name>\` there`,
+  });
   say("");
   const started = await startServer(dir);
   say(startedLine(started));
   const instance = localTarget(dir);
-  const created = await createUser(instance, [values.user ?? "admin"]);
+  const created = await createUser(instance, [user]);
   printCreatedUser(instance, created);
   print("");
   print(`Instance ready in ${dir}.`);

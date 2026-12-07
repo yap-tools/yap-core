@@ -59,7 +59,31 @@ yap start                 # serve it in the background
 yap users create ada      # create your user; prints the key for your MCP or REST client
 ```
 
-Or all of that in one go: `yap create my-yap --user ada`.
+Or all of that in one go: `yap create my-yap`. In a terminal, `init` and
+`create` ask where the data goes: the database (SQLite, or Postgres),
+files (on disk, or S3 and compatibles such as R2 and MinIO), the port and
+the public URL (and, for `create`, the first user's name). Each question
+shows its default in brackets, so Enter all the way through gives SQLite
+and files under `./data` on port 8787. A summary, secrets masked, comes
+before anything is written. `--yes` takes the defaults without asking.
+
+The same choices as flags, for a script or an agent. Secrets are never
+flags, so they stay out of shell history: the Postgres URL and the S3
+secret come from the environment, or from a hidden question.
+
+```sh
+export YAP_DATABASE_URL='postgres://yap:<password>@<db-host>:5432/yap'
+export YAP_S3_SECRET_ACCESS_KEY='<secret>'
+yap create my-yap --yes --db postgres \
+  --storage s3 --s3-bucket yap-files --s3-access-key-id <key-id> \
+  --s3-endpoint https://<account>.r2.cloudflarestorage.com \
+  --base-url https://yap.example.com
+```
+
+The database and the bucket must exist already. After installing the
+server, `init` runs `yap check`, which connects to both through it; if
+either fails, the `.env` stays as written, and you fix it and run
+`yap check` again. `create` stops there instead of starting the instance.
 
 ### How the CLI is installed
 
@@ -92,10 +116,12 @@ npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/ya
 ```
 
 **An instance is a directory.** `yap init` writes a `.env` (generated
-**sysadmin key** and master key — printed once, never overwritten), a `data/`
-folder for the database and files, and — the one network step — vendors the
+**sysadmin key** and master key — printed once, never overwritten — and the
+database and storage settings chosen, with the options not chosen left in
+as comments), a `data/` folder for the database and files, and vendors the
 Yap server from GitHub Releases (prebuilt) into the directory's own
-`node_modules` at the latest release (`--version v0.2.0` to pin). The global
+`node_modules` at the latest release (`--version v0.2.0` to pin). Then it
+runs `yap check` through that server. The global
 `yap` is just the manager:
 `serve`/`start` always run *the directory's* copy, so every instance keeps
 its own version, keys, data, and port (`--port` at init). Run as many
@@ -144,7 +170,19 @@ running it:
 ```sh
 yap status                      # pid, health, server version
 yap logs -f                     # follow .yap/logs/yap.log
+yap check                       # can the server reach its database and file storage?
 ```
+
+`yap check` loads the instance's configuration the way the server does and
+tests what it names. For SQLite, that the database file's folder is
+writable; for Postgres, that it connects and answers, with the server
+version, and a warning (not a failure) when the database holds tables but
+no Yap migrations. For files, it writes a few bytes under `yap-check/` in
+the store, reads them back and deletes them. Nothing else is written and
+nothing is created, so it is safe on a live instance. Each check prints
+one line; when either fails it exits 1 with the error (secrets left out).
+It runs inside the instance's installed server, which has the Postgres and
+S3 clients the CLI does not.
 
 ### Naming the instance directory
 
@@ -175,8 +213,9 @@ instance answered with an error: `details` carries the HTTP `status` and the
 API's own `code`) or `failed`. Exit codes, with or without `--json`: 0
 success, 1 failure, 2 usage error (bad or missing arguments, an unknown
 command or flag). `serve` and `logs -f` refuse `--json`. `backup`, `restore`,
-`driver` and `preflight` run inside the instance's installed server, so their
-`--json` needs that server on this version or later (`yap upgrade`). The
+`driver`, `preflight` and `check` run inside the instance's installed server, so their
+`--json` needs that server on this version or later (`yap upgrade`); `check`
+needs it either way. `init` and `create` never ask anything under `--json`. The
 shape each command prints is listed in
 [skills/yap/reference.md](skills/yap/reference.md#cli).
 

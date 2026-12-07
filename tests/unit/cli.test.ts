@@ -137,7 +137,7 @@ describe("initInstance", () => {
 
   it("persists an explicit port into the .env", () => {
     const dir = tempDir();
-    const result = initInstance(dir, { port: "9001" });
+    const result = initInstance(dir, { port: 9001 });
     expect(readFileSync(result.envPath, "utf8")).toContain("\nYAP_PORT=9001\n");
   });
 });

@@ -10,6 +10,7 @@ import { instanceBaseUrl, loadInstanceEnv } from "../instance/env.js";
 import { usageError } from "../instance/errors.js";
 import { envPath } from "../instance/layout.js";
 import { cmdBackup, cmdRestore } from "./backup.js";
+import { cmdCheck } from "./check.js";
 import { cmdDriver } from "./driver.js";
 import { cmdLogs, cmdServe, cmdStart, cmdStatus, cmdStop } from "./lifecycle.js";
 import { emit, jsonMode, print, refuseArgs, refuseJson } from "./output.js";
@@ -153,15 +154,28 @@ export const COMMANDS: Entry[] = [
   {
     name: "init",
     group: "Instance",
-    usage: [{ form: "init [--version v|branch] [--port n] [--no-install]" }],
+    usage: [
+      {
+        form: "init [--version v|branch] [--no-install] [--yes] [choices]",
+        note:
+          "Scaffold here, install the server from GitHub and `yap check` it. In a terminal, asks for each choice " +
+          "not given (Enter keeps the default); --yes or --json never asks",
+      },
+      {
+        form: "init --db sqlite|postgres --storage fs|s3",
+        note:
+          "Choices, also --s3-bucket, --s3-region, --s3-endpoint, --s3-access-key-id, --s3-path-style, --port, " +
+          "--base-url. Secrets are never flags: YAP_DATABASE_URL and YAP_S3_SECRET_ACCESS_KEY, or a hidden question",
+      },
+    ],
     summary: "Scaffold here + install the server from GitHub",
     run: (argv, { dir }) => cmdInit(dir, argv),
   },
   {
     name: "create",
     group: "Instance",
-    usage: [{ form: "create <dir> [--user n] [--version v|branch] [--port n]" }],
-    summary: "mkdir + init + start + users create, in one go",
+    usage: [{ form: "create <dir> [--user n] [init's flags]" }],
+    summary: "mkdir + init + start + users create, in one go (asks for the first user's name too; default admin)",
     takesDirectory: true,
     run: (argv) => cmdCreate(argv),
   },
@@ -190,6 +204,15 @@ export const COMMANDS: Entry[] = [
     usage: [{ form: "preflight" }],
     summary: "Check the server's pending migrations against this data (read-only; exit 1 if refused)",
     run: (argv, { dir }) => cmdPreflight(dir, argv),
+  },
+  {
+    name: "check",
+    delegated: true,
+    group: "Instance",
+    usage: [{ form: "check" }],
+    summary:
+      "Check that the configured database and file storage answer (writes and deletes one probe file; exit 1 if either fails)",
+    run: (argv, { dir }) => cmdCheck(dir, argv),
   },
   {
     name: "backup",

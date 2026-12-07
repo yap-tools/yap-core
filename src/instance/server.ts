@@ -183,6 +183,11 @@ export function entrySupportsPreflight(entry: string): boolean {
   return entryShips(entry, "db/preflight.js");
 }
 
+/** Whether a server entry ships `yap check`; builds from before it do not. */
+export function entrySupportsCheck(entry: string): boolean {
+  return entryShips(entry, "check/run.js");
+}
+
 /** The vendored server's entry point, when one is installed. */
 export function vendoredServerEntry(dir: string): string | undefined {
   const entry = serverEntryIn(dir);
@@ -203,7 +208,7 @@ export function serverEntry(dir: string): string {
 
 /**
  * Whether a server entry implements the CLI's `--json` contract for the
- * commands delegated to it (backup, restore, driver, preflight). Builds from
+ * commands delegated to it (backup, restore, driver, preflight, check). Builds from
  * before it ignore or reject the flag, so the CLI checks first.
  */
 export function entrySupportsJson(entry: string): boolean {
