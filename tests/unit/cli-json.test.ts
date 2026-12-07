@@ -256,7 +256,7 @@ describe("--json output", () => {
         name: "prod",
         instance: expect.stringContaining("inst"),
         server: { version: "1.2.3", source: "release", ref: null, commit: null },
-        process: { running: true, pid: expect.any(Number) },
+        process: { running: true, pid: expect.any(Number), manager: "pid", unit: null },
         health: { ok: true, status: 200, url: `http://localhost:${port}/health` },
         notes: [],
       });

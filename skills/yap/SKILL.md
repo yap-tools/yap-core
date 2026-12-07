@@ -83,6 +83,7 @@ The CLI is the operator's tool: every command runs on the instance host, on one 
 |---|---|
 | Foreground / detached / supervised | `yap serve` / `yap start`+`stop` / `yap daemon install` |
 | Survive reboots | `yap daemon install` — writes a systemd unit `yap-<name>.service` (Linux) or launchd LaunchAgent `tools.yap.<name>` (macOS, starts at login), named after the instance, and prints the activation commands to run. Do not hand-roll one. Run `yap stop` first so the port is free. |
+| An instance under systemd, from anywhere | `yap --name <name> <command>` (or `YAP_NAME`): finds it through `yap-<name>.service`, including a code folder kept apart from the instance folder; `sudo yap --name <name> upgrade` is the whole upgrade (`--all` when several units run the same code). Not with `--dir`. |
 | Rename the instance (and its service) | `yap rename <new-name>` |
 | Health, logs, version bump | `yap status`, `yap logs -f`, `yap upgrade [version]` — checks the target against the data first and stops, changing nothing, if it could not start; `yap upgrade --check` only checks |
 | Find users and their ids | `yap users list [--external-id x]`, `yap users show <id>` |

@@ -3,6 +3,10 @@
  * executes the instance's vendored server so the running version is the
  * directory's, never the global CLI's. Each command builds its result as data
  * first, then prints it as text or emits it as JSON (see output.ts).
+ *
+ * An instance found by `--name` (cli/unit.ts) is systemd's to run: start,
+ * stop, status and logs go through systemctl and journalctl, and the pid
+ * file and .yap/logs are not used.
  */
 import { existsSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -16,6 +20,14 @@ import { runningPid, startInstance, stopInstance, tailLog, tailLogLines } from "
 import { execInServer, installedGitCommit, readSource, vendoredServerVersion } from "../instance/server.js";
 import { readName } from "./name.js";
 import { emit, jsonMode, print, say } from "./output.js";
+import {
+  controlUnit,
+  followJournal,
+  journalLines,
+  unitHealthUrl,
+  unitState,
+  type UnitInstance,
+} from "./unit.js";
 
 /**
  * Foreground serve. Delegates to the vendored server when the directory has
@@ -71,13 +83,47 @@ export function startedLine({ pid, url }: { pid: number; url: string }): string 
   return `started (pid ${pid}) — ${url}`;
 }
 
-export async function cmdStart(dir: string): Promise<void> {
+/** `systemctl start` (or `restart`) a unit and wait for its /health; returns its main pid and URL. */
+export async function startUnit(u: UnitInstance, verb: "start" | "restart" = "start"): Promise<{ pid: number | null; url: string }> {
+  const health = unitHealthUrl(u);
+  controlUnit(u, verb);
+  const url = health.replace(/\/health$/, "");
+  if (!(await waitForHealth(health))) {
+    throw new CliError(
+      `${verb === "start" ? "started" : "restarted"} ${u.unit}, but ${health} has not answered after 15s — ` +
+        `check \`yap --name ${u.name} logs\``,
+      "unreachable",
+      { unit: u.unit, url },
+    );
+  }
+  return { pid: unitState(u).pid, url };
+}
+
+export async function cmdStart(dir: string, unit?: UnitInstance): Promise<void> {
+  if (unit) {
+    const now = unitState(unit);
+    if (now.active) {
+      throw new CliError(`already running (${unit.unit}${now.pid ? `, pid ${now.pid}` : ""}) — \`yap --name ${unit.name} stop\` first`);
+    }
+    const started = await startUnit(unit);
+    print(`started ${unit.unit}${started.pid ? ` (pid ${started.pid})` : ""} — ${started.url}`);
+    emit({ ...started, unit: unit.unit });
+    return;
+  }
   const started = await startServer(dir);
   print(startedLine(started));
   emit(started);
 }
 
-export async function cmdStop(dir: string): Promise<void> {
+export async function cmdStop(dir: string, unit?: UnitInstance): Promise<void> {
+  if (unit) {
+    const now = unitState(unit);
+    if (!now.active) throw new CliError(`not running (${unit.unit} is ${now.state || "inactive"})`, "not_running");
+    controlUnit(unit, "stop");
+    print(`stopped ${unit.unit}${now.pid ? ` (pid ${now.pid})` : ""}`);
+    emit({ pid: now.pid, unit: unit.unit });
+    return;
+  }
   const pid = await stopInstance(dir);
   print(`stopped (pid ${pid})`);
   emit({ pid });
@@ -108,10 +154,14 @@ function describeServer(server: ServerInfo): string {
   return `${server.version} (${server.ref}${server.commit ? ` @ ${server.commit}` : ""}, git)`;
 }
 
-export async function cmdStatus(dir: string): Promise<void> {
-  const pid = runningPid(dir) ?? null;
-  const baseUrl = instanceBaseUrl(loadInstanceEnv(dir));
-  const health = { ok: false, status: null as number | null, url: `${baseUrl}/health` };
+export async function cmdStatus(dir: string, unit?: UnitInstance): Promise<void> {
+  const state = unit ? unitState(unit) : null;
+  const pid = state ? state.pid : (runningPid(dir) ?? null);
+  const health = {
+    ok: false,
+    status: null as number | null,
+    url: unit ? unitHealthUrl(unit) : `${instanceBaseUrl(loadInstanceEnv(dir))}/health`,
+  };
   try {
     const res = await fetch(health.url);
     health.ok = res.ok;
@@ -120,7 +170,7 @@ export async function cmdStatus(dir: string): Promise<void> {
     // unreachable: status stays null
   }
   const notes: string[] = [];
-  if (!pid && health.ok) {
+  if (!unit && !pid && health.ok) {
     notes.push("answering but not started by `yap start` — foreground shell or service manager.");
   }
   // Earlier CLIs could save a user's key here (`user create --save`). It is
@@ -131,12 +181,12 @@ export async function cmdStatus(dir: string): Promise<void> {
         "Delete it, and revoke the key if nothing else uses it.",
     );
   }
-  const server = serverInfo(dir);
+  const server = serverInfo(unit ? unit.code : dir);
   let name: string | null = null;
   let nameText: string;
   try {
     name = readName(dir);
-    nameText = name ?? "(none): run yap rename <name>";
+    nameText = name ?? (unit ? `(none yet): \`yap --name ${unit.name} upgrade\` names it ${unit.name}` : "(none): run yap rename <name>");
   } catch (err) {
     if (!(err instanceof CliError)) throw err;
     nameText = "(unreadable): run yap rename <name>";
@@ -146,14 +196,22 @@ export async function cmdStatus(dir: string): Promise<void> {
   const healthText = health.ok ? "ok" : health.status === null ? "unreachable" : `status ${health.status}`;
   print(`name       ${nameText}`);
   print(`instance   ${dir}`);
+  if (unit && unit.code !== dir) print(`code       ${unit.code}`);
   print(`server     ${describeServer(server)}`);
-  print(`process    ${pid ? `running (pid ${pid})` : "not running (via yap start)"}`);
+  if (state) {
+    print(`process    ${state.state || "unknown"} (${unit!.unit}${state.pid ? `, pid ${state.pid}` : ""})`);
+  } else {
+    print(`process    ${pid ? `running (pid ${pid})` : "not running (via yap start)"}`);
+  }
   print(`health     ${healthText} (${health.url})`);
   for (const note of notes) say(`note: ${note}`);
-  emit({ name, instance: dir, server, process: { running: pid !== null, pid }, health, notes });
+  const process_ = state
+    ? { running: state.active, pid, manager: "systemd", unit: unit!.unit }
+    : { running: pid !== null, pid, manager: "pid", unit: null };
+  emit({ name, instance: dir, server, process: process_, health, notes });
 }
 
-export async function cmdLogs(dir: string, argv: string[]): Promise<void> {
+export async function cmdLogs(dir: string, argv: string[], unit?: UnitInstance): Promise<void> {
   const { values } = parseArgs({
     args: argv,
     options: { follow: { type: "boolean", short: "f" }, lines: { type: "string", short: "n" } },
@@ -162,6 +220,12 @@ export async function cmdLogs(dir: string, argv: string[]): Promise<void> {
   if (values.follow && jsonMode()) throw usageError("yap logs -f does not take --json");
   const requested = values.lines ? Number(values.lines) : 50;
   const count = Number.isFinite(requested) && requested > 0 ? requested : 50;
+  if (unit) {
+    if (jsonMode()) return emit({ lines: journalLines(unit, count) });
+    const code = await followJournal(unit, count, Boolean(values.follow));
+    if (code !== 0) process.exit(code);
+    return;
+  }
   if (jsonMode()) {
     emit({ lines: tailLogLines(dir, count) });
     return;

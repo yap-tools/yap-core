@@ -19,6 +19,7 @@ import { cmdRename } from "./rename.js";
 import { cmdApi, cmdUsers, refuseSave, USERS_COMMANDS } from "./resources.js";
 import { cmdCreate, cmdDaemon, cmdInit, cmdUpgrade } from "./setup.js";
 import { isHelpFlag, type Target } from "./target.js";
+import type { UnitInstance } from "./unit.js";
 
 /**
  * The package's version, and the commit `pack:cli` recorded for a build between
@@ -52,6 +53,8 @@ export interface Context {
   target: Target;
   /** The instance directory. */
   dir: string;
+  /** The instance's systemd unit and layout, when it was found by `--name` (cli/unit.ts). */
+  unit?: UnitInstance;
 }
 
 export interface UsageLine {
@@ -77,6 +80,10 @@ export interface Command extends Named {
   takesDirectory?: true;
   /** Only says something about the CLI: runs even when `--dir` / `YAP_DIR` names no usable directory. */
   anyDirectory?: true;
+  /** Has a `--name` option of its own: a `--name` after the command word is the command's, not the global one. */
+  ownsNameOption?: true;
+  /** Refuses an instance named by the global `--name` / `YAP_NAME`, with this line. */
+  notByName?: string;
   /** Throws for a removed flag, so it answers with one line: no help, no deprecation warning. */
   refuse?(argv: string[]): void;
   /**
@@ -157,6 +164,12 @@ const GLOBAL_OPTIONS = [
     note: "The instance directory, instead of the current one (or set YAP_DIR; the flag wins). Not for create",
   },
   {
+    form: "--name <name>",
+    note:
+      "The instance its systemd unit yap-<name>.service runs (or set YAP_NAME), from anywhere; Linux only. " +
+      "Not together with a directory, nor for init, create, rename, serve or daemon",
+  },
+  {
     form: "--json",
     note:
       "Print the result as one JSON document on stdout; progress goes to stderr, and a failure prints " +
@@ -187,6 +200,8 @@ export const COMMANDS: Entry[] = [
       },
     ],
     summary: "Scaffold here + install the server from GitHub",
+    ownsNameOption: true,
+    notByName: "yap init makes a new instance here and takes no global --name (YAP_NAME): `yap init --name <name>` names it",
     run: (argv, { dir }) => cmdInit(dir, argv),
   },
   {
@@ -195,6 +210,8 @@ export const COMMANDS: Entry[] = [
     usage: [{ form: "create <dir> [--name n] [--user n] [init's flags]" }],
     summary: "mkdir + init + start + users create, in one go (asks for the first user's name too; default admin)",
     takesDirectory: true,
+    ownsNameOption: true,
+    notByName: "yap create takes its directory as an argument and no global --name: `yap create <dir> --name <name>` names it",
     run: (argv) => cmdCreate(argv),
   },
   {
@@ -206,7 +223,13 @@ export const COMMANDS: Entry[] = [
         note:
           "Check the target against this instance's data, then reinstall the server " +
           "and restart if running; stops first if it can't start. Names an instance that has no name " +
-          "first (asks in a terminal; --yes or --json takes the folder's)",
+          "first (asks in a terminal; --yes or --json takes the folder's; with --name, the unit's)",
+      },
+      {
+        form: "upgrade [version|branch] --all",
+        note:
+          "With --name: backs up in the instance folder, installs into the code folder its unit runs and restarts " +
+          "the unit. It stops if other yap-*.service units run that code; --all upgrades them all together",
       },
       {
         form: "upgrade [version|branch] --check",
@@ -214,7 +237,7 @@ export const COMMANDS: Entry[] = [
       },
     ],
     summary: "Move this instance to another server version",
-    run: (argv, { dir }) => cmdUpgrade(dir, argv),
+    run: (argv, { dir, unit }) => cmdUpgrade(dir, argv, { unit }),
   },
   {
     name: "rename",
@@ -223,6 +246,7 @@ export const COMMANDS: Entry[] = [
     summary:
       "Change the instance's name (a-z, 0-9, -; up to 40), moving its systemd/launchd service " +
       "to the new name and restarting it if it ran",
+    notByName: "yap rename works on the instance folder: run it there (or with --dir), not with --name",
     run: (argv, { dir }) => cmdRename(dir, argv),
   },
   {
@@ -231,7 +255,7 @@ export const COMMANDS: Entry[] = [
     group: "Instance",
     usage: [{ form: "preflight" }],
     summary: "Check the server's pending migrations against this data (read-only; exit 1 if refused)",
-    run: (argv, { dir }) => cmdPreflight(dir, argv),
+    run: (argv, { dir, unit }) => cmdPreflight(dir, argv, unit),
   },
   {
     name: "check",
@@ -240,7 +264,7 @@ export const COMMANDS: Entry[] = [
     usage: [{ form: "check" }],
     summary:
       "Check that the configured database and file storage answer (writes and deletes one probe file; exit 1 if either fails)",
-    run: (argv, { dir }) => cmdCheck(dir, argv),
+    run: (argv, { dir, unit }) => cmdCheck(dir, argv, unit),
   },
   {
     name: "backup",
@@ -251,7 +275,7 @@ export const COMMANDS: Entry[] = [
       { form: "backup list", note: "List backups in the configured sink" },
     ],
     summary: "Back up this instance's data",
-    run: (argv, { dir }) => cmdBackup(dir, argv),
+    run: (argv, { dir, unit }) => cmdBackup(dir, argv, unit),
   },
   {
     name: "restore",
@@ -259,13 +283,14 @@ export const COMMANDS: Entry[] = [
     group: "Data",
     usage: [{ form: "restore <name|path> | --latest [--force]" }],
     summary: "Replace this instance's data from a backup (--force to overwrite)",
-    run: (argv, { dir }) => cmdRestore(dir, argv),
+    run: (argv, { dir, unit }) => cmdRestore(dir, argv, unit),
   },
   {
     name: "serve",
     group: "Run",
     usage: [{ form: "[serve]" }],
     summary: "Serve in the foreground (Ctrl+C stops)",
+    notByName: "yap serve does not take --name: systemd runs the server (`yap --name <name> start`)",
     run: (argv, { dir }) => {
       refuseJson("serve");
       refuseArgs("serve", argv);
@@ -276,20 +301,20 @@ export const COMMANDS: Entry[] = [
     name: "start",
     group: "Run",
     usage: [{ form: "start" }],
-    summary: "Start a detached background process (.yap/yap.pid)",
-    run: (argv, { dir }) => {
+    summary: "Start a detached background process (.yap/yap.pid); with --name, systemctl start the unit",
+    run: (argv, { dir, unit }) => {
       refuseArgs("start", argv);
-      return cmdStart(dir);
+      return cmdStart(dir, unit);
     },
   },
   {
     name: "stop",
     group: "Run",
     usage: [{ form: "stop" }],
-    summary: "Stop the background process",
-    run: (argv, { dir }) => {
+    summary: "Stop the background process; with --name, systemctl stop the unit",
+    run: (argv, { dir, unit }) => {
       refuseArgs("stop", argv);
-      return cmdStop(dir);
+      return cmdStop(dir, unit);
     },
   },
   {
@@ -297,17 +322,17 @@ export const COMMANDS: Entry[] = [
     group: "Run",
     usage: [{ form: "status" }],
     summary: "Show the instance's name, server version, process and health",
-    run: (argv, { dir }) => {
+    run: (argv, { dir, unit }) => {
       refuseArgs("status", argv);
-      return cmdStatus(dir);
+      return cmdStatus(dir, unit);
     },
   },
   {
     name: "logs",
     group: "Run",
     usage: [{ form: "logs [-n N] [-f]" }],
-    summary: "Show .yap/logs/yap.log",
-    run: (argv, { dir }) => cmdLogs(dir, argv),
+    summary: "Show .yap/logs/yap.log; with --name, the unit's journal (journalctl)",
+    run: (argv, { dir, unit }) => cmdLogs(dir, argv, unit),
   },
   {
     name: "daemon",
@@ -321,6 +346,8 @@ export const COMMANDS: Entry[] = [
       },
     ],
     summary: "Generate a systemd/launchd unit for real supervision",
+    ownsNameOption: true,
+    notByName: "yap daemon takes no global --name (YAP_NAME): run it in the instance folder (or with --dir)",
     run: (argv, { dir }) => cmdDaemon(dir, argv),
   },
   { name: "service", deprecated: { replacement: "daemon", removeAt: "1.0" } },
@@ -334,7 +361,7 @@ export const COMMANDS: Entry[] = [
       { form: "driver list", note: "List installed drivers" },
     ],
     summary: "Manage this instance's driver packages",
-    run: (argv, { dir }) => cmdDriver(dir, argv),
+    run: (argv, { dir, unit }) => cmdDriver(dir, argv, unit),
   },
   { name: "user", deprecated: { replacement: "users", subcommand: "create", removeAt: "1.0" } },
   {

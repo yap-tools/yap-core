@@ -204,6 +204,10 @@ The command then behaves as if run from inside it, so a relative path in an argu
 instance directory. `yap create <dir>` takes its directory as an argument: it
 refuses `--dir` and ignores `YAP_DIR`.
 
+On Linux, an instance that runs under systemd can also be named by its name,
+from anywhere: `yap --name <name> status` (or `YAP_NAME=<name>`). See
+[*Running under systemd*](#running-under-systemd).
+
 ### Instance names
 
 Every instance has a name: the one handle an operator uses for it. Its
@@ -384,11 +388,13 @@ The check is a snapshot: data written after it can still trip a check. The
 server runs the same checks again right before it migrates at startup and
 refuses to start, changing nothing, if one fails.
 
-Under `yap daemon install` (systemd or launchd), and on any host where the
-code is installed some other way, `yap upgrade` does not restart the server,
-and a server that refuses to start is restarted over and over by the
-supervisor. Run `yap upgrade --check` (or, after installing the new version
-by hand, `yap preflight`) before you restart it.
+Run in the instance folder under `yap daemon install` (systemd or launchd),
+and on any host where the code is installed some other way, `yap upgrade`
+does not restart the server, and a server that refuses to start is restarted
+over and over by the supervisor. Run `yap upgrade --check` (or, after
+installing the new version by hand, `yap preflight`) before you restart it.
+On Linux, `yap --name <name> upgrade` does the whole upgrade through the
+systemd unit, restart included (see *Running under systemd*).
 
 **Tracking `main` (dev builds).** The `--version` argument (on `init`,
 `create`, and `upgrade`) also accepts a branch name or commit instead of a
@@ -407,6 +413,107 @@ file as fallback — `YAP_ENV_FILE` if set, else `./.env` (Node's built-in
 parser, no dependency). Real environment variables override file entries, so
 a deployment can inject secrets via the environment and leave the file for
 local dev.
+
+### Running under systemd
+
+`yap daemon install` writes `yap-<name>.service` for the instance (see
+*Instance names*). From then on every command can find the instance by that
+name, from any folder, instead of being run inside it:
+
+```sh
+yap --name team status          # or YAP_NAME=team yap status
+yap --name team logs -f         # journalctl -u yap-team.service -f
+sudo yap --name team upgrade    # back up, check, install, restart
+```
+
+`--name <name>` (or `YAP_NAME`) goes before or after the command, and works
+for every command but `init`, `create` and `rename` (which take `--name` as
+the new instance's name, or work on a folder), `serve` (systemd runs the
+server) and `daemon` (run it in the instance folder). It cannot be combined
+with `--dir` or `YAP_DIR`, and it needs systemd: on macOS it is a usage error.
+
+The name maps to the unit `yap-<name>.service`. As root, yap looks for it
+among the system's units; otherwise among the user's (`systemctl --user`)
+first, then the system's. It reads the layout from the unit, never from the
+instance's `.env`:
+
+- the **instance folder** (`.env`, `data/`, `drivers/`, backups,
+  `.yap/instance.json`) is the unit's `WorkingDirectory`, or the folder of
+  its first `EnvironmentFile`;
+- the **code folder** (`node_modules/yap-core`, the saved server source and
+  upgrade staging in its `.yap/`) is the part of the `ExecStart` entry
+  before `node_modules`;
+- the **node** that runs the server's own commands (`check`, `preflight`,
+  `backup`, `restore`, `driver`) is `ExecStart`'s first word;
+- the **service user** is the unit's `User`/`Group` (root when unset).
+
+The instance folder's `.yap/instance.json` must hold the same name; an
+instance from before names is named after the unit at its next upgrade. For a
+unit `yap daemon install` wrote, code and instance folder are the same.
+
+With `--name`, `start`, `stop` and `restart`-on-upgrade go through
+`systemctl` (waiting for `/health`), `status` reads the unit's state and main
+pid (its `--json` says `"manager": "systemd"` and the unit), and `logs` reads
+the journal. The pid file and `.yap/logs` are not used. `users` and `api`
+read the base URL and sysadmin key from the instance folder's `.env`; when it
+can't be read, yap says to run as root or as the service user.
+
+**A hardened layout.** The server's code can sit in a root-owned folder the
+service user cannot change, apart from the instance folder that user owns:
+
+```ini
+# /etc/systemd/system/yap-main.service
+[Unit]
+Description=Yap instance main
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/node /opt/yap/node_modules/yap-core/dist/index.js serve
+WorkingDirectory=/var/lib/yap
+User=yap
+Group=yap
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`/opt/yap` (with `node_modules/yap-core` in it) is owned by root and
+`/var/lib/yap` by `yap`. Then the whole upgrade is:
+
+```sh
+sudo yap --name main upgrade
+```
+
+It stages the new version in the code folder and runs its preflight against
+the instance, backs the instance up, installs into the code folder, restarts
+the unit and waits for `/health`. As root, everything that writes the
+instance folder (backups, restores, drivers, `yap check`'s probe, naming the
+instance) runs as the unit's `User`/`Group`, so nothing there becomes
+root-owned, and they get a bare environment (`PATH`, locale, the user's
+`HOME`), none of root's own variables. Only the install into the code folder
+runs as root, and only into a code folder root alone can change: if the code
+folder or its `.yap` is owned by someone else, or writable by group or
+others, an upgrade as root for a unit with another `User` stops before
+anything happens. Every instance's commands read that instance's own `.env`,
+whatever `YAP_ENV_FILE` the shell carries. Run without root by a user who
+cannot write the code folder, `upgrade` stops up front: `the code folder
+/opt/yap is not writable by <user>: run as root`.
+
+**Several instances on one code folder.** Installing into a code folder moves
+every instance that runs from it to the new code at its next restart. So
+before it changes anything, `upgrade` lists the other `yap-*.service` units in
+the same scope (`systemctl list-unit-files`) whose `ExecStart` runs the same
+code folder (symlinks resolved), and if there are any it stops and names them.
+`--all` upgrades them together: every instance is named if it has no name yet,
+the new version is staged once and preflighted against every instance's
+database (any refusal stops it before the code folder is touched), every
+instance is backed up, the code is installed once, and every running unit is
+restarted and its `/health` waited for, each reported. `--skip-backup`,
+`--no-restart` and `--check` apply to all of them; `--json` lists each
+instance with its result. Only instances run by a `yap-<name>.service` unit
+can be seen: an instance started some other way from the same code folder is
+not found, and comes up on the new code at its next restart.
 
 ## Configuration
 

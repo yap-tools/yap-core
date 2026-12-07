@@ -27,6 +27,7 @@ import {
   serverVersionIn,
   serverEntry,
   sourceLabel,
+  type Runner,
   type Source,
   vendoredServerVersion,
 } from "../instance/server.js";
@@ -48,6 +49,8 @@ import {
   uninstallService,
 } from "./service.js";
 import { localTarget } from "./target.js";
+import type { UnitInstance } from "./unit.js";
+import { upgradeByName } from "./upgrade-unit.js";
 
 export interface InitResult {
   /** The instance's name, as written to .yap/instance.json. */
@@ -230,8 +233,15 @@ async function initialize(
  * Before all of it, an instance from before names is named (ensureName: asked
  * in a terminal, the folder's default otherwise), as `yap rename` would;
  * `--check` names nothing.
+ *
+ * An instance found by `--name` is upgraded through its unit instead
+ * (cli/upgrade-unit.ts), where `--all` also applies.
  */
-export async function cmdUpgrade(dir: string, argv: string[], io: { asker?: Asker } = {}): Promise<void> {
+export async function cmdUpgrade(
+  dir: string,
+  argv: string[],
+  io: { asker?: Asker; unit?: UnitInstance } = {},
+): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
@@ -239,9 +249,22 @@ export async function cmdUpgrade(dir: string, argv: string[], io: { asker?: Aske
       "skip-backup": { type: "boolean" },
       check: { type: "boolean" },
       yes: { type: "boolean" },
+      all: { type: "boolean" },
     },
     allowPositionals: true,
   });
+  if (io.unit) {
+    return upgradeByName(io.unit, {
+      version: positionals[0],
+      check: Boolean(values.check),
+      noRestart: Boolean(values["no-restart"]),
+      skipBackup: Boolean(values["skip-backup"]),
+      all: Boolean(values.all),
+    });
+  }
+  if (values.all) {
+    throw usageError("--all goes with --name: it upgrades every instance that runs from the code folder of a systemd unit");
+  }
   const before = vendoredServerVersion(dir);
   if (!before) throw new CliError("no server installed here — `yap init` first", "not_found");
   if (!values.check) await ensureName(dir, { yes: values.yes, asker: io.asker });
@@ -251,7 +274,9 @@ export async function cmdUpgrade(dir: string, argv: string[], io: { asker?: Aske
   // latest release.
   const source = positionals[0] ? classifyVersion(positionals[0]) : readSource(dir);
 
-  const { spec, target } = await checkStaged(dir, source, before);
+  const { spec, target } = await checkStaged(dir, source, before, [
+    { dir, label: "this instance", running: () => runningPid(dir) !== undefined },
+  ]);
   if (values.check) {
     print(`check only: nothing was installed or backed up (${before} unchanged)`);
     emit({ from: before, to: target, source: source.kind, changed: false, restarted: false, backedUp: false, checkOnly: true });
@@ -304,26 +329,41 @@ export async function cmdUpgrade(dir: string, argv: string[], io: { asker?: Aske
   emit({ from: before, to: after, source: source.kind, changed, restarted, backedUp, checkOnly: false });
 }
 
+/** An instance a staged build is preflighted against. */
+export interface PreflightTarget {
+  /** The instance folder: preflight runs there, against its .env and data. */
+  dir: string;
+  /** How the instance is named in progress and refusals ("this instance", or its unit and folder). */
+  label: string;
+  /** Who runs its preflight, and with which node (an instance found by --name: its unit's). */
+  runner?: Runner;
+  /** Whether its server is running, for the refusal's last words. */
+  running(): boolean;
+}
+
 /**
- * Stages 1–3 of cmdUpgrade: install the target beside the instance, run its
- * preflight against the live database, and throw when it refuses. The
- * staging copy is removed whatever happens, and one an interrupted upgrade
- * left behind is cleared at the start (so two upgrades of one instance must
- * not run at once, as they never could: both would install in place). Returns
- * the pinned spec of what was checked, for the real install, and the version
- * the target reports (null if it reports none).
+ * Stages 1–3 of cmdUpgrade: install the target into the code folder's
+ * staging directory, run its preflight against every target instance's live
+ * database, and throw at the first that refuses. The staging copy is removed
+ * whatever happens, and one an interrupted upgrade left behind is cleared at
+ * the start (so two upgrades of one code folder must not run at once, as
+ * they never could: both would install in place). Returns the pinned spec of
+ * what was checked, for the real install, and the version the target reports
+ * (null if it reports none).
  */
-async function checkStaged(
-  dir: string,
+export async function checkStaged(
+  code: string,
   source: Source,
   before: string,
+  targets: PreflightTarget[],
 ): Promise<{ spec: string | undefined; target: string | null }> {
-  const staging = stagingDir(dir);
+  const staging = stagingDir(code);
   rmSync(staging, { recursive: true, force: true }); // a copy left by an interrupted run
   try {
-    say(`checking ${sourceLabel(source)} against this instance before installing it…`);
+    const against = targets.length === 1 ? targets[0]!.label : `${targets.length} instances`;
+    say(`checking ${sourceLabel(source)} against ${against} before installing it…`);
     try {
-      await installServer(dir, source, { prefix: staging, stdio: childStdio() });
+      await installServer(code, source, { prefix: staging, stdio: childStdio() });
     } catch (err) {
       if (!(err instanceof CliError)) throw err;
       throw new CliError(`${err.message} (while staging it to check; nothing was changed)`, err.code, err.details);
@@ -337,18 +377,21 @@ async function checkStaged(
       console.error(`note: ${version ?? "the target"} predates upgrade preflight — nothing to check before installing it`);
       return { spec, target: version };
     }
-    // The staged build finds the instance's .env from the instance directory;
-    // an explicit YAP_ENV_FILE already in the environment still wins. It runs
-    // without --json (it may predate it): its words are progress here.
-    const env: Record<string, string> = {};
-    if (!process.env.YAP_ENV_FILE && existsSync(envPath(dir))) env.YAP_ENV_FILE = envPath(dir);
-    const code = await execEntry(entry, dir, ["preflight"], env, childStdio());
-    if (code !== 0) {
-      throw new CliError(
-        `${version ?? "the target"} cannot start on this instance as it stands (see above) — nothing was installed, ` +
-          `and ${before} is still installed${runningPid(dir) ? " and running" : ""}`,
-        "refused",
-      );
+    for (const t of targets) {
+      // The staged build finds the instance's .env from the instance directory;
+      // an explicit YAP_ENV_FILE already in the environment still wins. It runs
+      // without --json (it may predate it): its words are progress here.
+      if (targets.length > 1) say(`preflight against ${t.label}…`);
+      const env: Record<string, string> = {};
+      if (!process.env.YAP_ENV_FILE && existsSync(envPath(t.dir))) env.YAP_ENV_FILE = envPath(t.dir);
+      const exit = await execEntry(entry, t.dir, ["preflight"], env, childStdio(), t.runner);
+      if (exit !== 0) {
+        throw new CliError(
+          `${version ?? "the target"} cannot start on ${t.label} as it stands (see above) — nothing was installed, ` +
+            `and ${before} is still installed${t.running() ? " and running" : ""}`,
+          "refused",
+        );
+      }
     }
     return { spec, target: version };
   } finally {
