@@ -49,6 +49,10 @@ vi.mock("../../src/instance/server.js", async (importOriginal) => {
         runsSoFar: Object.fromEntries(watched.map((d) => [d, serverRuns(d)])),
       });
       fakeServer(opts.prefix ?? dir, target, { who: opts.prefix ? "staged" : "installed" });
+      // What the real install records for a git ref: the commit npm resolved.
+      if (source.kind === "git") {
+        writeFileSync(join(opts.prefix ?? dir, "node_modules", "yap-core", "dist", "build-info.json"), '{"commit":"abc1234"}\n');
+      }
     }),
   };
 });
@@ -141,6 +145,26 @@ describe("yap --name <name> upgrade", () => {
     expect(existsSync(join(code, ".yap", "staging"))).toBe(false);
     expect(systemd.calls()).toContain("systemctl restart yap-main.service");
     expect(out).toContain("upgraded 1.0.0 → 2.0.0");
+  });
+
+  it("reports a git build by its version and commit, like an upgrade by folder", async () => {
+    const dir = await instance("main");
+    await cmdUpgrade(dir, ["main"], { unit: findInstance("main") });
+    expect(installs.map((i) => i.source.kind)).toEqual(["git", "git"]);
+    expect(out.some((line) => line.startsWith("reinstalled 2.0.0+abc1234 ("))).toBe(true);
+
+    fakeServer(codeFolder(), "1.0.0", { who: "installed" });
+    rmSync(join(codeFolder(), "node_modules", "yap-core", "dist", "build-info.json"));
+    setJsonMode(true);
+    await cmdUpgrade(dir, ["main"], { unit: findInstance("main") });
+    expect(JSON.parse(written.join(""))).toMatchObject({
+      from: "1.0.0",
+      fromCommit: null,
+      to: "2.0.0",
+      toCommit: "abc1234",
+      source: "git",
+      changed: true,
+    });
   });
 
   it("names an instance from before names after its unit", async () => {
@@ -256,7 +280,9 @@ describe("several instances on one code folder", () => {
     );
     expect(JSON.parse(written.join(""))).toEqual({
       from: "1.0.0",
+      fromCommit: null,
       to: "2.0.0",
+      toCommit: null,
       source: "release",
       changed: true,
       restarted: true,

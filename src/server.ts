@@ -8,7 +8,6 @@
  * browser traffic directly (its transport mishandles CORS preflights).
  */
 import type { Server as HttpServer } from "node:http";
-import { createRequire } from "node:module";
 
 import { FastMCP } from "fastmcp";
 
@@ -21,16 +20,12 @@ import { createMailDriver } from "./core/drivers/mail/index.js";
 import { DriverRegistry } from "./core/drivers/registry.js";
 import { createScheduler, type Scheduler } from "./core/scheduler.js";
 import type { Db } from "./db/index.js";
+import { displayVersion, ownBuildInfo, type BuildInfo } from "./instance/version.js";
 import { createLogger, type YapLogger } from "./logger.js";
 import { registerMcpTools } from "./mcp/tools.js";
 import { createEdgeServer, getFreeLoopbackPort } from "./rest/edge.js";
 import { registerOAuthRoutes } from "./rest/oauth.js";
 import { registerRestRoutes } from "./rest/routes.js";
-
-/** The running server's version, the single source of truth for the MCP
- * handshake's serverInfo and whoami. Read from package.json so a version bump
- * is the only edit — `../package.json` resolves the same from src/ and dist/. */
-const VERSION = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
 
 /** MCP session auth payload: identity (plus, for an OAuth token or a scoped
  * key, the scope that narrows it) — permissions always come from grants. */
@@ -53,8 +48,8 @@ export interface YapServer {
    *  reload it; armed only when someone calls `start` (serve.ts does, unless
    *  YAP_SCHEDULER=off). */
   scheduler: Scheduler;
-  /** Package version, surfaced in the MCP handshake and whoami. */
-  version: string;
+  /** The running server's build, as both surfaces report it. */
+  build: BuildInfo;
   start(): Promise<void>;
   stop(): Promise<void>;
 }
@@ -139,11 +134,12 @@ export function buildServer(
   blob: BlobStore,
   logger: YapLogger = createLogger(),
   registry: DriverRegistry = createDriverRegistry(config),
+  build: BuildInfo = ownBuildInfo(),
 ): YapServer {
   const mcp = new FastMCP<SessionAuth>({
     name: "yap",
     // fastmcp types version as a semver template literal; ours is a plain string.
-    version: VERSION as `${number}.${number}.${number}`,
+    version: displayVersion(build) as `${number}.${number}.${number}`,
     instructions: `Yap serves navigable context: spaces hold bundles; a bundle holds docs, item-types (schemas with items), files, and services.
 
 Engage Yap whenever a request involves its spaces, stored items, files, or services, or names a space or bundle. Discovery is progressive — follow this order:
@@ -175,7 +171,7 @@ Stored references are opaque — resolve before showing them to a user: file://{
     registry,
     logger,
     scheduler: createScheduler({ db, blob, config, registry, logger }),
-    version: VERSION,
+    build,
     start: async () => {
       // fastmcp on loopback; the edge proxy owns the public port.
       const internalPort = await getFreeLoopbackPort();

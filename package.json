@@ -37,7 +37,7 @@
     "dev": "tsx src/index.ts",
     "preview:widgets": "tsx watch scripts/preview-widgets.ts",
     "start": "node dist/index.js",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-info.mjs",
     "pack:cli": "rm -rf dist && npm run build && tsx scripts/pack-cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

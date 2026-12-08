@@ -72,6 +72,7 @@ describeEachAdapter("account restrictions", (adapter) => {
       externalId: null,
       deniedCapabilities: [],
       providerLoginOnly: false,
+      ...app.server.build,
     });
 
     expect((await user.client.post("/v1/keys", { name: "laptop" })).status).toBe(201);

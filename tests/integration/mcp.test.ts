@@ -9,9 +9,9 @@ import { apiClient, type ApiClient } from "../helpers/api.js";
 import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
 import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 
-import { createRequire } from "node:module";
 
-const pkgVersion = (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
+/** What the server under test was built from: injected, so a local dist/ cannot change the answers. */
+const BUILD = { version: "1.2.3", commit: "abc1234" };
 
 describeEachAdapter("MCP surface", (adapter) => {
   let app: TestApp;
@@ -26,7 +26,7 @@ describeEachAdapter("MCP surface", (adapter) => {
   let todosBundleId: string;
 
   beforeAll(async () => {
-    app = await bootTestApp({}, await adapter.makeDb());
+    app = await bootTestApp({}, await adapter.makeDb(), undefined, BUILD);
     sysadmin = apiClient(app.baseUrl, TEST_SYSADMIN_KEY);
     const a = await sysadmin.post("/v1/users", { name: "Alice" });
     aliceId = a.body.user.id;
@@ -98,10 +98,10 @@ describeEachAdapter("MCP surface", (adapter) => {
     expect(names).not.toContain("upload_request");
   });
 
-  it("reports the package version in the MCP server handshake", async () => {
+  it("reports the display version in the MCP server handshake", async () => {
     const info = alice.client.getServerVersion();
     expect(info?.name).toBe("yap");
-    expect(info?.version).toBe(pkgVersion);
+    expect(info?.version).toBe("1.2.3+abc1234");
   });
 
   it("whoami returns the current user identity and the server version as a top-level tool", async () => {
@@ -109,9 +109,10 @@ describeEachAdapter("MCP surface", (adapter) => {
     expect(result).toEqual({ id: aliceId, name: "Alice", externalId: null,
       deniedCapabilities: [],
       providerLoginOnly: false,
-      version: pkgVersion,
+      version: "1.2.3",
+      commit: "abc1234",
     });
-    expect(Object.keys(result).sort()).toEqual(["deniedCapabilities", "externalId", "id", "name", "providerLoginOnly", "version"]);
+    expect(Object.keys(result).sort()).toEqual(["commit", "deniedCapabilities", "externalId", "id", "name", "providerLoginOnly", "version"]);
   });
 
   describe("the discovery chain", () => {

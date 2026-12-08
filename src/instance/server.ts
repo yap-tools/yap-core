@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 
 import { CliError } from "./errors.js";
 import { sourcePath, stateDir } from "./layout.js";
+import { readBuildInfo, type BuildInfo } from "./version.js";
 
 export const SERVER_PACKAGE = "yap-core";
 const RELEASES = "https://github.com/yap-tools/yap-core/releases";
@@ -129,6 +130,23 @@ export interface InstallOptions {
   stdio?: StdioOptions;
 }
 
+/**
+ * npm builds a git ref from a source archive without `.git`, so the server's
+ * own build records no commit. Record the one npm resolved, for the running
+ * server to report.
+ */
+function recordGitCommit(prefix: string): void {
+  const commit = installedGitCommit(prefix);
+  if (!commit) return;
+  const path = join(prefix, "node_modules", SERVER_PACKAGE, "dist", "build-info.json");
+  try {
+    writeFileSync(path, JSON.stringify({ commit }) + "\n");
+  } catch (err) {
+    // Only a label: the server is installed either way.
+    console.error(`note: could not record the installed commit (${(err as Error).message})`);
+  }
+}
+
 export async function installServer(dir: string, source: Source, opts: InstallOptions = {}): Promise<void> {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const args = ["install", "--no-fund", "--no-audit", "--loglevel=error"];
@@ -138,9 +156,10 @@ export async function installServer(dir: string, source: Source, opts: InstallOp
   if (source.kind === "git" && !opts.spec) args.push("--prefer-online");
   if (opts.prefix) {
     mkdirSync(opts.prefix, { recursive: true });
-    // The lockfile is what pinnedSpec reads the resolved commit from.
-    args.push("--prefix", opts.prefix, "--package-lock=true");
+    args.push("--prefix", opts.prefix);
   }
+  // The lockfile is what the resolved commit of a git ref is read from.
+  if (opts.prefix || source.kind === "git") args.push("--package-lock=true");
   args.push(opts.spec ?? installSpec(source));
   await new Promise<void>((resolvePromise, reject) => {
     const child = spawn(npm, args, { cwd: opts.prefix ?? dir, stdio: opts.stdio ?? "inherit" });
@@ -156,6 +175,7 @@ export async function installServer(dir: string, source: Source, opts: InstallOp
       );
     });
   });
+  if (source.kind === "git") recordGitCommit(opts.prefix ?? dir);
   // Persist the source only after a successful install: a git ref so a bare
   // `yap upgrade` re-pulls it, or clear it to return to the release channel.
   if (!opts.prefix) writeSource(dir, source);
@@ -194,7 +214,22 @@ export function vendoredServerEntry(dir: string): string | undefined {
   return existsSync(entry) ? entry : undefined;
 }
 
-export const vendoredServerVersion = serverVersionIn;
+/**
+ * The build of the yap-core installed under a directory, if any. A git-sourced
+ * one that recorded no commit takes it from npm's lockfile.
+ */
+export function serverBuildIn(prefix: string, source: Source): BuildInfo | undefined {
+  const version = serverVersionIn(prefix);
+  if (!version) return undefined;
+  let commit: string | null = null;
+  try {
+    commit = readBuildInfo(join(prefix, "node_modules", SERVER_PACKAGE)).commit;
+  } catch {
+    // Cosmetic: an unreadable record must not stop `status` or `upgrade`.
+  }
+  if (!commit && source.kind === "git") commit = installedGitCommit(prefix) ?? null;
+  return { version, commit };
+}
 
 /** The server entry `start`/`serve` should execute for this instance. */
 export function serverEntry(dir: string): string {

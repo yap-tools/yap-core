@@ -1,9 +1,8 @@
-import { createRequire } from "node:module";
-
 import { backupToSink, maybePreMigrationBackup, startBackupScheduler } from "./backup/auto.js";
 import { createBackupSink } from "./backup/sink.js";
 import { createBlobStore } from "./blob/index.js";
 import { resolveEnvFile } from "./instance/env.js";
+import { ownBuildInfo } from "./instance/version.js";
 import { ConfigError, loadConfig, type YapConfig } from "./config.js";
 import { DriverLoadError, loadExternalDrivers } from "./core/drivers/load.js";
 import { upgradeLinkTargets } from "./core/linkTargets.js";
@@ -14,10 +13,6 @@ import { createDb } from "./db/index.js";
 import { MigrationRefused } from "./db/migrationGuards.js";
 import { createLogger } from "./logger.js";
 import { buildServer, createDriverRegistry } from "./server.js";
-
-// Resolves from src/ (tsx) and dist/ (built) alike — both sit one level below
-// the package root.
-const yapVersion = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
 
 export async function serve(): Promise<void> {
   // Load an env file before reading config, if one exists: explicit
@@ -41,6 +36,7 @@ export async function serve(): Promise<void> {
     throw err;
   }
   for (const warning of config.warnings) logger.warn(warning);
+  const build = ownBuildInfo();
   const db = await createDb(config.db);
   const blob = await createBlobStore(config);
 
@@ -50,7 +46,7 @@ export async function serve(): Promise<void> {
   const takePreMigrationBackup = async (force: boolean): Promise<void> => {
     if (!config.backup.beforeMigrate || preMigrationBackupTaken) return;
     const sink = await createBackupSink(config.backup.sink);
-    const ctx = { db, blob, sink, yapVersion };
+    const ctx = { db, blob, sink, build };
     const name = force ? await backupToSink(ctx, "pre-migration") : await maybePreMigrationBackup(ctx);
     if (!name) return;
     preMigrationBackupTaken = true;
@@ -165,7 +161,7 @@ export async function serve(): Promise<void> {
   const recovered = await recoverInterruptedRuns(db);
   if (recovered > 0) logger.info(`marked ${recovered} run(s) failed: interrupted by the previous shutdown`);
 
-  const server = buildServer(config, db, blob, logger, registry);
+  const server = buildServer(config, db, blob, logger, registry, build);
   await server.start();
   logger.info(`yap listening on ${config.baseUrl} (REST under /v1, MCP at /mcp)`);
 
@@ -196,7 +192,7 @@ export async function serve(): Promise<void> {
   let stopScheduler: (() => void) | undefined;
   if (config.backup.schedule) {
     const sink = await createBackupSink(config.backup.sink);
-    stopScheduler = startBackupScheduler({ db, blob, sink, yapVersion }, config.backup.schedule, config.backup.keep, logger);
+    stopScheduler = startBackupScheduler({ db, blob, sink, build }, config.backup.schedule, config.backup.keep, logger);
     logger.info(
       `backup scheduler active (${config.backup.schedule}, keep ${config.backup.keep ?? "all"}) → ${sink.describe()}`,
     );

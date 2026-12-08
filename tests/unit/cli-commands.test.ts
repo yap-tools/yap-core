@@ -439,3 +439,44 @@ describe("yap status", () => {
     }
   });
 });
+
+describe("yap status server line", () => {
+  /** An instance whose installed server records `info` as its build, tracking `ref` when given. */
+  function installed(info: object, ref?: string, lockedSha?: string): string {
+    const dir = tempDir();
+    const pkg = join(dir, "node_modules", "yap-core");
+    mkdirSync(join(pkg, "dist"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: "0.9.0" }));
+    writeFileSync(join(pkg, "dist", "build-info.json"), JSON.stringify(info));
+    if (ref) {
+      mkdirSync(join(dir, ".yap"));
+      writeFileSync(join(dir, ".yap", "source.json"), JSON.stringify({ ref }));
+    }
+    if (lockedSha) {
+      const resolved = `git+ssh://git@example.com/yap-core.git#${lockedSha}`;
+      writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ packages: { "node_modules/yap-core": { resolved } } }));
+    }
+    return dir;
+  }
+  const serverLine = async (dir: string): Promise<string | undefined> =>
+    (await yap(["status"], dir)).stdout.split("\n").find((line) => line.startsWith("server"));
+  const serverDoc = async (dir: string): Promise<unknown> => JSON.parse((await yap(["status", "--json"], dir)).stdout).server;
+  const sha = "f".repeat(40);
+
+  it("shows a release as its plain version", async () => {
+    const dir = installed({});
+    expect(await serverLine(dir)).toBe("server     0.9.0");
+    expect(await serverDoc(dir)).toEqual({ version: "0.9.0", source: "release", ref: null, commit: null });
+  });
+
+  it("shows the commit the installed build recorded, ahead of the lockfile's", async () => {
+    const dir = installed({ commit: "abc1234" }, "main", sha);
+    expect(await serverLine(dir)).toBe("server     0.9.0+abc1234 (main, git)");
+    expect(await serverDoc(dir)).toEqual({ version: "0.9.0", source: "git", ref: "main", commit: "abc1234" });
+  });
+
+  it("falls back to the lockfile's commit when a git build recorded none", async () => {
+    const dir = installed({}, "main", sha);
+    expect(await serverLine(dir)).toBe("server     0.9.0+fffffff (main, git)");
+  });
+});

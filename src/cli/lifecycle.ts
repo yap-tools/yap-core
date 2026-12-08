@@ -17,7 +17,8 @@ import { instanceBaseUrl, loadInstanceEnv } from "../instance/env.js";
 import { CliError, usageError } from "../instance/errors.js";
 import { logPath, stateDir } from "../instance/layout.js";
 import { runningPid, startInstance, stopInstance, tailLog, tailLogLines } from "../instance/proc.js";
-import { execInServer, installedGitCommit, readSource, vendoredServerVersion } from "../instance/server.js";
+import { execInServer, readSource, serverBuildIn } from "../instance/server.js";
+import { displayVersion } from "../instance/version.js";
 import { readName } from "./name.js";
 import { emit, jsonMode, print, say } from "./output.js";
 import {
@@ -141,17 +142,20 @@ export interface ServerInfo {
 
 export function serverInfo(dir: string): ServerInfo {
   const source = readSource(dir);
-  const version = vendoredServerVersion(dir) ?? null;
-  if (source.kind !== "git") return { version, source: "release", ref: null, commit: null };
-  return { version, source: "git", ref: source.ref, commit: (version && installedGitCommit(dir)) || null };
+  const build = serverBuildIn(dir, source);
+  return {
+    version: build?.version ?? null,
+    source: source.kind,
+    ref: source.kind === "git" ? source.ref : null,
+    commit: build?.commit ?? null,
+  };
 }
 
-/** The server line for `yap status`: just the version for a release, or the
- * version plus the git ref (and commit, when known) for a branch-tracked one. */
-function describeServer(server: ServerInfo): string {
-  if (!server.version) return "(not installed)";
-  if (server.source !== "git") return server.version;
-  return `${server.version} (${server.ref}${server.commit ? ` @ ${server.commit}` : ""}, git)`;
+/** The server line for `yap status`: the display version, plus the ref for a branch-tracked one. */
+function describeServer({ version, commit, source, ref }: ServerInfo): string {
+  if (!version) return "(not installed)";
+  const shown = displayVersion({ version, commit });
+  return source === "git" ? `${shown} (${ref}, git)` : shown;
 }
 
 export async function cmdStatus(dir: string, unit?: UnitInstance): Promise<void> {

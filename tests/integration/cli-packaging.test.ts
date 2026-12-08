@@ -11,7 +11,8 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { buildInfo, packCli } from "../../scripts/pack-cli.js";
+import { buildInfo } from "../../scripts/build-info.mjs";
+import { packCli } from "../../scripts/pack-cli.js";
 import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
 
 const run = promisify(execFile);
@@ -63,6 +64,11 @@ describe("packed CLI (yap-cli.tgz)", () => {
     const lock = JSON.parse(readFileSync(join(work, "package-lock.json"), "utf8"));
     const installed = Object.keys(lock.packages).filter((p) => p.startsWith("node_modules/"));
     expect(installed).toEqual(["node_modules/yap-cli"]);
+  });
+
+  it("`npm run build` records the server package's build too", () => {
+    const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    expect(JSON.parse(readFileSync(join(ROOT, "dist", "build-info.json"), "utf8"))).toEqual(buildInfo(ROOT, version));
   });
 
   it("ships build-info.json, and version shows the commit it records", async () => {

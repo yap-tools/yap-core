@@ -28,19 +28,19 @@ import { CliError } from "../instance/errors.js";
 import {
   classifyVersion,
   execEntry,
-  installedGitCommit,
   installServer,
   readSource,
+  serverBuildIn,
   serverEntryIn,
   serverSupportsBackup,
-  serverVersionIn,
   sourceLabel,
   type Runner,
 } from "../instance/server.js";
 import { startUnit } from "./lifecycle.js";
 import { readName, writeName } from "./name.js";
 import { childStdio, emit, print, say } from "./output.js";
-import { checkStaged } from "./setup.js";
+import { displayVersion } from "../instance/version.js";
+import { checkStaged, fromTo } from "./setup.js";
 import {
   asUser,
   instancesSharingCode,
@@ -94,7 +94,7 @@ function nameAfterUnit(u: UnitInstance, runner: Runner): void {
 export async function upgradeByName(u: UnitInstance, opts: UnitUpgradeOptions): Promise<void> {
   // Up front, before anything is named, staged or backed up.
   requireWritableCode(u, runnerFor(u));
-  const before = serverVersionIn(u.code);
+  const before = serverBuildIn(u.code, readSource(u.code));
   if (!before) throw new CliError(`no server installed in ${u.code}, the code folder ${u.unit} runs`, "not_found");
 
   const others = opts.check && !opts.all ? [] : instancesSharingCode(u);
@@ -131,17 +131,17 @@ export async function upgradeByName(u: UnitInstance, opts: UnitUpgradeOptions): 
   if (!opts.check) instances.forEach((i, n) => nameAfterUnit(i, runners[n]!));
 
   const source = opts.version ? classifyVersion(opts.version) : readSource(u.code);
+  const was = displayVersion(before);
   const { spec, target } = await checkStaged(
     u.code,
     source,
-    before,
+    was,
     instances.map((i, n) => ({ dir: i.dir, label: labelOf(i, alone), runner: runners[n], running: () => isRunning(i) })),
   );
   if (opts.check) {
-    print(`check only: nothing was installed or backed up (${before} unchanged)`);
+    print(`check only: nothing was installed or backed up (${was} unchanged)`);
     emit({
-      from: before,
-      to: target,
+      ...fromTo(before, target),
       source: source.kind,
       changed: false,
       restarted: false,
@@ -173,14 +173,15 @@ export async function upgradeByName(u: UnitInstance, opts: UnitUpgradeOptions): 
   }
 
   await installServer(u.code, source, { spec, stdio: childStdio() });
-  const after = serverVersionIn(u.code) ?? null;
-  // A git ref keeps the same package version across commits; assume it moved.
-  const changed = source.kind === "git" ? true : before !== after;
+  const after = serverBuildIn(u.code, source);
+  const now = after ? displayVersion(after) : null;
+  // A git ref keeps the same package version across commits, and a build may
+  // not know its commit — assume a branch build always moved.
+  const changed = source.kind === "git" ? true : was !== now;
   if (source.kind === "git") {
-    const sha = installedGitCommit(u.code);
-    print(`reinstalled ${sourceLabel(source)}${sha ? ` @ ${sha}` : ""} (reports ${after})`);
+    print(`reinstalled ${now} (${sourceLabel(source)})`);
   } else {
-    print(before === after ? `already at ${after}` : `upgraded ${before} → ${after}`);
+    print(changed ? `upgraded ${was} → ${now}` : `already at ${now}`);
   }
 
   // Every running unit is restarted and its /health waited for; one that
@@ -191,7 +192,7 @@ export async function upgradeByName(u: UnitInstance, opts: UnitUpgradeOptions): 
       // A state that can't be read is a failure, not a stopped unit.
       try {
         if (!unitState(i).active) {
-          say(`${i.unit} is not running — not started; it runs ${after} when it next starts`);
+          say(`${i.unit} is not running — not started; it runs ${now} when it next starts`);
           continue;
         }
         say(`restarting ${i.unit}…`);
@@ -206,13 +207,12 @@ export async function upgradeByName(u: UnitInstance, opts: UnitUpgradeOptions): 
     }
   }
   if (failed.length > 0) {
-    throw new CliError(`${after} is installed, but ${failed.join(", ")} did not come back up (see above)`, "unreachable", {
+    throw new CliError(`${now} is installed, but ${failed.join(", ")} did not come back up (see above)`, "unreachable", {
       instances: results,
     });
   }
   emit({
-    from: before,
-    to: after,
+    ...fromTo(before, after),
     source: source.kind,
     changed,
     restarted: results.some((r) => r.restarted),

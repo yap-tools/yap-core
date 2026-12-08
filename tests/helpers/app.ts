@@ -11,6 +11,7 @@ import { createBlobStore, type BlobStore } from "../../src/blob/index.js";
 import { loadConfig, type YapConfig } from "../../src/config.js";
 import { loadExternalDrivers } from "../../src/core/drivers/load.js";
 import { createDb, type Db } from "../../src/db/index.js";
+import type { BuildInfo } from "../../src/instance/version.js";
 import { createLogger, type YapLogger } from "../../src/logger.js";
 import { getFreeLoopbackPort } from "../../src/rest/edge.js";
 import { buildServer, createDriverRegistry, type YapServer } from "../../src/server.js";
@@ -46,6 +47,7 @@ export async function bootTestApp(
   envOverrides: Record<string, string> = {},
   db?: Db,
   logger?: YapLogger,
+  build?: BuildInfo,
 ): Promise<TestApp> {
   const port = await getFreePort();
   const config = loadConfig(
@@ -65,7 +67,7 @@ export async function bootTestApp(
   // before the server is built, so tests exercise the real loader.
   const registry = createDriverRegistry(config);
   await loadExternalDrivers(config.driversDir, registry, quiet);
-  const server = buildServer(config, database, blob, quiet, registry);
+  const server = buildServer(config, database, blob, quiet, registry, build);
   await server.start();
   return {
     server,

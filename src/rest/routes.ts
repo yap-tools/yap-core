@@ -314,7 +314,7 @@ export function registerRestRoutes(server: YapServer): void {
     "/v1/whoami",
     handle(async (c, auth) => {
       const userId = requireUser(auth);
-      return c.json(await usersCore.whoami(db, userId));
+      return c.json({ ...(await usersCore.whoami(db, userId)), ...server.build });
     }),
   );
 

@@ -201,7 +201,7 @@ describeEachAdapter("strict date input (backup)", (adapter) => {
       items: [{ due: "2026-11-16T08:00:00Z", seen: ["2026-11-15", "2026-11-16T09:00:00+01:00"] }],
     });
     const out = join(work, "backup.tar.gz");
-    await exportBackup({ db: source, blob, trigger: "manual", yapVersion: "0.0.0", outPath: out });
+    await exportBackup({ db: source, blob, trigger: "manual", build: { version: "0.0.0", commit: null }, outPath: out });
     const before = (await getItems(source, userId, bundleId, [item!.id]))[0]!.values;
     await source.close();
 
