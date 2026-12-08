@@ -24,7 +24,9 @@ import {
   serverBuildIn,
   serverEntryIn,
   serverSupportsBackup,
+  serverEntry,
   sourceLabel,
+  type Runner,
   type Source,
 } from "../instance/server.js";
 import { displayVersion, type BuildInfo } from "../instance/version.js";
@@ -32,13 +34,26 @@ import { runInstalledCheck } from "./check.js";
 import { CHOICE_OPTIONS, chooseInstance, DEFAULT_USER, summarize, type ChoiceFlags, type InstanceChoices } from "./choices.js";
 import { initInstance, overriddenSettings } from "./init.js";
 import { serverInfo, startedLine, startServer, type ServerInfo } from "./lifecycle.js";
-import { childStdio, emit, jsonMode, print, say } from "./output.js";
-import { Prompter, type Asker } from "./prompt.js";
+import { childStdio, emit, print, say } from "./output.js";
+import { askName, defaultName, readName, validName, writeName } from "./name.js";
+import type { Asker } from "./prompt.js";
+import { chooseAsker, ensureName, renameInstance } from "./rename.js";
 import { createUser, printCreatedUser } from "./resources.js";
-import { installService, planService, serviceName, uninstallService } from "./service.js";
+import {
+  existingService,
+  installService,
+  legacyServiceName,
+  planService,
+  requireSupervisable,
+  uninstallService,
+} from "./service.js";
 import { localTarget } from "./target.js";
+import type { UnitInstance } from "./unit.js";
+import { upgradeByName } from "./upgrade-unit.js";
 
 export interface InitResult {
+  /** The instance's name, as written to .yap/instance.json. */
+  name: string;
   envPath: string;
   sysadminKey: string;
   db: InstanceChoices["db"]["kind"];
@@ -59,24 +74,13 @@ export interface InitResult {
 export async function cmdInit(dir: string, argv: string[], io: { asker?: Asker } = {}): Promise<void> {
   const { values } = parseArgs({
     args: argv,
-    options: { ...CHOICE_OPTIONS, version: { type: "string" }, "no-install": { type: "boolean" } },
+    options: { ...CHOICE_OPTIONS, name: { type: "string" }, version: { type: "string" }, "no-install": { type: "boolean" } },
   });
   const { result } = await initialize(dir, values, {
     afterFix: "run `yap check` again, then `yap start`",
     asker: io.asker,
   });
   emit(result);
-}
-
-/**
- * Who answers the questions, or null when nothing may be asked: `--yes`,
- * `--json` (an agent is reading), or no terminal on both ends.
- */
-function chooseAsker(yes: boolean | undefined, given: Asker | undefined): Asker | null {
-  if (yes || jsonMode()) return null;
-  if (given) return given;
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
-  return new Prompter(process.stdin, process.stdout, true);
 }
 
 /** Asks `Write this? [Y/n]` until it gets a yes or a no. */
@@ -90,13 +94,15 @@ async function confirm(asker: Asker): Promise<boolean> {
 }
 
 interface InitFlags extends ChoiceFlags {
+  name?: string;
   version?: string;
   "no-install"?: boolean;
 }
 
 /**
  * `yap init` without its JSON document, which `create` folds into its own:
- * settle the choices (asking in a terminal), write the .env, install the
+ * settle the name and the choices (asking in a terminal), write the .env and
+ * .yap/instance.json, install the
  * server and check the database and storage through it. `askUser` (create)
  * adds the first user's name to the questions; `afterFix` is what to do once
  * a failed check is fixed; `nextSteps: false` (create, which carries them out
@@ -108,7 +114,8 @@ async function initialize(
   opts: { askUser?: { flag: string | undefined }; afterFix: string; asker?: Asker; nextSteps?: boolean },
 ): Promise<{ result: InitResult; user?: string }> {
   const path = envPath(dir);
-  // Before any question: answering them all to be told no is a waste.
+  // Before any question: a typo, or answering them all to be told no, is a waste.
+  if (values.name !== undefined) validName(values.name);
   if (existsSync(path)) {
     throw new CliError(
       `${path} already exists — not overwriting. ` +
@@ -118,11 +125,14 @@ async function initialize(
 
   const asker = chooseAsker(values.yes, opts.asker);
   let chosen: Awaited<ReturnType<typeof chooseInstance>>;
+  let name: string;
   try {
+    name = values.name ?? (asker ? await askName(asker, "Instance name", defaultName(dir)) : defaultName(dir));
     chosen = await chooseInstance(values, process.env, asker, opts.askUser);
     if (asker) {
       asker.say("");
       asker.say(`About to write ${path}:`);
+      asker.say(`  Name        ${name}`);
       for (const line of summarize(chosen.choices, chosen.user)) asker.say(line);
       if (!(await confirm(asker))) throw new CliError("not confirmed — nothing was written");
     }
@@ -133,11 +143,12 @@ async function initialize(
 
   const result = initInstance(dir, choices);
   if (!result.created) throw new CliError(`${result.envPath} appeared meanwhile — not overwriting it`);
+  writeName(dir, name);
   const where = [
     choices.db.kind === "postgres" ? "Postgres database" : "SQLite database under ./data",
     choices.storage.kind === "s3" ? `files in S3 bucket ${choices.storage.bucket}` : "files under ./data",
   ].join(", ");
-  print(`Scaffolded a Yap instance in ${dir} (.env with generated keys; ${where}).`);
+  print(`Scaffolded the Yap instance ${name} in ${dir} (.env with generated keys; ${where}).`);
   const overridden = overriddenSettings(result.envPath, process.env);
   if (overridden.length > 0) {
     // The server lets real variables win over the .env, so the check below and
@@ -184,6 +195,7 @@ async function initialize(
   }
   return {
     result: {
+      name,
       envPath: result.envPath,
       sysadminKey: result.sysadminKey,
       db: choices.db.kind,
@@ -212,19 +224,45 @@ async function initialize(
  *
  * `--check` stops after step 2. A target from before preflight existed has
  * nothing to run in step 2; that is said and the upgrade goes on.
+ *
+ * Before all of it, an instance from before names is named (ensureName: asked
+ * in a terminal, the folder's default otherwise), as `yap rename` would;
+ * `--check` names nothing.
+ *
+ * An instance found by `--name` is upgraded through its unit instead
+ * (cli/upgrade-unit.ts), where `--all` also applies.
  */
-export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
+export async function cmdUpgrade(
+  dir: string,
+  argv: string[],
+  io: { asker?: Asker; unit?: UnitInstance } = {},
+): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
       "no-restart": { type: "boolean" },
       "skip-backup": { type: "boolean" },
       check: { type: "boolean" },
+      yes: { type: "boolean" },
+      all: { type: "boolean" },
     },
     allowPositionals: true,
   });
+  if (io.unit) {
+    return upgradeByName(io.unit, {
+      version: positionals[0],
+      check: Boolean(values.check),
+      noRestart: Boolean(values["no-restart"]),
+      skipBackup: Boolean(values["skip-backup"]),
+      all: Boolean(values.all),
+    });
+  }
+  if (values.all) {
+    throw usageError("--all goes with --name: it upgrades every instance that runs from the code folder of a systemd unit");
+  }
   const before = serverBuildIn(dir, readSource(dir));
   if (!before) throw new CliError("no server installed here — `yap init` first", "not_found");
+  if (!values.check) await ensureName(dir, { yes: values.yes, asker: io.asker });
 
   // An explicit ref switches (and re-pins) the source; a bare upgrade re-pulls
   // whatever the instance already tracks — the tip of its branch, or the
@@ -232,7 +270,9 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
   const source = positionals[0] ? classifyVersion(positionals[0]) : readSource(dir);
 
   const was = displayVersion(before);
-  const { spec, target } = await checkStaged(dir, source, was);
+  const { spec, target } = await checkStaged(dir, source, was, [
+    { dir, label: "this instance", running: () => runningPid(dir) !== undefined },
+  ]);
   if (values.check) {
     print(`check only: nothing was installed or backed up (${was} unchanged)`);
     emit({ ...fromTo(before, target), source: source.kind, changed: false, restarted: false, backedUp: false, checkOnly: true });
@@ -285,7 +325,7 @@ export async function cmdUpgrade(dir: string, argv: string[]): Promise<void> {
 }
 
 /** The `from`/`to` part of upgrade's document: plain versions, each with its commit. */
-function fromTo(before: BuildInfo, after: BuildInfo | undefined) {
+export function fromTo(before: BuildInfo, after: BuildInfo | undefined) {
   return {
     from: before.version,
     fromCommit: before.commit,
@@ -294,26 +334,41 @@ function fromTo(before: BuildInfo, after: BuildInfo | undefined) {
   };
 }
 
+/** An instance a staged build is preflighted against. */
+export interface PreflightTarget {
+  /** The instance folder: preflight runs there, against its .env and data. */
+  dir: string;
+  /** How the instance is named in progress and refusals ("this instance", or its unit and folder). */
+  label: string;
+  /** Who runs its preflight, and with which node (an instance found by --name: its unit's). */
+  runner?: Runner;
+  /** Whether its server is running, for the refusal's last words. */
+  running(): boolean;
+}
+
 /**
- * Stages 1–3 of cmdUpgrade: install the target beside the instance, run its
- * preflight against the live database, and throw when it refuses. The
- * staging copy is removed whatever happens, and one an interrupted upgrade
- * left behind is cleared at the start (so two upgrades of one instance must
- * not run at once, as they never could: both would install in place). Returns
- * the pinned spec of what was checked, for the real install, and the target's
- * build (undefined if it reports no version).
+ * Stages 1–3 of cmdUpgrade: install the target into the code folder's
+ * staging directory, run its preflight against every target instance's live
+ * database, and throw at the first that refuses. The staging copy is removed
+ * whatever happens, and one an interrupted upgrade left behind is cleared at
+ * the start (so two upgrades of one code folder must not run at once, as
+ * they never could: both would install in place). Returns the pinned spec of
+ * what was checked, for the real install, and the target's build (undefined
+ * if it reports no version).
  */
-async function checkStaged(
-  dir: string,
+export async function checkStaged(
+  code: string,
   source: Source,
   was: string,
+  targets: PreflightTarget[],
 ): Promise<{ spec: string | undefined; target: BuildInfo | undefined }> {
-  const staging = stagingDir(dir);
+  const staging = stagingDir(code);
   rmSync(staging, { recursive: true, force: true }); // a copy left by an interrupted run
   try {
-    say(`checking ${sourceLabel(source)} against this instance before installing it…`);
+    const against = targets.length === 1 ? targets[0]!.label : `${targets.length} instances`;
+    say(`checking ${sourceLabel(source)} against ${against} before installing it…`);
     try {
-      await installServer(dir, source, { prefix: staging, stdio: childStdio() });
+      await installServer(code, source, { prefix: staging, stdio: childStdio() });
     } catch (err) {
       if (!(err instanceof CliError)) throw err;
       throw new CliError(`${err.message} (while staging it to check; nothing was changed)`, err.code, err.details);
@@ -328,18 +383,21 @@ async function checkStaged(
       console.error(`note: ${shown} predates upgrade preflight — nothing to check before installing it`);
       return { spec, target };
     }
-    // The staged build finds the instance's .env from the instance directory;
-    // an explicit YAP_ENV_FILE already in the environment still wins. It runs
-    // without --json (it may predate it): its words are progress here.
-    const env: Record<string, string> = {};
-    if (!process.env.YAP_ENV_FILE && existsSync(envPath(dir))) env.YAP_ENV_FILE = envPath(dir);
-    const code = await execEntry(entry, dir, ["preflight"], env, childStdio());
-    if (code !== 0) {
-      throw new CliError(
-        `${shown} cannot start on this instance as it stands (see above) — nothing was installed, ` +
-          `and ${was} is still installed${runningPid(dir) ? " and running" : ""}`,
-        "refused",
-      );
+    for (const t of targets) {
+      // The staged build finds the instance's .env from the instance directory;
+      // an explicit YAP_ENV_FILE already in the environment still wins. It runs
+      // without --json (it may predate it): its words are progress here.
+      if (targets.length > 1) say(`preflight against ${t.label}…`);
+      const env: Record<string, string> = {};
+      if (!process.env.YAP_ENV_FILE && existsSync(envPath(t.dir))) env.YAP_ENV_FILE = envPath(t.dir);
+      const exit = await execEntry(entry, t.dir, ["preflight"], env, childStdio(), t.runner);
+      if (exit !== 0) {
+        throw new CliError(
+          `${shown} cannot start on ${t.label} as it stands (see above) — nothing was installed, ` +
+            `and ${was} is still installed${t.running() ? " and running" : ""}`,
+          "refused",
+        );
+      }
     }
     return { spec, target };
   } finally {
@@ -350,16 +408,16 @@ async function checkStaged(
 export async function cmdCreate(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { ...CHOICE_OPTIONS, user: { type: "string" }, version: { type: "string" } },
+    options: { ...CHOICE_OPTIONS, name: { type: "string" }, user: { type: "string" }, version: { type: "string" } },
     allowPositionals: true,
   });
   const target = positionals[0];
-  if (!target) throw usageError("usage: yap create <directory> [--user <name>] [init's flags]");
+  if (!target) throw usageError("usage: yap create <directory> [--name <name>] [--user <name>] [init's flags]");
   // init makes the directory when it writes the .env, so a refusal or a
   // "no" at the summary leaves nothing behind.
   const dir = resolve(target);
 
-  const { user = DEFAULT_USER } = await initialize(dir, values, {
+  const { result, user = DEFAULT_USER } = await initialize(dir, values, {
     askUser: { flag: values.user },
     nextSteps: false,
     afterFix: `run \`yap check --dir ${dir}\` again, then \`yap start\` and \`yap users create <name>\` there`,
@@ -373,6 +431,7 @@ export async function cmdCreate(argv: string[]): Promise<void> {
   print("");
   print(`Instance ready in ${dir}.`);
   emit({
+    name: result.name,
     dir,
     url: started.url,
     user: created.body.user,
@@ -381,18 +440,55 @@ export async function cmdCreate(argv: string[]): Promise<void> {
   });
 }
 
-export async function cmdDaemon(dir: string, argv: string[]): Promise<void> {
+/**
+ * The service is named after the instance. An instance without a name is
+ * named first, as `upgrade` does (or by `--name`, through the rename
+ * routine); on a named instance `--name` must be its name, since only
+ * `yap rename` changes it. `uninstall` names nothing: on an instance without
+ * a name it removes the service `daemon install` made before names, named
+ * after the folder (or the one `--name` gives).
+ */
+export async function cmdDaemon(dir: string, argv: string[], io: { asker?: Asker } = {}): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { name: { type: "string" } },
+    options: { name: { type: "string" }, yes: { type: "boolean" } },
     allowPositionals: true,
   });
   const sub = positionals[0];
-  if (sub !== "install" && sub !== "uninstall") throw usageError("usage: yap daemon install|uninstall [--name <name>]");
-  const plan = planService(dir, serviceName(dir, values.name));
+  if ((sub !== "install" && sub !== "uninstall") || positionals.length > 1) {
+    throw usageError("usage: yap daemon install|uninstall [--name <name>]");
+  }
+  const current = readName(dir);
+  // `uninstall` on an instance without a name also takes a service name from
+  // before names, which followed a looser rule (`daemon install --name`).
+  const legacyUninstall = sub === "uninstall" && current === null;
+  if (values.name !== undefined && !(legacyUninstall && /^[A-Za-z0-9._-]+$/.test(values.name))) validName(values.name);
+  if (current !== null && values.name !== undefined && values.name !== current) {
+    throw usageError(
+      `this instance is named ${current}, and its service is named after it — ` +
+        `run \`yap rename ${values.name}\` to change the name (it moves an installed service too)`,
+    );
+  }
 
   if (sub === "install") {
-    installService(plan);
+    // Before anything is named: a platform without supervision, or no server to run.
+    requireSupervisable();
+    serverEntry(dir);
+    let name: string;
+    if (current !== null) name = current;
+    else if (values.name !== undefined) name = (await renameInstance(dir, values.name)).name;
+    else name = await ensureName(dir, { yes: values.yes, asker: io.asker });
+    const plan = planService(name);
+    const there = existingService(plan, dir);
+    if (there && !there.forThisFolder) {
+      throw new CliError(
+        `a service named ${plan.unit} already exists for ${there.folder ?? "another folder"} (${plan.path}) — not overwriting it. ` +
+          "Rename this instance (`yap rename <name>`) or remove that service first.",
+        "refused",
+        { path: plan.path },
+      );
+    }
+    installService(dir, plan);
     print(`Wrote ${plan.path}`);
     print("");
     print("Activate it (the OS owns restart-on-crash and start-on-boot from here):");
@@ -401,6 +497,15 @@ export async function cmdDaemon(dir: string, argv: string[]): Promise<void> {
     print("Stop `yap start`-style processes first (`yap stop`) so the port is free.");
     emit({ path: plan.path, activate: plan.activate });
     return;
+  }
+  const name = current ?? values.name ?? legacyServiceName(dir);
+  if (name === null) throw new CliError("this instance has no name, so it has no service to remove", "not_found");
+  const plan = planService(name);
+  const there = existingService(plan, dir);
+  if (there && !there.forThisFolder) {
+    throw new CliError(`${plan.path} runs ${there.folder ?? "another folder"}, not this instance — not removing it`, "refused", {
+      path: plan.path,
+    });
   }
   if (!uninstallService(plan)) throw new CliError(`no service file at ${plan.path}`, "not_found");
   print(`Removed ${plan.path}`);

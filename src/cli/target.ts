@@ -20,9 +20,13 @@ export function isHelpFlag(arg: string | undefined): boolean {
   return arg === "--help" || arg === "-h";
 }
 
-export function localTarget(cwd: string, env: Env = process.env): Target {
+/**
+ * `readableBy` is set for an instance found by `--name`: its .env is read
+ * strictly, and an unreadable one says who can read it (the unit's user).
+ */
+export function localTarget(cwd: string, env: Env = process.env, opts: { readableBy?: string } = {}): Target {
   let loaded: Env | undefined;
-  const instanceEnv = () => (loaded ??= loadInstanceEnv(cwd, env));
+  const instanceEnv = () => (loaded ??= loadInstanceEnv(cwd, env, opts));
   return {
     get baseUrl() {
       return instanceBaseUrl(instanceEnv());

@@ -392,7 +392,7 @@ describe("yap init through the questions", () => {
   it("writes nothing when the summary is answered n", async () => {
     silenceStdout();
     const dir = tempDir();
-    const { prompter, shown } = streams(["", "", "", "", "n"]);
+    const { prompter, shown } = streams(["", "", "", "", "", "n"]);
     const err = await cmdInit(dir, ["--no-install"], { asker: prompter }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(CliError);
     expect((err as CliError).message).toContain("nothing was written");
@@ -405,7 +405,7 @@ describe("yap init through the questions", () => {
   it("writes the answers on Enter at the summary", async () => {
     silenceStdout();
     const dir = tempDir();
-    const { prompter } = streams(["postgres", "postgres://yap:pw@db/yap", "", "9002", "", ""]);
+    const { prompter } = streams(["", "postgres", "postgres://yap:pw@db/yap", "", "9002", "", ""]);
     await cmdInit(dir, ["--no-install"], { asker: prompter });
     expect(envOf(dir)).toMatchObject({ YAP_DB: "postgres", YAP_DATABASE_URL: "postgres://yap:pw@db/yap", YAP_PORT: "9002" });
   });

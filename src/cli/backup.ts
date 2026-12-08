@@ -6,6 +6,7 @@
  */
 import { CliError } from "../instance/errors.js";
 import { delegate } from "./delegate.js";
+import type { UnitInstance } from "./unit.js";
 
 async function inProcess(): Promise<typeof import("../backup/run.js")> {
   try {
@@ -16,8 +17,8 @@ async function inProcess(): Promise<typeof import("../backup/run.js")> {
   }
 }
 
-export async function cmdBackup(dir: string, argv: string[]): Promise<void> {
-  const r = await delegate(dir, ["backup", ...argv]);
+export async function cmdBackup(dir: string, argv: string[], unit?: UnitInstance): Promise<void> {
+  const r = await delegate(dir, ["backup", ...argv], unit);
   if (r.status === "ran") {
     if (r.code !== 0) process.exit(r.code);
     return;
@@ -25,8 +26,8 @@ export async function cmdBackup(dir: string, argv: string[]): Promise<void> {
   await (await inProcess()).runBackup(dir, argv);
 }
 
-export async function cmdRestore(dir: string, argv: string[]): Promise<void> {
-  const r = await delegate(dir, ["restore", ...argv]);
+export async function cmdRestore(dir: string, argv: string[], unit?: UnitInstance): Promise<void> {
+  const r = await delegate(dir, ["restore", ...argv], unit);
   if (r.status === "ran") {
     if (r.code !== 0) process.exit(r.code);
     return;

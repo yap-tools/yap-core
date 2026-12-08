@@ -95,13 +95,13 @@ describe("command table", () => {
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
 
     for (const text of [
-      "init [--version v|branch] [--no-install] [--yes] [choices]",
+      "init [--name n] [--version v|branch] [--no-install] [--yes] [choices]",
       "init --db sqlite|postgres --storage fs|s3",
       "--s3-access-key-id",
       "YAP_S3_SECRET_ACCESS_KEY",
-      "create <dir> [--user n] [init's flags]",
+      "create <dir> [--name n] [--user n] [init's flags]",
       "check",
-      "upgrade [version|branch] [--no-restart] [--skip-backup]",
+      "upgrade [version|branch] [--no-restart] [--skip-backup] [--yes]",
       "upgrade [version|branch] --check",
       "preflight",
       "backup [--out <path>]",
@@ -113,7 +113,8 @@ describe("command table", () => {
       "stop",
       "status",
       "logs [-n N] [-f]",
-      "daemon install|uninstall [--name n]",
+      "daemon install|uninstall [--name n] [--yes]",
+      "rename <new-name>",
       "driver add <spec>",
       "driver remove <name>",
       "driver list",

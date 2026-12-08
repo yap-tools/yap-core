@@ -20,6 +20,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { initInstance } from "../../src/cli/init.js";
+import { defaultName } from "../../src/cli/name.js";
 import { createDb } from "../../src/db/index.js";
 import { readBuildInfo } from "../../src/instance/version.js";
 
@@ -168,6 +169,7 @@ describe("--json output", () => {
     const bare = tempDir();
     const noInstall = doc(await yap(["init", "--no-install", "--json"], bare));
     expect(noInstall).toEqual({
+      name: defaultName(bare),
       envPath: join(bare, ".env"),
       sysadminKey: expect.stringMatching(/^yap_sys_/),
       db: "sqlite",
@@ -235,9 +237,10 @@ describe("--json output", () => {
       const port = await freePort();
       const env = fakeNpmEnv({ HOME: home });
 
-      const create = await yap(["create", dir, "--port", String(port), "--user", "Ann", "--json"], tempDir(), env);
+      const create = await yap(["create", dir, "--port", String(port), "--name", "prod", "--user", "Ann", "--json"], tempDir(), env);
       started.push(dir);
       expect(doc(create)).toEqual({
+        name: "prod",
         dir,
         url: `http://localhost:${port}`,
         user: { id: "u1", name: "Ann" },
@@ -249,9 +252,10 @@ describe("--json output", () => {
 
       const status = doc(await yap(["status", "--json"], dir, env));
       expect(status).toEqual({
+        name: "prod",
         instance: expect.stringContaining("inst"),
         server: { version: "1.2.3", source: "release", ref: null, commit: null },
-        process: { running: true, pid: expect.any(Number) },
+        process: { running: true, pid: expect.any(Number), manager: "pid", unit: null },
         health: { ok: true, status: 200, url: `http://localhost:${port}/health` },
         notes: [],
       });
@@ -300,11 +304,11 @@ describe("--json output", () => {
       expect(upgrade.stderr).toContain("fake backup --trigger pre-upgrade");
       expect(upgrade.stderr).toContain("restarting…");
 
-      const unit = join(home, ".config", "systemd", "user", "yap-inst.service");
+      const unit = join(home, ".config", "systemd", "user", "yap-prod.service");
       const install = doc(await yap(["daemon", "install", "--json"], dir, env));
       expect(install).toEqual({ path: unit, activate: expect.arrayContaining(["systemctl --user daemon-reload"]) });
       const uninstall = doc(await yap(["daemon", "uninstall", "--json"], dir, env));
-      expect(uninstall).toEqual({ path: unit, deactivate: ["systemctl --user disable --now yap-inst.service"] });
+      expect(uninstall).toEqual({ path: unit, deactivate: ["systemctl --user disable --now yap-prod.service"] });
 
       const stop = doc(await yap(["stop", "--json"], dir));
       expect(stop).toEqual({ pid: expect.any(Number) });

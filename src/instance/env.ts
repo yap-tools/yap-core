@@ -26,10 +26,27 @@ export function resolveEnvFile(env: Env = process.env, cwd: string = process.cwd
   return undefined;
 }
 
-export function loadInstanceEnv(dir: string, env: Env = process.env): Env {
+/**
+ * `readableBy` (an instance found through its systemd unit) reads the file
+ * strictly: a missing file is still an empty one, but one that is there and
+ * can't be read is an error saying who can read it, rather than an instance
+ * that seems to have no settings.
+ */
+export function loadInstanceEnv(dir: string, env: Env = process.env, opts: { readableBy?: string } = {}): Env {
   const path = envPath(dir);
-  const fileEnv = existsSync(path) ? (parseEnv(readFileSync(path, "utf8")) as Env) : {};
-  return { ...fileEnv, ...env };
+  if (opts.readableBy === undefined) {
+    const fileEnv = existsSync(path) ? (parseEnv(readFileSync(path, "utf8")) as Env) : {};
+    return { ...fileEnv, ...env };
+  }
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ...env };
+    const who = opts.readableBy === "root" ? "root" : `root or as ${opts.readableBy}`;
+    throw new CliError(`cannot read ${path}: run as ${who}`);
+  }
+  return { ...(parseEnv(text) as Env), ...env };
 }
 
 export function instanceBaseUrl(env: Env): string {
