@@ -23,7 +23,8 @@ import { createScheduler } from "../../src/core/scheduler.js";
 import { createSchedule, getSchedule, updateSchedule, type ScheduleEnv } from "../../src/core/schedules.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
-import { bootTestApp, getFreePort, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { listenOnLoopback } from "../helpers/ports.js";
 import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 import { connectApp } from "../helpers/oauth.js";
 
@@ -156,12 +157,11 @@ describeEachAdapter("schedules", (adapter) => {
   };
 
   beforeAll(async () => {
-    targetPort = await getFreePort();
     target = createServer((req, res) => {
       req.resume();
       req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
     });
-    await new Promise<void>((resolve) => target.listen(targetPort, "127.0.0.1", resolve));
+    targetPort = await listenOnLoopback(target);
 
     app = await bootTestApp({ YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1" }, await adapter.makeDb());
     // The registry is shared by reference with every surface and the scheduler.

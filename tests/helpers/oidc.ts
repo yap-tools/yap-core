@@ -10,7 +10,7 @@ import { createServer, type Server } from "node:http";
 
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 
-import { getFreePort } from "./app.js";
+import { listenOnLoopback } from "./ports.js";
 
 export interface FakeLogin {
   sub: string;
@@ -49,8 +49,8 @@ export interface FakeProvider {
 }
 
 export async function startFakeProvider(): Promise<FakeProvider> {
-  const port = await getFreePort();
-  const issuer = `http://127.0.0.1:${port}`;
+  // Set once the server below is listening, before anything can ask for it.
+  let issuer = "";
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const foreign = await generateKeyPair("RS256");
   const jwk: JWK = { ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256", use: "sig" };
@@ -143,7 +143,8 @@ export async function startFakeProvider(): Promise<FakeProvider> {
     }
     json(404, { error: "not found" });
   });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  issuer = `http://127.0.0.1:${await listenOnLoopback(server)}`;
+  provider.issuer = issuer;
   return provider;
 }
 

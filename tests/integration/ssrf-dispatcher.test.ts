@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Agent, fetch as undiciFetch } from "undici";
 
 import { createPinningLookup, type AllAddressLookup } from "../../src/core/ssrf.js";
-import { getFreePort } from "../helpers/app.js";
+import { listenOnLoopback } from "../helpers/ports.js";
 
 describe("pinned-DNS dispatcher", () => {
   let server: Server;
@@ -21,9 +21,8 @@ describe("pinned-DNS dispatcher", () => {
     callback(null, [{ address: "127.0.0.1", family: 4 }]);
 
   beforeAll(async () => {
-    port = await getFreePort();
     server = createServer((_req, res) => res.writeHead(200).end("reached"));
-    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+    port = await listenOnLoopback(server);
   });
 
   afterAll(async () => {

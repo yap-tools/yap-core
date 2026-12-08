@@ -23,6 +23,7 @@ import { initInstance } from "../../src/cli/init.js";
 import { defaultName } from "../../src/cli/name.js";
 import { createDb } from "../../src/db/index.js";
 import { readBuildInfo } from "../../src/instance/version.js";
+import { getFreePort } from "../helpers/ports.js";
 
 const run = promisify(execFile);
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -104,7 +105,7 @@ if (args[0] === "serve") {
       res.statusCode = 404;
       res.end('{"error":{"code":"not_found","message":"no route"}}');
     });
-  }).listen(Number(env.YAP_PORT));
+  }).listen(Number(env.YAP_PORT), "127.0.0.1");
 } else if (args[0] === "check") {
   console.log(process.env.FAKE_CHECK_EXIT ? "database  FAILED  fake" : "check passed");
   process.exit(Number(process.env.FAKE_CHECK_EXIT ?? 0));
@@ -137,14 +138,6 @@ function fakeNpmEnv(extra: Record<string, string> = {}): Record<string, string> 
   writeFileSync(join(bin, "npm"), FAKE_NPM);
   chmodSync(join(bin, "npm"), 0o755);
   return { PATH: `${bin}:${process.env.PATH}`, FAKE_SERVER_SOURCE: FAKE_SERVER, ...extra };
-}
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((r) => server.listen(0, r));
-  const { port } = server.address() as AddressInfo;
-  await new Promise((r) => server.close(r));
-  return port;
 }
 
 describe("--json output", () => {
@@ -205,7 +198,7 @@ describe("--json output", () => {
 
   it("create stops before start when the check fails", async () => {
     const dir = join(tempDir(), "inst");
-    const r = await yap(["create", dir, "--port", String(await freePort())], tempDir(), fakeNpmEnv({ FAKE_CHECK_EXIT: "1" }));
+    const r = await yap(["create", dir, "--port", String(await getFreePort())], tempDir(), fakeNpmEnv({ FAKE_CHECK_EXIT: "1" }));
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("then `yap start`");
     const calls = readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l)[0]);
@@ -221,7 +214,7 @@ describe("--json output", () => {
     expect(init.stdout).toContain("\n  yap users create <name> ");
 
     const dir = join(tempDir(), "inst");
-    const create = await yap(["create", dir, "--port", String(await freePort())], tempDir(), env);
+    const create = await yap(["create", dir, "--port", String(await getFreePort())], tempDir(), env);
     started.push(dir);
     expect(create.code, create.stderr).toBe(0);
     expect(create.stdout).not.toContain("Next steps");
@@ -234,7 +227,7 @@ describe("--json output", () => {
     async () => {
       const home = tempDir();
       const dir = join(tempDir(), "inst");
-      const port = await freePort();
+      const port = await getFreePort();
       const env = fakeNpmEnv({ HOME: home });
 
       const create = await yap(["create", dir, "--port", String(port), "--name", "prod", "--user", "Ann", "--json"], tempDir(), env);
@@ -422,7 +415,7 @@ describe("errors under --json", () => {
     expect(failure(await yap(["stop", "--json"], empty), 1).code).toBe("not_running");
 
     const closed = tempDir();
-    writeFileSync(join(closed, ".env"), `YAP_BASE_URL=http://127.0.0.1:${await freePort()}\nYAP_SYSADMIN_KEY=yap_sys_test\n`);
+    writeFileSync(join(closed, ".env"), `YAP_BASE_URL=http://127.0.0.1:${await getFreePort()}\nYAP_SYSADMIN_KEY=yap_sys_test\n`);
     expect(failure(await yap(["users", "list", "--json"], closed), 1).code).toBe("unreachable");
 
     initInstance(empty);
@@ -470,7 +463,7 @@ describe("--json on the server side (in-process)", () => {
   /** A migrated instance with a user, served on a port nothing listens on. */
   async function migratedInstance(users: { id: string; email: string | null }[] = []): Promise<string> {
     const dir = tempDir();
-    initInstance(dir, { port: await freePort() });
+    initInstance(dir, { port: await getFreePort() });
     const db = await createDb({ dialect: "sqlite", path: join(dir, "data", "yap.db") });
     if (users.length === 0) await db.migrate();
     else {

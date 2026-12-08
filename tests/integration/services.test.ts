@@ -18,7 +18,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { encryptSecret } from "../../src/crypto.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
-import { bootTestApp, getFreePort, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { listenOnLoopback } from "../helpers/ports.js";
 import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 
 interface ReceivedRequest {
@@ -55,7 +56,6 @@ describeEachAdapter("services", (adapter) => {
     client.post(`/v1/services/${serviceId}/run`, { wait_ms: 5_000, ...body });
 
   beforeAll(async () => {
-    targetPort = await getFreePort();
     target = createServer((req, res) => {
       let body = "";
       req.on("data", (chunk) => (body += chunk));
@@ -83,7 +83,7 @@ describeEachAdapter("services", (adapter) => {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ received: true }));
       });
     });
-    await new Promise<void>((resolve) => target.listen(targetPort, "127.0.0.1", resolve));
+    targetPort = await listenOnLoopback(target);
 
     app = await bootTestApp(
       { YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1", YAP_HTTP_TIMEOUT_MS: "700" },

@@ -13,8 +13,9 @@ import { loadExternalDrivers } from "../../src/core/drivers/load.js";
 import { createDb, type Db } from "../../src/db/index.js";
 import type { BuildInfo } from "../../src/instance/version.js";
 import { createLogger, type YapLogger } from "../../src/logger.js";
-import { getFreeLoopbackPort } from "../../src/rest/edge.js";
+import { retryOnPortInUse } from "../../src/rest/ports.js";
 import { buildServer, createDriverRegistry, type YapServer } from "../../src/server.js";
+import { getFreePort } from "./ports.js";
 
 export const TEST_SYSADMIN_KEY = "test-sysadmin-key-0123456789abcdef";
 
@@ -27,9 +28,6 @@ export function testEnv(overrides: Record<string, string> = {}): Record<string, 
     ...overrides,
   };
 }
-
-/** Re-exported from src so the allocator has a single implementation. */
-export const getFreePort = getFreeLoopbackPort;
 
 export interface TestApp {
   server: YapServer;
@@ -49,36 +47,49 @@ export async function bootTestApp(
   logger?: YapLogger,
   build?: BuildInfo,
 ): Promise<TestApp> {
-  const port = await getFreePort();
-  const config = loadConfig(
-    testEnv({
+  const env = testEnv();
+  const quiet =
+    logger ?? createLogger({ debug() {}, info() {}, log() {}, warn() {}, error: console.error.bind(console) });
+  let database = db;
+  // The base URL names the public port, so it is chosen before the server is
+  // built; if another socket takes it first, the whole boot runs again.
+  const { server, config, blob } = await retryOnPortInUse(async () => {
+    const port = await getFreePort();
+    const config = loadConfig({
+      ...env,
       YAP_PORT: String(port),
       YAP_HOST: "127.0.0.1",
       YAP_BASE_URL: `http://127.0.0.1:${port}`,
       ...envOverrides,
-    }),
-  );
-  const database = db ?? (await createDb(config.db));
-  if (!db) await database.migrate();
-  const blob = await createBlobStore(config);
-  const quiet =
-    logger ?? createLogger({ debug() {}, info() {}, log() {}, warn() {}, error: console.error.bind(console) });
-  // Mirrors serve.ts: the operator's drivers are loaded into the registry
-  // before the server is built, so tests exercise the real loader.
-  const registry = createDriverRegistry(config);
-  await loadExternalDrivers(config.driversDir, registry, quiet);
-  const server = buildServer(config, database, blob, quiet, registry, build);
-  await server.start();
+    });
+    if (!database) {
+      database = await createDb(config.db);
+      await database.migrate();
+    }
+    const blob = await createBlobStore(config);
+    // Mirrors serve.ts: the operator's drivers are loaded into the registry
+    // before the server is built, so tests exercise the real loader.
+    const registry = createDriverRegistry(config);
+    await loadExternalDrivers(config.driversDir, registry, quiet);
+    const server = buildServer(config, database, blob, quiet, registry, build);
+    try {
+      await server.start();
+    } catch (err) {
+      await server.stop();
+      throw err;
+    }
+    return { server, config, blob };
+  });
   return {
     server,
     config,
-    db: database,
+    db: database!,
     blob,
     logger: quiet,
     baseUrl: config.baseUrl,
     stop: async () => {
       await server.stop();
-      await database.close();
+      await database!.close();
     },
   };
 }
