@@ -1,7 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { createWriteStream, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
 
+import { pack as tarPack } from "tar-stream";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -86,5 +89,17 @@ describe("archive io", () => {
     const path = join(tmp(), "x.tar.gz");
     writeFileSync(path, readFileSync("/dev/null"));
     await expect(readManifest(path)).rejects.toThrow();
+  });
+});
+
+describe("readManifest", () => {
+  it("rejects an archive whose manifest is not JSON", async () => {
+    const path = join(tmp(), "bad.tar.gz");
+    const pack = tarPack();
+    const done = pipeline(pack, createGzip(), createWriteStream(path));
+    pack.entry({ name: "manifest.json" }, "{nope");
+    pack.finalize();
+    await done;
+    await expect(readManifest(path)).rejects.toThrow(SyntaxError);
   });
 });

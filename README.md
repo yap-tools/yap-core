@@ -329,9 +329,19 @@ release tag: `yap init --version main` builds the server from the tip of
 `main` from source and vendors it the same way a release is. This needs `git`
 on the host (npm builds from source, pulling the toolchain transiently). The
 instance remembers the ref, so a bare `yap upgrade` re-pulls the current tip
-of that branch, and `yap status` shows it (`0.6.0 (main @ a1b2c3d, git)`).
+of that branch, and `yap status` shows it (`0.9.0+a1b2c3d (main, git)`).
 `yap upgrade latest` (or any `vX.Y.Z`) switches back to releases. Intended for
 test instances that need to run ahead of the latest release.
+
+**Version strings.** A release is its package version (`0.9.0`). A build from
+a git checkout between releases adds its commit (`0.9.0+a1b2c3d`, semver
+build metadata): `npm run build` records it in `dist/build-info.json`. The
+same string is what `yap version`, `yap status`, `init` and `upgrade` print
+and what the MCP handshake carries. JSON keeps the two apart, as `version` and
+`commit` (null for a release): `--json` output, the MCP `whoami` tool and
+`GET /v1/whoami`. npm builds a server installed from a GitHub ref (above) from
+a source archive without `.git`, so `init`, `create` and `upgrade` write the
+commit npm's lockfile names into the installed server's `build-info.json`.
 
 Running from a checkout: the repo root is itself an instance directory
 (`cp .env.example .env`, then `npm run dev` — serve runs in-process when no
@@ -427,6 +437,11 @@ rolling back a bad upgrade is: `yap upgrade <previous-version>`, then
 `yap restore --latest`. Archives never include `.env` — keys and secrets stay
 out of backups; restoring onto a new machine needs the instance's `.env`
 restored separately.
+
+An archive's manifest records the version that wrote it (`yapVersion`, and
+`yapCommit` for a build between releases). `yap restore` says it, and so does
+`yap backup list` for archives on local disk; for an S3 sink the list leaves
+it out, since reading it means downloading the archive.
 
 ## The MCP surface
 

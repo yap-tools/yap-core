@@ -12,6 +12,7 @@ import type { Readable } from "node:stream";
 
 import type { BlobStore } from "../blob/index.js";
 import { journalTag, type Db } from "../db/index.js";
+import type { BuildInfo } from "../instance/version.js";
 import { writeArchive, type BackupManifest, type BackupTrigger } from "./format.js";
 
 const BYTES_TAG = "$bytes";
@@ -33,7 +34,8 @@ export interface ExportOpts {
   db: Db;
   blob: BlobStore;
   trigger: BackupTrigger;
-  yapVersion: string;
+  /** The build writing the archive. */
+  build: BuildInfo;
   outPath: string;
 }
 
@@ -81,7 +83,8 @@ export async function exportBackup(opts: ExportOpts): Promise<BackupManifest> {
     {
       format: 1,
       createdAt: new Date().toISOString(),
-      yapVersion: opts.yapVersion,
+      yapVersion: opts.build.version,
+      yapCommit: opts.build.commit,
       trigger: opts.trigger,
       db: { dialect: db.dialect, migrationIndex, migrationTag: journalTag(db.dialect, migrationIndex) },
       blobDriver: blob.driver,

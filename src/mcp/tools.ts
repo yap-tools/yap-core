@@ -125,7 +125,7 @@ function widgetCspDomains(config: YapConfig): string[] {
 }
 
 export function registerMcpTools(server: YapServer): void {
-  const { mcp, db, config, blob, logger, registry, scheduler, version } = server;
+  const { mcp, db, config, blob, logger, registry, scheduler, build } = server;
   // `logger` rides along for the runs layer: a failed run's detail belongs in
   // the server log, since the row an agent reads keeps only the flat message.
   // `scheduler` for schedule edits, which re-arm it.
@@ -312,14 +312,14 @@ export function registerMcpTools(server: YapServer): void {
       config.keyLogin
         ? "keyScope when you connected with a scoped access key ({role}: what you may do is that role's share of the user's rights, and you cannot manage keys or approve on a person's pages) "
         : ""
-    }and the running Yap Core version.`,
+    }and the running Yap Core version (version, plus commit for a build between releases, else null).`,
     annotations: { readOnlyHint: true, title: "Who am I" },
     execute: async (_args, ctx) => {
       try {
         const userId = sessionUser(ctx.session);
-        // version is a server-surface fact, not user identity — merged here
+        // The build is a server-surface fact, not user identity — merged here
         // rather than in core whoami so the core stays a pure DB lookup.
-        return asJson({ ...(await usersCore.whoami(db, userId)), version });
+        return asJson({ ...(await usersCore.whoami(db, userId)), ...build });
       } catch (err) {
         rethrow(err);
       }

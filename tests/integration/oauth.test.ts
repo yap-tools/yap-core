@@ -4,7 +4,6 @@
  * both REST and MCP, refresh rotation with reuse detection, and every
  * revocation lever (RFC 7009, connected-app disconnect, key revocation).
  */
-import { createRequire } from "node:module";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -14,7 +13,6 @@ import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js"
 import { connectMcp } from "../helpers/mcp.js";
 import { connectApp, pkce, postAuthorize, REDIRECT_URI, registerClient, tokenRequest } from "../helpers/oauth.js";
 
-const pkgVersion = (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
 
 describeEachAdapter("oauth", (adapter) => {
   let app: TestApp;
@@ -255,8 +253,8 @@ describeEachAdapter("oauth", (adapter) => {
       const res = await apiClient(app.baseUrl, access_token).get("/v1/whoami");
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ id: aliceId, name: "Alice", externalId: null, deniedCapabilities: [], providerLoginOnly: false });
-      expect(Object.keys(res.body).sort()).toEqual(["deniedCapabilities", "externalId", "id", "name", "providerLoginOnly"]);
+      expect(res.body).toEqual({ id: aliceId, name: "Alice", externalId: null, deniedCapabilities: [], providerLoginOnly: false, ...app.server.build });
+      expect(Object.keys(res.body).sort()).toEqual(["commit", "deniedCapabilities", "externalId", "id", "name", "providerLoginOnly", "version"]);
     });
 
     it("rejects a wrong PKCE verifier and burns the code on first use", async () => {
@@ -571,9 +569,9 @@ describeEachAdapter("oauth", (adapter) => {
         externalId: null,
         deniedCapabilities: [],
         providerLoginOnly: false,
-        version: pkgVersion,
+        ...app.server.build,
       });
-      expect(Object.keys(identity).sort()).toEqual(["deniedCapabilities", "externalId", "id", "name", "providerLoginOnly", "version"]);
+      expect(Object.keys(identity).sort()).toEqual(["commit", "deniedCapabilities", "externalId", "id", "name", "providerLoginOnly", "version"]);
 
       const result = await mcp.call("load");
       expect(result.spaces.some((s: any) => s.id === personalSpaceId)).toBe(true);

@@ -79,6 +79,7 @@ describeEachAdapter("users: externalId", (adapter) => {
       externalId: "ext-grace",
       deniedCapabilities: [],
       providerLoginOnly: false,
+      ...app.server.build,
     });
   });
 

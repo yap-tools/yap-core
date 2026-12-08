@@ -285,7 +285,7 @@ describeEachAdapter("link target upgrade", (adapter) => {
       const source = await adapter.makeDb();
       try {
         await seedPreChange(source);
-        await exportBackup({ db: source, blob, trigger: "manual", yapVersion: "0.9.0", outPath: archive });
+        await exportBackup({ db: source, blob, trigger: "manual", build: { version: "0.9.0", commit: null }, outPath: archive });
       } finally {
         await source.close();
       }
