@@ -500,12 +500,12 @@ the instance, backs the instance up, installs into the code folder, restarts
 the unit and waits for `/health`. As root, everything that writes the
 instance folder (backups, restores, drivers, `yap check`'s probe, naming the
 instance) runs as the unit's `User`/`Group`, so nothing there becomes
-root-owned, and they get a bare environment (`PATH`, locale, the user's
-`HOME`), none of root's own variables. Only the install into the code folder
-runs as root, and only into a code folder root alone can change: if the code
-folder or its `.yap` is owned by someone else, or writable by group or
-others, an upgrade as root for a unit with another `User` stops before
-anything happens. Every instance's commands read that instance's own `.env`,
+root-owned, and they get a bare environment (`PATH`, locale, time zone,
+`TMPDIR` when set, the user's `HOME`), none of root's other variables. Only
+the install into the code folder runs as root, and only into a code folder
+root alone can change: if the code folder or its `.yap` is owned by someone
+else, or writable by group or others, an upgrade as root for a unit with
+another `User` stops before anything happens. Every instance's commands read that instance's own `.env`,
 whatever `YAP_ENV_FILE` the shell carries. Run without root by a user who
 cannot write the code folder, `upgrade` stops up front: `the code folder
 /opt/yap is not writable by <user>: run as root`.
@@ -604,6 +604,18 @@ yap backup list
 yap restore --latest            # replace this instance's data (server stopped)
 yap restore yap-backup-20260612T030000Z-scheduled.tar.gz
 ```
+
+A backup is written whole into a work folder under the instance's `.yap/tmp/`
+before the sink takes it, and a restore downloads its archive there, so
+neither needs free space in `/tmp`. The folder is removed when the run ends;
+one left by a crash is removed by the next backup or restore once it is a day
+old. The disk holding the instance folder needs room for the archive while a
+backup runs (twice that with the `fs` sink on the same disk, which copies it
+into place). Whoever takes the backup must be able to write `.yap/`; for
+scheduled and pre-migration backups that is the server's user, in the folder
+the server runs in. So run a backup or restore as that user (`--name` does):
+one run as root and cut short can leave a `.yap/tmp/` only root can write,
+which has to be removed by hand.
 
 Restore brings a fresh database to exactly the archive's schema version,
 loads the data, then lets the normal startup migration carry it forward. So

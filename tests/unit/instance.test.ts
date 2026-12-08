@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { cmdBackup } from "../../src/cli/backup.js";
-import { execInServer, serverSupportsBackup } from "../../src/instance/server.js";
+import { execEntry, execInServer, serverSupportsBackup } from "../../src/instance/server.js";
 
 const tempDirs: string[] = [];
 function tempDir(): string {
@@ -102,5 +102,37 @@ describe("cmdBackup delegation", () => {
     installStubServer(dir, 0);
     await cmdBackup(dir, ["--out", "snapshot.tgz"]);
     expect(recorded(dir).args).toEqual(["backup", "--out", "snapshot.tgz"]);
+  });
+});
+
+describe("execEntry's isolated environment", () => {
+  async function childEnv(set: Record<string, string | undefined>): Promise<NodeJS.ProcessEnv> {
+    const dir = tempDir();
+    const entry = join(dir, "env.cjs");
+    writeFileSync(entry, `require("node:fs").writeFileSync("env.json", JSON.stringify(process.env));`);
+    const before = { ...process.env };
+    try {
+      for (const [key, value] of Object.entries(set)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      expect(await execEntry(entry, dir, [], {}, "ignore", { isolated: true })).toBe(0);
+    } finally {
+      for (const key of Object.keys(set)) {
+        if (before[key] === undefined) delete process.env[key];
+        else process.env[key] = before[key];
+      }
+    }
+    return JSON.parse(readFileSync(join(dir, "env.json"), "utf8")) as NodeJS.ProcessEnv;
+  }
+
+  it("passes TMPDIR through, and not the rest of this process's variables", async () => {
+    const env = await childEnv({ TMPDIR: "/var/big-tmp", YAP_ONLY_MINE: "secret" });
+    expect(env.TMPDIR).toBe("/var/big-tmp");
+    expect(env.YAP_ONLY_MINE).toBeUndefined();
+  });
+
+  it("sets no TMPDIR when there is none", async () => {
+    expect(await childEnv({ TMPDIR: undefined })).not.toHaveProperty("TMPDIR");
   });
 });

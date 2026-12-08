@@ -39,7 +39,7 @@ describeEachAdapter("automatic backups", (adapter) => {
     const blob = await createBlobStore(blobConfig(join(work, "blobs")));
     const sink = await createBackupSink({ driver: "fs", root: join(work, "backups") });
 
-    const name = await maybePreMigrationBackup({ db, blob, sink, build: BUILD });
+    const name = await maybePreMigrationBackup({ db, blob, sink, build: BUILD, instanceDir: work });
     expect(name).toMatch(/-pre-migration\.tar\.gz$/);
     expect(await sink.list()).toHaveLength(1);
     await db.close();
@@ -51,11 +51,11 @@ describeEachAdapter("automatic backups", (adapter) => {
     const sink = await createBackupSink({ driver: "fs", root: join(work, "backups") });
 
     const fresh = await adapter.makeFreshDb();
-    expect(await maybePreMigrationBackup({ db: fresh, blob, sink, build: BUILD })).toBeUndefined();
+    expect(await maybePreMigrationBackup({ db: fresh, blob, sink, build: BUILD, instanceDir: work })).toBeUndefined();
     await fresh.close();
 
     const migrated = await adapter.makeDb();
-    expect(await maybePreMigrationBackup({ db: migrated, blob, sink, build: BUILD })).toBeUndefined();
+    expect(await maybePreMigrationBackup({ db: migrated, blob, sink, build: BUILD, instanceDir: work })).toBeUndefined();
     await migrated.close();
     expect(await sink.list()).toHaveLength(0);
   });
@@ -68,7 +68,7 @@ describeEachAdapter("automatic backups", (adapter) => {
 
     const stamps = ["2026-06-10T00:00:00Z", "2026-06-11T00:00:00Z", "2026-06-12T00:00:00Z"];
     for (const s of stamps) {
-      await backupToSink({ db, blob, sink, build: BUILD, now: () => new Date(s) }, "scheduled");
+      await backupToSink({ db, blob, sink, build: BUILD, instanceDir: work, now: () => new Date(s) }, "scheduled");
     }
     expect(await sink.list()).toHaveLength(3);
 
