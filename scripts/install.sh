@@ -1,6 +1,7 @@
 #!/bin/sh
-# Installs the `yap` command from a GitHub release. Run it again to upgrade the
-# command; instances keep their own server and move with `yap upgrade`.
+# Installs the `yap` command from a GitHub release. Once installed, the command
+# updates itself with `yap self-update`; instances keep their own server and
+# move with `yap upgrade`.
 #
 #   curl -fsSL https://github.com/yap-tools/yap-core/releases/latest/download/install.sh | bash
 #
@@ -8,7 +9,9 @@
 # release's yap-cli.tgz by URL: no registry package, no npm account. It never
 # uses sudo, never installs Node and never edits a shell profile.
 #
-#   YAP_VERSION=v0.10.0      install that release instead of the latest
+#   YAP_VERSION=v0.10.0      install that release instead of the latest, and pin it
+#   YAP_REF=main             install the edge build of main (CI rebuilds it on
+#                            every push to main) and track it
 #   YAP_INSTALL_PREFIX=dir   install under dir (the command lands in dir/bin)
 #
 # Everything is inside main, called on the last line, so a download that is cut
@@ -25,10 +28,28 @@ main() {
   releases=https://github.com/yap-tools/yap-core/releases
   version=${YAP_VERSION:-latest}
   case $version in
-    latest) url=$releases/latest/download/yap-cli.tgz ;;
-    [0-9]*) url=$releases/download/v$version/yap-cli.tgz ;;
-    *) url=$releases/download/$version/yap-cli.tgz ;;
+    '' | *[!0-9A-Za-z.-]*) fail "YAP_VERSION takes a release tag such as v0.10.0, got: $version" ;;
   esac
+  ref=${YAP_REF:-}
+  # What the installed command tracks, recorded in its build info for `yap self-update`.
+  source='{"kind":"release"}'
+  if [ -n "$ref" ]; then
+    [ "$ref" = main ] || fail "YAP_REF can only be main: only main has a rolling build (edge)"
+    [ -z "${YAP_VERSION:-}" ] || fail "set YAP_VERSION or YAP_REF, not both"
+    url=$releases/download/edge/yap-cli.tgz
+    source='{"kind":"edge"}'
+  else
+    case $version in
+      latest) url=$releases/latest/download/yap-cli.tgz ;;
+      [0-9]*) url=$releases/download/v$version/yap-cli.tgz ;;
+      *) url=$releases/download/$version/yap-cli.tgz ;;
+    esac
+    case $version in
+      latest) ;;
+      [0-9]*) source="{\"kind\":\"release\",\"version\":\"v$version\"}" ;;
+      v[0-9]*) source="{\"kind\":\"release\",\"version\":\"$version\"}" ;;
+    esac
+  fi
 
   os=$(uname -s)
   case $os in
@@ -94,7 +115,22 @@ main() {
   [ -z "$forced" ] || set -- --prefix "$prefix" "$@"
   npm install -g "$@" >/dev/null || fail "npm could not install $url (its error is above)"
 
-  installed=$("$bin/yap" version) || fail "installed, but \`$bin/yap version\` failed"
+  # Adds the source to the package's dist/build-info.json, keeping its commit.
+  info=$prefix/lib/node_modules/yap-cli/dist/build-info.json
+  # shellcheck disable=SC2016 # the script is node's, not the shell's
+  node -e '
+    const fs = require("fs");
+    const [file, source] = process.argv.slice(1);
+    let info = {};
+    try { info = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+    fs.writeFileSync(file, JSON.stringify({ ...info, source: JSON.parse(source) }) + "\n");
+  ' "$info" "$source" || {
+    # Without the record a pinned or edge install would count as tracking the latest release.
+    [ "$source" = '{"kind":"release"}' ] || fail "installed, but could not record in $info what it tracks: run this again"
+    printf 'yap: note: could not record what this install tracks in %s\n' "$info" >&2
+  }
+
+  installed=$(YAP_NO_UPDATE_NOTICE=1 "$bin/yap" version) || fail "installed, but \`$bin/yap version\` failed"
   printf 'Installed yap %s at %s\n' "$installed" "$bin/yap"
 
   found=$(command -v yap) || found=

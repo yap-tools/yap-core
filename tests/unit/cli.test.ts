@@ -49,7 +49,7 @@ const ENTRY = join(ROOT, "src/index.ts");
 
 /** Spawn the real CLI; returns stdout/stderr and never throws on exit 1. */
 async function yap(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("YAP_")));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => (!k.startsWith("YAP_") || k === "YAP_NO_UPDATE_NOTICE")));
   try {
     const { stdout, stderr } = await run(TSX, [ENTRY, ...args], { cwd, env: env as NodeJS.ProcessEnv });
     return { code: 0, stdout, stderr };

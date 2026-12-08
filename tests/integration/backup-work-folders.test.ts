@@ -88,7 +88,7 @@ beforeEach(async () => {
   await db.migrate();
   await db.close();
   envBefore = { ...process.env };
-  for (const k of Object.keys(process.env)) if (k.startsWith("YAP_")) delete process.env[k];
+  for (const k of Object.keys(process.env)) if (k.startsWith("YAP_") && k !== "YAP_NO_UPDATE_NOTICE") delete process.env[k];
   process.env.YAP_ENV_FILE = join(dir, ".env");
   // Anything still reaching for the OS temp dir fails.
   process.env.TMPDIR = join(dir, "no-such-tmp");

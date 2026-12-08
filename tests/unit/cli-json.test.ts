@@ -53,7 +53,7 @@ interface Result {
 
 async function yap(args: string[], cwd: string, extraEnv: Record<string, string> = {}): Promise<Result> {
   const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("YAP_") && !k.startsWith("FAKE_"))),
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => (!k.startsWith("YAP_") || k === "YAP_NO_UPDATE_NOTICE") && !k.startsWith("FAKE_"))),
     ...extraEnv,
   };
   try {
@@ -144,7 +144,7 @@ describe("--json output", () => {
   it("version and help are data", async () => {
     const dir = tempDir();
     // Run from src/, so the commit is whatever the checkout's last build recorded.
-    expect(doc(await yap(["version", "--json"], dir))).toEqual(readBuildInfo(ROOT));
+    expect(doc(await yap(["version", "--json"], dir))).toEqual({ ...readBuildInfo(ROOT), source: { kind: "release" } });
 
     const all = doc(await yap(["--json", "help"], dir));
     const status = all.find((c: { name: string }) => c.name === "status");

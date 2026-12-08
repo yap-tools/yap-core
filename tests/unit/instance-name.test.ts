@@ -220,7 +220,7 @@ describe("yap init names the instance", () => {
 
 describe("the real entry, without a terminal", () => {
   async function yap(args: string[], cwd: string) {
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("YAP_"))) };
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => (!k.startsWith("YAP_") || k === "YAP_NO_UPDATE_NOTICE"))) };
     try {
       const { stdout, stderr } = await run(TSX, [ENTRY, ...args], { cwd, env: env as NodeJS.ProcessEnv });
       return { code: 0, stdout, stderr };

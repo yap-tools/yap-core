@@ -5,7 +5,10 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { cliPackageJson, CLI_DIST_FILES } from "../../scripts/pack-cli.js";
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+
+import { cliBuildInfo, cliPackageJson, cliSourceFromEnv, CLI_DIST_FILES } from "../../scripts/pack-cli.js";
 
 const base = {
   name: "yap-core",
@@ -63,5 +66,30 @@ describe("CLI_DIST_FILES", () => {
     expect(CLI_DIST_FILES).toContain("instance");
     expect(CLI_DIST_FILES).not.toContain("serve.js");
     expect(CLI_DIST_FILES).not.toContain("server.js");
+  });
+});
+
+describe("the source a CLI build records", () => {
+  const root = resolve(import.meta.dirname, "../..");
+  const head = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+
+  it("comes from YAP_CLI_SOURCE: release, edge or nothing", () => {
+    expect(cliSourceFromEnv({})).toBeUndefined();
+    expect(cliSourceFromEnv({ YAP_CLI_SOURCE: "release" })).toEqual({ kind: "release" });
+    expect(cliSourceFromEnv({ YAP_CLI_SOURCE: "edge" })).toEqual({ kind: "edge" });
+    expect(() => cliSourceFromEnv({ YAP_CLI_SOURCE: "main" })).toThrow(/release or edge/);
+  });
+
+  it("an edge build always records its commit, even where a release would record none", () => {
+    // A tag run in CI records no commit for a release; edge keeps it.
+    expect(cliBuildInfo(root, "0.0.0", { GITHUB_REF_TYPE: "tag", YAP_CLI_SOURCE: "release" })).toEqual({ source: { kind: "release" } });
+    expect(cliBuildInfo(root, "0.0.0", { GITHUB_REF_TYPE: "tag", YAP_CLI_SOURCE: "edge" })).toEqual({
+      commit: head,
+      source: { kind: "edge" },
+    });
+  });
+
+  it("records no source for a hand build", () => {
+    expect(cliBuildInfo(root, "0.0.0", {}).source).toBeUndefined();
   });
 });

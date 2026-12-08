@@ -61,7 +61,7 @@ Install the CLI (Linux or macOS, Node 22+; **not on the npm registry** and no np
 curl -fsSL https://yap.tools/cli-install.sh | bash
 ```
 
-The script never installs Node or uses sudo: without a writable global npm prefix it installs into `~/.local` and prints the `PATH` line to add (call `~/.local/bin/yap` by full path until then). Running it again upgrades the CLI only (instances move with `yap upgrade`). `curl … | YAP_VERSION=vX.Y.Z bash` pins a release; `YAP_INSTALL_PREFIX=<dir>` picks the prefix. The same script is the release asset `https://github.com/yap-tools/yap-core/releases/latest/download/install.sh`. By hand: `npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz`.
+The script never installs Node or uses sudo: without a writable global npm prefix it installs into `~/.local` and prints the `PATH` line to add (call `~/.local/bin/yap` by full path until then). `yap self-update` updates the CLI only (instances move with `yap upgrade`); `--edge` makes it track the rolling build of main, `--release` the latest release, `--version vX.Y.Z` a pin; without write access to its prefix it says to run it with `sudo`. `curl … | YAP_VERSION=vX.Y.Z bash` pins a release, `YAP_REF=main` installs the edge build; `YAP_INSTALL_PREFIX=<dir>` picks the prefix. The same script is the release asset `https://github.com/yap-tools/yap-core/releases/latest/download/install.sh`. By hand: `npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz`.
 
 **An instance is a directory.** One-shot setup:
 
@@ -86,6 +86,7 @@ The CLI is the operator's tool: every command runs on the instance host, on one 
 | An instance under systemd, from anywhere | `yap --name <name> <command>` (or `YAP_NAME`): finds it through `yap-<name>.service`, including a code folder kept apart from the instance folder; `sudo yap --name <name> upgrade` is the whole upgrade (`--all` when several units run the same code). Not with `--dir`. |
 | Rename the instance (and its service) | `yap rename <new-name>` |
 | Health, logs, version bump | `yap status`, `yap logs -f`, `yap upgrade [version]` — checks the target against the data first and stops, changing nothing, if it could not start; `yap upgrade --check` only checks |
+| The CLI itself is behind (a `note: … run yap self-update` on stderr, or `warnings` under `--json`) | `yap self-update` (with `sudo` when it says so); `YAP_NO_UPDATE_NOTICE=1` silences the notice |
 | Find users and their ids | `yap users list [--external-id x]`, `yap users show <id>` |
 | Add, change, remove a user | `yap users create <name> [--email a] [--external-id x] [--provider-login-only] [--deny cap,cap]`; `yap users update <id> [--email a \| --clear-email] [--deny cap,cap \| --clear-deny] [--provider-login-only true\|false]`; `yap users delete <id> --yes` |
 | A user's keys and connected apps, as operator | `yap users keys list\|issue\|revoke <id> …`, `yap users connections list\|revoke <id> …` |

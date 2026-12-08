@@ -452,7 +452,7 @@ describe("yap init through the questions", () => {
 
 describe("yap init with no terminal (the real entry)", () => {
   async function yap(args: string[], cwd: string, extraEnv: Record<string, string> = {}) {
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("YAP_"))), ...extraEnv };
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => (!k.startsWith("YAP_") || k === "YAP_NO_UPDATE_NOTICE"))), ...extraEnv };
     try {
       const { stdout, stderr } = await run(TSX, [ENTRY, ...args], { cwd, env: env as NodeJS.ProcessEnv });
       return { code: 0, stdout, stderr };

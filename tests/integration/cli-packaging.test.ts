@@ -27,7 +27,7 @@ describe("packed CLI (yap-cli.tgz)", () => {
     args: string[],
     cwd: string,
   ): Promise<{ code: number; stdout: string; stderr: string }> {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("YAP_")));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => (!k.startsWith("YAP_") || k === "YAP_NO_UPDATE_NOTICE")));
     try {
       const { stdout, stderr } = await run(process.execPath, [entry, ...args], {
         cwd,
@@ -89,7 +89,7 @@ describe("packed CLI (yap-cli.tgz)", () => {
           expect(res.stdout.trim()).toBe(shown);
         }
         const json = await yap(["version", "--json"], work);
-        expect(JSON.parse(json.stdout)).toEqual({ version, commit });
+        expect(JSON.parse(json.stdout)).toEqual({ version, commit, source: { kind: "release" } });
       }
     } finally {
       writeFileSync(file, packed);

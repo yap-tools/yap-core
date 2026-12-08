@@ -8,6 +8,8 @@ data/
 .DS_Store
 .env
 *.tgz
+# What pack:cli writes beside yap-cli.tgz
+/yap-cli.json
 
 # Local planning scratch — not part of the published repo
 docs/superpowers/

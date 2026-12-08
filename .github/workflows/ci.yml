@@ -45,3 +45,58 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+
+  # The edge build: every push to main that passes both test jobs replaces the
+  # assets of the `edge` prerelease, and moves its tag to the pushed commit.
+  # `yap self-update --edge` and `YAP_REF=main` install.sh install from it.
+  # A prerelease, so releases/latest still means the newest tagged release.
+  edge:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test-sqlite, test-postgres]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One publish at a time, never cut off halfway; a newer push replaces one still waiting.
+    concurrency:
+      group: edge
+      cancel-in-progress: false
+    steps:
+      # The write token is not left in .git/config, where npm ci's install
+      # scripts could read it: only the publish step gets it.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Skip unless this is still the tip of main
+        id: tip
+        run: |
+          tip=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$tip" = "$GITHUB_SHA" ]; then echo "publish=true" >> "$GITHUB_OUTPUT"; else echo "main has moved on to $tip: not publishing $GITHUB_SHA"; fi
+      - if: steps.tip.outputs.publish == 'true'
+        run: npm ci
+      - if: steps.tip.outputs.publish == 'true'
+        run: npm run pack:cli
+        env:
+          YAP_CLI_SOURCE: edge
+      - if: steps.tip.outputs.publish == 'true'
+        name: Publish the edge prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          short=$(git rev-parse --short HEAD)
+          cat yap-cli.json
+          notes="Rolling build of main at $short, replaced on every push to main. Not a release: install it with \`yap self-update --edge\` or \`YAP_REF=main\` for install.sh."
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA:refs/tags/edge"
+          # yap-cli.json goes up last: it names the build the tarball already is.
+          if gh release view edge >/dev/null 2>&1; then
+            gh release edit edge --prerelease --latest=false --title "Yap edge (main at $short)" --notes "$notes"
+            gh release upload edge yap-cli.tgz scripts/install.sh --clobber
+            gh release upload edge yap-cli.json --clobber
+          else
+            gh release create edge yap-cli.tgz scripts/install.sh --prerelease --latest=false --verify-tag \
+              --title "Yap edge (main at $short)" --notes "$notes"
+            gh release upload edge yap-cli.json
+          fi

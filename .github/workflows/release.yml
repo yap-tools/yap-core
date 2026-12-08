@@ -27,6 +27,8 @@ jobs:
       - run: npm pack
       - run: mv yap-core-*.tgz yap-core.tgz
       - run: npm run pack:cli
+        env:
+          YAP_CLI_SOURCE: release
       - run: gh release create "$GITHUB_REF_NAME" yap-cli.tgz yap-core.tgz scripts/install.sh --title "Yap $GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

@@ -29,6 +29,7 @@ import {
   unitState,
   type UnitInstance,
 } from "./unit.js";
+import { noticeUpdates } from "./update-notice.js";
 
 /**
  * Foreground serve. Delegates to the vendored server when the directory has
@@ -209,6 +210,7 @@ export async function cmdStatus(dir: string, unit?: UnitInstance): Promise<void>
   }
   print(`health     ${healthText} (${health.url})`);
   for (const note of notes) say(`note: ${note}`);
+  await noticeUpdates({ serverDir: unit ? unit.code : dir });
   const process_ = state
     ? { running: state.active, pid, manager: "systemd", unit: unit!.unit }
     : { running: pid !== null, pid, manager: "pid", unit: null };

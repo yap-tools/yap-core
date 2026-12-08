@@ -105,9 +105,8 @@ curl -fsSL https://github.com/yap-tools/yap-core/releases/latest/download/instal
 - It installs into the global npm prefix. When you cannot write there, it
   installs into `~/.local` instead, and prints the line to add to your shell
   profile if `~/.local/bin` is not on your `PATH`. It edits no profile itself.
-- Running it again upgrades the CLI. Instances are not touched; each moves with
-  `yap upgrade`.
-- `YAP_VERSION=v0.10.0` installs that release instead of the latest, and
+- `YAP_VERSION=v0.10.0` installs that release instead of the latest and pins
+  it, `YAP_REF=main` installs the edge build of main (below), and
   `YAP_INSTALL_PREFIX=<dir>` installs under that directory. Set them on the
   shell that runs the script: `curl … | YAP_VERSION=v0.10.0 bash`.
 
@@ -116,6 +115,40 @@ By hand, with npm alone:
 ```sh
 npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz
 ```
+
+### Keeping the CLI up to date
+
+The CLI updates itself; instances are not touched (each moves with
+`yap upgrade`):
+
+```sh
+yap self-update              # the newest build of what it tracks
+yap self-update --edge       # track main instead (also: --ref main)
+yap self-update --release    # back to the latest release
+yap self-update --version v0.10.0   # pin a release
+```
+
+It tracks the latest release unless told otherwise, and remembers the
+choice in its own build info. A pinned release stays pinned:
+`yap self-update` reinstalls the pin, `--release` unpins it. **Edge** is a
+rolling build of `main`: CI replaces the `edge` prerelease on every push to
+`main` that passes the tests. Only `main` has one: `--ref` names no other
+branch.
+
+It installs into the npm prefix it is installed in, with the same
+`npm install -g` the install script uses. If you cannot write there (a
+global install owned by root), it changes nothing and prints the
+`sudo …/bin/yap self-update` command to run instead.
+
+Nothing checks for updates in the background. `yap status`, `upgrade`,
+`check` and `version` (run in an instance) say when the instance's server
+is a newer version than the CLI, and `yap upgrade` and `yap version` look
+up the newest CLI for what it tracks (a 3-second lookup; silent if GitHub
+does not answer) and say `a newer yap is available (0.10.1): run yap
+self-update`. A notice goes to stderr, or into a `warnings` array of the
+document with `--json`, and never changes the exit code.
+`YAP_NO_UPDATE_NOTICE=1` turns them off. `YAP_RELEASES_URL` points the
+lookup and `self-update` at an https mirror of the releases.
 
 **An instance is a directory.** `yap init` records the instance's name in
 `.yap/instance.json`, writes a `.env` (generated
