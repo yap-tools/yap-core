@@ -10,8 +10,9 @@ import { existsSync } from "node:fs";
 
 import { CliError, usageError } from "../instance/errors.js";
 import { entrySupportsCheck, execEntry, vendoredServerEntry } from "../instance/server.js";
-import { delegate } from "./delegate.js";
+import { delegate, unitServerEntry } from "./delegate.js";
 import { childStdio } from "./output.js";
+import type { UnitInstance } from "./unit.js";
 
 /** Whether this package ships the check itself (.ts when run from source with tsx). */
 function shipsCheck(): boolean {
@@ -21,13 +22,13 @@ function shipsCheck(): boolean {
 const TOO_OLD =
   "this instance's server predates `yap check` — run `yap upgrade` to move it to this version of yap or later";
 
-export async function cmdCheck(dir: string, argv: string[]): Promise<void> {
+export async function cmdCheck(dir: string, argv: string[], unit?: UnitInstance): Promise<void> {
   // The installed server is the build `serve` runs, so it does the checking
   // when there is one, even when this package could check by itself.
-  const entry = vendoredServerEntry(dir);
+  const entry = unit ? unitServerEntry(unit) : vendoredServerEntry(dir);
   // An older server would answer "unknown command" in its own words; say what to do instead.
   if (entry && !entrySupportsCheck(entry)) throw usageError(TOO_OLD);
-  const r = entry ? await delegate(dir, ["check", ...argv]) : { status: "absent" as const };
+  const r = entry ? await delegate(dir, ["check", ...argv], unit) : { status: "absent" as const };
   if (r.status === "ran") {
     if (r.code !== 0) process.exit(r.code);
     return;

@@ -290,6 +290,32 @@ export async function execInServer(
 }
 
 /**
+ * Who runs a server entry, and with which node. Unset fields keep this
+ * process's own: its node (process.execPath), user and group. An instance
+ * found through its systemd unit sets the unit's node and, as root, the
+ * unit's user (cli/unit.ts, runnerFor), whose HOME and USER go in `env`.
+ */
+export interface Runner {
+  node?: string;
+  uid?: number;
+  gid?: number;
+  env?: Record<string, string>;
+  /**
+   * Start from a minimal environment (PATH, locale, time zone) instead of
+   * this process's: root running a command as a service user hands it none
+   * of root's own variables, which that user could read from /proc.
+   */
+  isolated?: boolean;
+}
+
+const KEPT_WHEN_ISOLATED = ["PATH", "LANG", "LC_ALL", "TZ", "TERM", "NO_COLOR"];
+
+function baseEnv(runner: Runner): NodeJS.ProcessEnv {
+  if (!runner.isolated) return process.env;
+  return Object.fromEntries(KEPT_WHEN_ISOLATED.flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]]])));
+}
+
+/**
  * Runs a server entry (any installed yap-core's dist/index.js) as a child
  * process from the instance directory and returns its exit code. `env` is
  * added to this process's environment; stdio is inherited unless given.
@@ -300,8 +326,15 @@ export async function execEntry(
   args: string[],
   env: Record<string, string> = {},
   stdio: StdioOptions = "inherit",
+  runner: Runner = {},
 ): Promise<number> {
-  const child = spawn(process.execPath, [entry, ...args], { cwd: dir, stdio, env: { ...process.env, ...env } });
+  const child = spawn(runner.node ?? process.execPath, [entry, ...args], {
+    cwd: dir,
+    stdio,
+    env: { ...baseEnv(runner), ...runner.env, ...env },
+    ...(runner.uid !== undefined ? { uid: runner.uid } : {}),
+    ...(runner.gid !== undefined ? { gid: runner.gid } : {}),
+  });
   return new Promise<number>((res, rej) => {
     child.on("error", rej);
     child.on("exit", (c) => res(c ?? 1));

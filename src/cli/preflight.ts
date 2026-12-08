@@ -6,14 +6,22 @@
  * build's. A full server package (the instance's vendored server, a staged
  * upgrade, a repo checkout) runs the check in-process; the manager-only
  * yap-cli package ships no server, so it delegates to the instance's
- * installed server, which is the build the next start will run.
+ * installed server, which is the build the next start will run. An instance
+ * found by `--name` always runs the server in its unit's code folder.
  */
 import { existsSync } from "node:fs";
 
 import { CliError } from "../instance/errors.js";
 import { delegate } from "./delegate.js";
+import type { UnitInstance } from "./unit.js";
 
-export async function cmdPreflight(dir: string, argv: string[]): Promise<void> {
+export async function cmdPreflight(dir: string, argv: string[], unit?: UnitInstance): Promise<void> {
+  // Found by --name: the build to check is the one in the unit's code folder.
+  if (unit) {
+    const r = await delegate(dir, ["preflight", ...argv], unit);
+    if (r.status === "ran" && r.code !== 0) process.exit(r.code);
+    return;
+  }
   // Decide by whether the module is there, not by catching a failed import:
   // a server package whose preflight cannot load (a dependency missing) must
   // fail here, not quietly hand the check to a different build.

@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { renderHelp } from "../../src/cli/commands.js";
 import { extractDirFlag } from "../../src/cli/dir.js";
+import { defaultName } from "../../src/cli/name.js";
 
 const run = promisify(execFile);
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -62,7 +63,7 @@ function recordingInstance(parent = tempDir(), name = "instance"): string {
 }
 
 const ran = (dir: string): unknown => JSON.parse(readFileSync(join(dir, "server-ran.json"), "utf8"));
-const instanceLine = (stdout: string): string | undefined => stdout.split("\n")[0];
+const instanceLine = (stdout: string): string | undefined => stdout.split("\n").find((l) => l.startsWith("instance "));
 
 describe("extractDirFlag", () => {
   it("takes the flag out wherever it is, in both forms", () => {
@@ -223,7 +224,7 @@ describe("naming the instance directory", () => {
     const target = tempDir();
     const r = await yap(["init", "--no-install", "--dir", target], cwd);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain(`Scaffolded a Yap instance in ${target} `);
+    expect(r.stdout).toContain(`Scaffolded the Yap instance ${defaultName(target)} in ${target} `);
     expect(readFileSync(join(target, ".env"), "utf8")).toContain("YAP_SYSADMIN_KEY=");
     expect(() => readFileSync(join(cwd, ".env"))).toThrow();
   });

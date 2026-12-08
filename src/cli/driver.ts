@@ -8,6 +8,7 @@
  */
 import { CliError } from "../instance/errors.js";
 import { delegate } from "./delegate.js";
+import type { UnitInstance } from "./unit.js";
 
 async function inProcess(): Promise<typeof import("./driver-impl.js")> {
   try {
@@ -18,8 +19,8 @@ async function inProcess(): Promise<typeof import("./driver-impl.js")> {
   }
 }
 
-export async function cmdDriver(dir: string, argv: string[]): Promise<void> {
-  const r = await delegate(dir, ["driver", ...argv]);
+export async function cmdDriver(dir: string, argv: string[], unit?: UnitInstance): Promise<void> {
+  const r = await delegate(dir, ["driver", ...argv], unit);
   if (r.status === "ran") {
     if (r.code !== 0) process.exit(r.code);
     return;
