@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { apiRequest } from "../../src/cli/client.js";
 import { localTarget } from "../../src/cli/target.js";
-import { getFreeLoopbackPort } from "../../src/rest/edge.js";
+import { getFreePort } from "../helpers/ports.js";
 
 const tempDirs: string[] = [];
 function tempDir(): string {
@@ -47,7 +47,7 @@ describe("localTarget", () => {
 
 describe("apiRequest connection errors", () => {
   it("suggests `yap start`", async () => {
-    const closed = `http://127.0.0.1:${await getFreeLoopbackPort()}`;
+    const closed = `http://127.0.0.1:${await getFreePort()}`;
     await expect(apiRequest(closed, "GET", "/health", "k")).rejects.toThrow(/could not reach .*yap start/);
   });
 });

@@ -10,7 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveCapability } from "../../src/core/capabilities.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
-import { bootTestApp, getFreePort, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { listenOnLoopback } from "../helpers/ports.js";
 import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 
 describeEachAdapter("acceptance", (adapter) => {
@@ -25,9 +26,8 @@ describeEachAdapter("acceptance", (adapter) => {
   let targetPort: number;
 
   beforeAll(async () => {
-    targetPort = await getFreePort();
     target = createServer((_req, res) => res.writeHead(200).end("fired"));
-    await new Promise<void>((resolve) => target.listen(targetPort, "127.0.0.1", resolve));
+    targetPort = await listenOnLoopback(target);
 
     app = await bootTestApp(
       { YAP_DOWNLOAD_TTL_SECONDS: "2", YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1" },

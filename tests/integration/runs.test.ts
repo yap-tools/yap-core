@@ -32,7 +32,8 @@ import { createLogger } from "../../src/logger.js";
 import type { Db } from "../../src/db/index.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
-import { bootTestApp, getFreePort, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { getFreePort, listenOnLoopback } from "../helpers/ports.js";
 
 interface ReceivedRequest {
   method: string;
@@ -237,7 +238,6 @@ describeEachAdapter("runs", (adapter) => {
   };
 
   beforeAll(async () => {
-    targetPort = await getFreePort();
     target = createServer((req, res) => {
       let body = "";
       req.on("data", (chunk) => (body += chunk));
@@ -250,7 +250,7 @@ describeEachAdapter("runs", (adapter) => {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ received: true }));
       });
     });
-    await new Promise<void>((resolve) => target.listen(targetPort, "127.0.0.1", resolve));
+    targetPort = await listenOnLoopback(target);
 
     app = await bootTestApp(
       { YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1", YAP_HTTP_TIMEOUT_MS: "5000" },

@@ -25,7 +25,8 @@ import { DRIVER_API, type DriverDefinition } from "../../src/core/drivers/types.
 import { signToken } from "../../src/crypto.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
-import { bootTestApp, getFreePort, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { listenOnLoopback } from "../helpers/ports.js";
 import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 
 const HEADER_SECRET = "Bearer hdr-SECRET-7f3a";
@@ -134,13 +135,12 @@ describeEachAdapter("service authoring over MCP", (adapter) => {
   };
 
   beforeAll(async () => {
-    targetPort = await getFreePort();
     target = createServer((req, res) => {
       authHeaders.push(req.headers.authorization);
       req.resume();
       req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
     });
-    await new Promise<void>((resolve) => target.listen(targetPort, "127.0.0.1", resolve));
+    targetPort = await listenOnLoopback(target);
 
     app = await bootTestApp({ YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1" }, await adapter.makeDb());
     app.server.registry.register(vaultDriver);

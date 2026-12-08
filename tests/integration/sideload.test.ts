@@ -17,7 +17,8 @@ import { MAX_SIDELOAD_REDIRECTS, openDownloadStream, sideloadFile, type FileEnv 
 import { YapError } from "../../src/core/errors.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
-import { bootTestApp, getFreePort, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
+import { listenOnLoopback } from "../helpers/ports.js";
 import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 
 const MAX_BYTES = 1024;
@@ -584,8 +585,6 @@ describe("sideload (transports)", () => {
   let hits: Array<{ url: string; headers: Record<string, unknown> }>;
 
   beforeAll(async () => {
-    const port = await getFreePort();
-    upstreamUrl = `http://127.0.0.1:${port}`;
     upstream = createServer((req, res) => {
       hits.push({ url: req.url ?? "", headers: req.headers });
       if (req.url === "/files/notes.txt") {
@@ -604,7 +603,7 @@ describe("sideload (transports)", () => {
         res.writeHead(404).end("nope");
       }
     });
-    await new Promise<void>((resolve) => upstream.listen(port, "127.0.0.1", resolve));
+    upstreamUrl = `http://127.0.0.1:${await listenOnLoopback(upstream)}`;
   });
 
   beforeEach(() => {

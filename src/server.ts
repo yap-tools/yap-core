@@ -23,8 +23,9 @@ import type { Db } from "./db/index.js";
 import { displayVersion, ownBuildInfo, type BuildInfo } from "./instance/version.js";
 import { createLogger, type YapLogger } from "./logger.js";
 import { registerMcpTools } from "./mcp/tools.js";
-import { createEdgeServer, getFreeLoopbackPort } from "./rest/edge.js";
+import { createEdgeServer } from "./rest/edge.js";
 import { registerOAuthRoutes } from "./rest/oauth.js";
+import { startOnLoopbackPort } from "./rest/ports.js";
 import { registerRestRoutes } from "./rest/routes.js";
 
 /** MCP session auth payload: identity (plus, for an OAuth token or a scoped
@@ -174,11 +175,12 @@ Stored references are opaque — resolve before showing them to a user: file://{
     build,
     start: async () => {
       // fastmcp on loopback; the edge proxy owns the public port.
-      const internalPort = await getFreeLoopbackPort();
-      await mcp.start({
-        transportType: "httpStream",
-        httpStream: { port: internalPort, host: "127.0.0.1", stateless: true },
-      });
+      const internalPort = await startOnLoopbackPort((port) =>
+        mcp.start({
+          transportType: "httpStream",
+          httpStream: { port, host: "127.0.0.1", stateless: true },
+        }),
+      );
       edge = createEdgeServer({
         targetHost: "127.0.0.1",
         targetPort: internalPort,
