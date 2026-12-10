@@ -27,6 +27,7 @@ import { signToken } from "../crypto.js";
 import type { Db } from "../db/index.js";
 import type { YapLogger } from "../logger.js";
 import { getBundleContext, requireBundleCapability } from "./bundles.js";
+import { currentOrigin, logged, runWithOrigin, transact, type Change } from "./events.js";
 import { createEgress, isEgressRefusal, type Egress, type EgressResponse } from "./drivers/egress.js";
 import {
   YapError,
@@ -227,20 +228,25 @@ export async function writeFileUnchecked(
   }
   try {
     const now = nowIso();
-    await db.client.insert(files).values({
-      id: fileId,
-      bundleId,
-      spaceId: ctx.space.id,
-      ownerId,
-      status: "finalized",
-      name,
-      mimeType,
-      size,
-      storageKey,
-      uploadConsumed: 1,
-      createdAt: now,
-      finalizedAt: now,
-    });
+    await logged(
+      db,
+      (tx) =>
+        tx.insert(files).values({
+          id: fileId,
+          bundleId,
+          spaceId: ctx.space.id,
+          ownerId,
+          status: "finalized",
+          name,
+          mimeType,
+          size,
+          storageKey,
+          uploadConsumed: 1,
+          createdAt: now,
+          finalizedAt: now,
+        }),
+      { kind: "file", op: "create", entityId: fileId, bundleId, spaceId: ctx.space.id },
+    );
   } catch (err) {
     await blob.delete(storageKey).catch(() => {});
     throw err;
@@ -562,7 +568,9 @@ export async function completeUploadSigned(
   fileId: string,
   patch: { name?: string; mime_type?: string } = {},
 ): Promise<FileInfo> {
-  return finalizeUpload(env, fileId, patch);
+  // The token carries no user; the file is logged as created by whoever asked for the upload.
+  const file = await getFileRow(env.db, fileId);
+  return runWithOrigin({ source: currentOrigin().source, actorUserId: file.ownerId }, () => finalizeUpload(env, fileId, patch));
 }
 
 async function finalizeUpload(
@@ -588,16 +596,25 @@ async function finalizeUpload(
 
   const { files } = db.tables;
   const finalName = patch.name !== undefined ? cleanFileName(patch.name) : file.name;
-  await db.client
-    .update(files)
-    .set({
-      status: "finalized",
-      name: finalName,
-      mimeType,
-      size: stat.size,
-      finalizedAt: nowIso(),
-    })
-    .where(eq(files.id, fileId));
+  // A reserved placeholder is not a file yet (no listing shows it), so the
+  // change log hears of a file once, here, as created. Only the completion
+  // that turns the row from reserved does: a second one racing it gets the
+  // same conflict as one that comes after.
+  await transact(db, function* (tx, record) {
+    const finalized: unknown[] = yield tx
+      .update(files)
+      .set({
+        status: "finalized",
+        name: finalName,
+        mimeType,
+        size: stat.size,
+        finalizedAt: nowIso(),
+      })
+      .where(and(eq(files.id, fileId), eq(files.status, "reserved")))
+      .returning({ id: files.id });
+    if (finalized.length === 0) throw new YapError("conflict", `file ${fileId} is already finalized`);
+    record({ kind: "file", op: "create", entityId: fileId, bundleId: file.bundleId, spaceId: file.spaceId });
+  });
   const updated = await getFileRow(db, fileId);
   return {
     id: updated.id,
@@ -653,7 +670,8 @@ export async function deleteFile(env: FileEnv, userId: string, fileId: string): 
   await requireBundleCapability(db, userId, "edit_files", ctx);
   await blob.delete(file.storageKey);
   const { files } = db.tables;
-  await db.client.delete(files).where(eq(files.id, fileId));
+  // Only a finalized file was ever announced; a reserved one goes quietly.
+  await logged(db, (tx) => tx.delete(files).where(eq(files.id, fileId)), ...announced(file, "delete"));
 }
 
 /**
@@ -677,7 +695,7 @@ export async function updateFile(
   await requireBundleCapability(db, userId, "edit_files", ctx);
   const name = cleanFileName(patch.name);
   const { files } = db.tables;
-  await db.client.update(files).set({ name }).where(eq(files.id, fileId));
+  await logged(db, (tx) => tx.update(files).set({ name }).where(eq(files.id, fileId)), ...announced(file, "update", ["name"]));
   return {
     id: file.id,
     name,
@@ -686,6 +704,12 @@ export async function updateFile(
     status: file.status,
     createdAt: file.createdAt,
   };
+}
+
+/** The change-log entry for a write to `file`: none while it is a reserved placeholder no listing shows. */
+function announced(file: FileRow, op: "update" | "delete", fields?: string[]): Change[] {
+  if (file.status !== "finalized") return [];
+  return [{ kind: "file", op, entityId: file.id, bundleId: file.bundleId, spaceId: file.spaceId, ...(fields ? { fields } : {}) }];
 }
 
 export type ShowFileKind = "image" | "audio" | "video" | "file";

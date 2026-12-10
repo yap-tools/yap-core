@@ -589,8 +589,11 @@ not found, and comes up on the new code at its next restart.
 | `YAP_RUN_WAIT_CAP_MS` | 25000 | Ceiling on a caller's `wait_ms`: how long `run_service`/`POST /v1/services/:id/run` may block before returning a still-running run |
 | `YAP_RUN_TIMEOUT_CAP_MS` | *(unset = uncapped)* | Operator ceiling on any driver action's own `timeoutMs` |
 | `YAP_RUN_RETENTION_DAYS` | 7 | Terminal runs (`succeeded`/`failed`) older than this are pruned |
+| `YAP_EVENT_RETENTION_DAYS` | 7 | Change-log events older than this are pruned, in batches, on the sweep interval; `0` keeps them forever ([docs/change-log.md](docs/change-log.md)) |
+| `YAP_EVENTS_MAX_CONNECTIONS` | 500 | Open event-feed connections (`GET /v1/events`) one process serves at once; beyond it, 429 ([docs/events-feed.md](docs/events-feed.md)) |
+| `YAP_EVENTS_MAX_PER_USER` | 20 | Open event-feed connections one user may hold on one process; beyond it, 429 |
 | `YAP_SCHEDULER` | `on` | Whether this process fires service schedules: `on` or `off`. Turn it on in exactly one process per database (see *Schedules*) |
-| `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup |
+| `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup; the interval also paces run and change-log retention |
 | `YAP_BACKUP_BEFORE_MIGRATE` | `true` | Snapshot automatically before pending schema migrations |
 | `YAP_BACKUP_SINK` | `fs` | Where archives go: `fs` or `s3` |
 | `YAP_BACKUP_FS_ROOT` | `./data/backups` | Local archive directory |
@@ -662,6 +665,50 @@ An archive's manifest records the version that wrote it (`yapVersion`, and
 `yap backup list` for archives on local disk; for an S3 sink the list leaves
 it out, since reading it means downloading the archive.
 
+Backups include the change log (see below), and a restore keeps its ids.
+
+## Change log
+
+Every change to bundle content (items, files, docs, item-types and their
+properties, services, schedules, runs) and to bundles and spaces is written as
+one row of an append-only `events` table, in the same transaction as the
+change. An event names what changed and never its values: its `kind`, `op`
+(`create`, `update`, `delete`, or `status` for a run), the entity's id, the
+changed field names of an update, the user who made it and the surface it came
+through (`mcp`, `rest`, `schedule`, `driver` or `system`). Its integer `id` is
+a cursor that only goes up, so a reader keeps the last id it saw and reads what
+came after.
+
+Deleting a bundle, space or item-type logs one event for it and none for what
+went with it: a reader drops everything it holds under it. Grants, keys and
+users are not logged. Events are kept for `YAP_EVENT_RETENTION_DAYS` (default
+7; `0` keeps them forever). The full shape, what is and isn't logged, and how
+ordering holds when several processes share one Postgres database are in
+[docs/change-log.md](docs/change-log.md).
+
+### Following it live
+
+`GET /v1/events` serves the log as it is written, for the spaces and bundles a
+client names, filtered to what that caller may read:
+
+```sh
+curl -N -H "Authorization: Bearer $YAP_USER_KEY" -H "Accept: text/event-stream" \
+  "http://localhost:8787/v1/events?space=<space id>"
+```
+
+It is a Server-Sent Events stream: a replay of everything after the client's
+cursor (`after`, or the `Last-Event-ID` header), then each change as it
+commits, with `reset` when the cursor has been pruned and `reauth` when the
+credential stops working. Without `Accept: text/event-stream` it answers once,
+as JSON, waiting up to `wait` ms for an event: a long-poll for clients that
+cannot stream. Item events need `read_items`, file events `read_files`, run
+events `run_services`, the rest any capability on the bundle. The stream, the
+long-poll, a client example and how it works across several processes are in
+[docs/events-feed.md](docs/events-feed.md).
+
+Agents, which cannot hold a stream open over MCP, read the same log with the
+`list_events` and `wait_events` tools (see [The MCP surface](#the-mcp-surface)).
+
 ## The MCP surface
 
 Progressive disclosure — a small fixed tool set that reveals the tree one
@@ -686,7 +733,13 @@ metadata and descending only into the relevant branch:
   `update_file`, `delete_file`,
   `run_service`, `get_run`, `list_runs`, `create_schedule`, `update_schedule`,
   `delete_schedule`, `list_schedules`, and the deprecated `fire_hook` alias
-  (kept until 1.0). Service authoring (`edit_services`): `get_service`,
+  (kept until 1.0). The change log: `list_events` reads it after a cursor and
+  `wait_events` waits (up to `wait_ms`, capped like a run's) for the next
+  matching event, on a bundle or, without `bundle_id`, on the whole space;
+  `wait_events` with `kinds: ["run"]` and `entity` set to a run id returns on
+  each status change of that run, so waiting for a run is one call in a loop
+  rather than `get_run` polling. Same filtering as `GET /v1/events`
+  ([docs/events-feed.md](docs/events-feed.md#over-mcp)). Service authoring (`edit_services`): `get_service`,
   `create_service`, `update_service`, `delete_service`, `secret_request` and
   `approval_request`.
   Management (gated by the matching capability): `update_space` /

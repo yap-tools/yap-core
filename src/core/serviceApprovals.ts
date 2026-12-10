@@ -45,6 +45,7 @@ import { signToken } from "../crypto.js";
 import { getBundleContext, hasBundleCapability, requireBundleCapability } from "./bundles.js";
 import type { DriverDefinition } from "./drivers/types.js";
 import { forbidden, invalid, unauthorized, YapError } from "./errors.js";
+import { transact } from "./events.js";
 import { SCOPED_KEY_LOGIN_REFUSED } from "./keys.js";
 import { loginOptions, type LoginOptions } from "./oidc.js";
 import { identifyPerson, loginRefusedMessage, type KeyLoginRefusalWords } from "./personLogin.js";
@@ -396,7 +397,10 @@ export async function decideApproval(
   }
   await requireWriteCapabilities(db, login.userId, def, ctx);
 
-  await db.transaction(function* (tx) {
+  // Logged as an update of the service's `approved` field, made over HTTP by
+  // the person who logged in on the page.
+  const origin = { source: "rest", actorUserId: login.userId } as const;
+  await transact(db, function* (tx, record) {
     const claimed: unknown[] = yield tx
       .update(serviceApprovals)
       .set({ usedAt, decision: "approved", decidedBy: login.userId })
@@ -414,6 +418,7 @@ export async function decideApproval(
     if (written.length === 0) {
       throw new YapError("conflict", "the service changed while this page was open: reload it and check it again");
     }
-  });
+    record({ kind: "service", op: "update", entityId: row.id, bundleId: row.bundleId, spaceId: ctx.space.id, fields: ["approved"] });
+  }, { origin });
   return { decision: "approved", service: { id: row.id, name: row.name } };
 }

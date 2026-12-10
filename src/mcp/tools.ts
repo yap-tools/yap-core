@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import type { YapConfig } from "../config.js";
 import { runWithScope } from "../core/authScope.js";
+import { runWithOrigin } from "../core/events.js";
 import {
   DATATYPES,
   getBundleContext,
@@ -125,11 +126,11 @@ function widgetCspDomains(config: YapConfig): string[] {
 }
 
 export function registerMcpTools(server: YapServer): void {
-  const { mcp, db, config, blob, logger, registry, scheduler, build } = server;
+  const { mcp, db, config, blob, logger, registry, scheduler, build, events } = server;
   // `logger` rides along for the runs layer: a failed run's detail belongs in
   // the server log, since the row an agent reads keeps only the flat message.
   // `scheduler` for schedule edits, which re-arm it.
-  const env = { db, config, blob, logger, registry, scheduler, baseUrl: config.baseUrl };
+  const env = { db, config, blob, logger, registry, scheduler, events, baseUrl: config.baseUrl };
 
   // Every tool executes inside the session's scope context (if the session
   // authenticated with an OAuth token or a scoped access key) so capability
@@ -140,7 +141,9 @@ export function registerMcpTools(server: YapServer): void {
       ...tool,
       execute: async (args, ctx) => {
         const scopedAuth = ctx.session?.scopedAuth;
-        const run = () => tool.execute(args, ctx);
+        // Changes a tool makes are logged as MCP's, by the session's user.
+        const origin = { source: "mcp", actorUserId: ctx.session?.userId ?? null } as const;
+        const run = () => runWithOrigin(origin, () => tool.execute(args, ctx));
         try {
           return await (scopedAuth ? runWithScope(scopedAuth, run) : run());
         } catch (err) {

@@ -65,6 +65,8 @@ export interface Db {
   snapshotRead<T>(fn: (read: (table: string) => Promise<Record<string, unknown>[]>) => Promise<T>): Promise<T>;
   /** Drop every data table plus migration bookkeeping (restore --force). */
   dropAllTables(): Promise<void>;
+  /** Postgres: the connection string, for a connection of the caller's own (the event feed's LISTEN). */
+  url?: string;
   close(): Promise<void>;
 }
 
@@ -299,6 +301,7 @@ export async function createDb(
 
   return guarded({
     dialect: "pg",
+    url: config.url,
     client: client as unknown as DbClient,
     tables: pgSchema as unknown as Tables,
     transaction: (fn) =>
@@ -346,6 +349,11 @@ export async function createDb(
             chunk.flatMap((r) => cols.map((c) => r[c])) as unknown[],
           );
         }
+        // Rows keep their ids, so a serial id's sequence (the change log's)
+        // is moved past the highest one, or the next insert would collide.
+        const serial = await conn.query("SELECT pg_get_serial_sequence($1, 'id') AS seq", [table]);
+        const seq = (serial.rows[0] as { seq: string | null } | undefined)?.seq;
+        if (seq) await conn.query(`SELECT setval($1, (SELECT max(id) FROM ${quoteIdent(table)}))`, [seq]);
         await conn.query("COMMIT");
       } catch (err) {
         await conn.query("ROLLBACK").catch(() => {});

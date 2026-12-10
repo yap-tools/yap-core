@@ -46,6 +46,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { OidcProviderConfig, YapConfig } from "../config.js";
 import { decryptSecret, encryptSecret, generateSecret, hashKey } from "../crypto.js";
 import { isUniqueViolation, type Db } from "../db/index.js";
+import { transact } from "./events.js";
 import { createUser, findUserByEmail, revokeKeyBackedGrants, USERS_EMAIL_INDEX } from "./users.js";
 import { newId, nowIso } from "./util.js";
 
@@ -512,7 +513,12 @@ async function resolvePerson(
     // Nothing was published, so this user goes. A concurrent first login of
     // the same person won the identity: theirs stands. Or another user took
     // the address meanwhile.
-    await db.client.delete(users).where(eq(users.id, created.user.id));
+    // Its personal space goes with it (FK cascade): announce that, since
+    // createUser announced the space.
+    await transact(db, function* (tx, record) {
+      yield tx.delete(users).where(eq(users.id, created.user.id));
+      record({ kind: "space", op: "delete", entityId: created.personalSpaceId, bundleId: null, spaceId: created.personalSpaceId });
+    });
     const winner = await linkedUser(db, issuer, subject);
     if (winner) return winner;
     if (isUniqueViolation(err, USERS_EMAIL_INDEX)) throw new OidcLoginError(EMAIL_IN_USE);

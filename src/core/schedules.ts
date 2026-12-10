@@ -45,6 +45,7 @@ import type { Db } from "../db/index.js";
 import { getBundleContext, requireBundleCapability } from "./bundles.js";
 import type { DriverRegistry } from "./drivers/registry.js";
 import { forbidden, invalid, notFound } from "./errors.js";
+import { logged } from "./events.js";
 import { prepareRun, requireRunServicesOn, resolveServiceRow } from "./runs.js";
 import { newId, nowIso } from "./util.js";
 
@@ -277,7 +278,12 @@ export async function createSchedule(
     createdAt: now,
     updatedAt: now,
   };
-  await env.db.client.insert(env.db.tables.schedules).values(row);
+  await logged(env.db, (tx) => tx.insert(env.db.tables.schedules).values(row), {
+    kind: "schedule",
+    op: "create",
+    entityId: row.id,
+    bundleId,
+  });
   await env.scheduler?.reload(row.id);
   return toScheduleInfo(row);
 }
@@ -344,7 +350,13 @@ export async function updateSchedule(
   }
 
   const { schedules } = env.db.tables;
-  await env.db.client.update(schedules).set(changes).where(eq(schedules.id, scheduleId));
+  await logged(env.db, (tx) => tx.update(schedules).set(changes).where(eq(schedules.id, scheduleId)), {
+    kind: "schedule",
+    op: "update",
+    entityId: scheduleId,
+    bundleId: row.bundleId,
+    fields: changedScheduleFields(changes),
+  });
   await env.scheduler?.reload(scheduleId);
   return toScheduleInfo({ ...row, ...changes });
 }
@@ -353,6 +365,16 @@ export async function deleteSchedule(env: ScheduleEnv, userId: string, scheduleI
   const row = await getRow(env.db, scheduleId);
   await requireRunServicesOn(env.db, userId, row.bundleId, () => notFound("schedule", scheduleId));
   const { schedules } = env.db.tables;
-  await env.db.client.delete(schedules).where(eq(schedules.id, scheduleId));
+  await logged(env.db, (tx) => tx.delete(schedules).where(eq(schedules.id, scheduleId)), {
+    kind: "schedule",
+    op: "delete",
+    entityId: scheduleId,
+    bundleId: row.bundleId,
+  });
   await env.scheduler?.reload(scheduleId);
+}
+
+/** The fields of a schedule a write changes, as ScheduleInfo names them (the bookkeeping `updatedAt` left out). */
+export function changedScheduleFields(changes: Partial<ScheduleRow>): string[] {
+  return Object.keys(changes).filter((f) => f !== "updatedAt");
 }

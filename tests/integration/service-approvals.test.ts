@@ -23,6 +23,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { signToken } from "../../src/crypto.js";
+import { readEvents } from "../../src/core/events.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
 import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
@@ -216,6 +217,14 @@ describeEachAdapter("service approvals", (adapter) => {
       const ok = await decide(page, { decision: "approve", access_key: aliceKey });
       expect(ok.status, JSON.stringify(ok.body)).toBe(200);
       expect(ok.body).toMatchObject({ decision: "approved", service: { name: "notify" } });
+      // The change log has it as an update of `approved`, by the person who logged in on the page.
+      const serviceId = (await one(aliceMcp, "get_service", { id: "notify" })).result.id as string;
+      const approvals = (await readEvents(app.db, { filter: { bundleIds: [bundleId] }, limit: 1000 })).filter(
+        (e) => e.entityId === serviceId && e.fields?.includes("approved"),
+      );
+      expect(approvals).toEqual([
+        expect.objectContaining({ kind: "service", op: "update", fields: ["approved"], source: "rest", actorUserId: aliceId }),
+      ]);
       // One decision per page.
       expect((await decide(page, { decision: "approve", access_key: aliceKey })).status).toBe(409);
     });

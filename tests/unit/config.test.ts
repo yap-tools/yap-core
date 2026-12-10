@@ -100,6 +100,37 @@ describe("loadConfig", () => {
   });
 });
 
+describe("change log config", () => {
+  it("keeps events 7 days by default; 0 keeps them forever; any whole number of days is taken", () => {
+    expect(loadConfig(base).eventRetentionDays).toBe(7);
+    expect(loadConfig({ ...base, YAP_EVENT_RETENTION_DAYS: "0" }).eventRetentionDays).toBe(0);
+    expect(loadConfig({ ...base, YAP_EVENT_RETENTION_DAYS: "1" }).eventRetentionDays).toBe(1);
+    expect(loadConfig({ ...base, YAP_EVENT_RETENTION_DAYS: "365" }).eventRetentionDays).toBe(365);
+  });
+
+  it("refuses a negative, fractional, non-numeric or out-of-range retention", () => {
+    for (const value of ["-1", "1.5", "week", "7d", "36501"]) {
+      expect(() => loadConfig({ ...base, YAP_EVENT_RETENTION_DAYS: value }), value).toThrow(ConfigError);
+    }
+  });
+});
+
+describe("event feed config", () => {
+  it("allows 500 connections, 20 per user, by default; takes positive whole numbers", () => {
+    const config = loadConfig(base);
+    expect([config.eventsMaxConnections, config.eventsMaxPerUser]).toEqual([500, 20]);
+    const set = loadConfig({ ...base, YAP_EVENTS_MAX_CONNECTIONS: "50", YAP_EVENTS_MAX_PER_USER: "2" });
+    expect([set.eventsMaxConnections, set.eventsMaxPerUser]).toEqual([50, 2]);
+  });
+
+  it("refuses zero, negative or non-numeric limits", () => {
+    for (const value of ["0", "-1", "many"]) {
+      expect(() => loadConfig({ ...base, YAP_EVENTS_MAX_CONNECTIONS: value }), value).toThrow(ConfigError);
+      expect(() => loadConfig({ ...base, YAP_EVENTS_MAX_PER_USER: value }), value).toThrow(ConfigError);
+    }
+  });
+});
+
 describe("run config", () => {
   it("defaults: 25s wait cap, no timeout cap, 7-day retention", () => {
     const config = loadConfig(base);

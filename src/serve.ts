@@ -7,6 +7,7 @@ import { ConfigError, loadConfig, type YapConfig } from "./config.js";
 import { DriverLoadError, loadExternalDrivers } from "./core/drivers/load.js";
 import { upgradeLinkTargets } from "./core/linkTargets.js";
 import { sweepOrphans } from "./core/files.js";
+import { pruneEvents } from "./core/events.js";
 import { pruneRuns, recoverInterruptedRuns } from "./core/runs.js";
 import { backfillServiceConfigs } from "./core/serviceConfig.js";
 import { createDb } from "./db/index.js";
@@ -177,8 +178,12 @@ export async function serve(): Promise<void> {
   // Run retention rides the sweep cadence rather than adding a knob of its
   // own: both are lazy background housekeeping, and the window that matters
   // (YAP_RUN_RETENTION_DAYS) is measured in days.
+  // The change log's retention (YAP_EVENT_RETENTION_DAYS) rides the same
+  // interval; pruneEvents deletes in batches, so a large backlog never holds
+  // the write lock for long.
   const runPruner = setInterval(() => {
     pruneRuns(db, config.runRetentionDays).catch((err) => logger.error("run retention sweep failed", err));
+    pruneEvents(db, config.eventRetentionDays).catch((err) => logger.error("change log retention sweep failed", err));
   }, config.orphanSweepIntervalMs);
   runPruner.unref();
 

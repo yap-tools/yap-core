@@ -19,6 +19,7 @@ import {
 } from "./accountCapabilities.js";
 import { currentKeyScope, type KeyScope } from "./authScope.js";
 import { invalid, notFound, YapError } from "./errors.js";
+import { signalGrantsChanged, transact } from "./events.js";
 import { keyCreationRefused, keyRefusal, type KeyLoginConfig } from "./keyLogin.js";
 import { clampLimit, decodeCursor, toPage, type Page } from "./pagination.js";
 import { newId, nowIso } from "./util.js";
@@ -216,7 +217,7 @@ export async function createUser(
   // A repeated create (its externalId already names a user) stops at that
   // index's DO NOTHING on both dialects, so its email is never checked: the
   // read ignores it. Only a new user's address can be refused.
-  return withEmailConflict(db, email, () => db.transaction(function* (tx) {
+  return withEmailConflict(db, email, () => transact(db, function* (tx, record) {
     // The unique index decides races: a concurrent create with the same
     // externalId either waits for this transaction or inserts nothing. The
     // loop covers the user it lost to being deleted before it could be read.
@@ -258,6 +259,8 @@ export async function createUser(
         createdAt: now,
         updatedAt: now,
       });
+      // The user is not logged (users are not bundle content); their space is.
+      record({ kind: "space", op: "create", entityId: personalSpaceId, bundleId: null, spaceId: personalSpaceId });
 
       if (!mintKey) return { created: true, user, personalSpaceId };
 
@@ -400,11 +403,14 @@ export async function deleteUser(db: Db, userId: string, blob: BlobStore): Promi
     }
   }
 
-  await db.client.delete(users).where(eq(users.id, userId)); // cascades spaces, bundles, files, grantee grants
-
-  const resourceIds = [...spaceIds, ...bundleIds];
-  if (resourceIds.length > 0) {
-    await db.client.delete(grants).where(inArray(grants.resourceId, resourceIds));
-  }
+  // One transaction, logging one delete per space the user owned (nothing
+  // under them, as for any space delete).
+  await transact(db, function* (tx, record) {
+    yield tx.delete(users).where(eq(users.id, userId)); // cascades spaces, bundles, files, grantee grants
+    const resourceIds = [...spaceIds, ...bundleIds];
+    if (resourceIds.length > 0) yield tx.delete(grants).where(inArray(grants.resourceId, resourceIds));
+    record(...spaceIds.map((id) => ({ kind: "space" as const, op: "delete" as const, entityId: id, bundleId: null, spaceId: id })));
+  });
+  signalGrantsChanged(db);
   for (const key of storageKeys) await blob.delete(key);
 }

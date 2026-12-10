@@ -23,7 +23,10 @@
  *    schedule stays on: the next tick may well succeed.
  *
  * The scheduler writes only the columns it owns (`last_*`, and `enabled` on a
- * capability loss), so an edit landing mid-tick is never overwritten.
+ * capability loss), so an edit landing mid-tick is never overwritten. Each of
+ * those writes is a schedule `update` in the change log, and everything a tick
+ * changes (the run it starts included) is logged with source `schedule`, as
+ * the schedule's owner (core/events.ts).
  *
  * Every fire runs outside any request's scope (`runOutsideScope`): jobs are
  * armed while a schedule edit is being handled, and a timer inherits the async
@@ -43,8 +46,9 @@ import type { YapLogger } from "../logger.js";
 import { runOutsideScope } from "./authScope.js";
 import { getBundleContext, requireBundleCapability } from "./bundles.js";
 import { YapError } from "./errors.js";
+import { runWithOrigin, transact, type ChangeOrigin } from "./events.js";
 import { IN_FLIGHT, runService, type RunEnv } from "./runs.js";
-import { cronOptions, type ScheduleReloader, type ScheduleRow } from "./schedules.js";
+import { changedScheduleFields, cronOptions, type ScheduleReloader, type ScheduleRow } from "./schedules.js";
 import { nowIso } from "./util.js";
 
 export type FireOutcome =
@@ -72,6 +76,9 @@ interface Armed {
   key: string;
 }
 
+/** The scheduler acting for itself (before a row is read, or disabling one), as nobody in particular. */
+const SCHEDULER: ChangeOrigin = { source: "schedule", actorUserId: null };
+
 export function createScheduler(env: RunEnv & { logger?: YapLogger }): Scheduler {
   const { db } = env;
   const { schedules, runs } = db.tables;
@@ -82,8 +89,19 @@ export function createScheduler(env: RunEnv & { logger?: YapLogger }): Scheduler
   // the row it is about, so the last one for a schedule always wins.
   let queue: Promise<void> = Promise.resolve();
 
+  /** Writes the scheduler's own columns, logged as a schedule update. A row
+   *  deleted under the tick takes no write and gets no event. */
   const setRow = (id: string, values: Partial<ScheduleRow>) =>
-    db.client.update(schedules).set(values).where(eq(schedules.id, id));
+    transact(db, function* (tx, record) {
+      const written: { bundleId: string }[] = yield tx
+        .update(schedules)
+        .set(values)
+        .where(eq(schedules.id, id))
+        .returning({ bundleId: schedules.bundleId });
+      for (const { bundleId } of written) {
+        record({ kind: "schedule", op: "update", entityId: id, bundleId, fields: changedScheduleFields(values) });
+      }
+    });
 
   /** Stops the schedule's job — only `job` if given, so a stale tick cannot
    *  stop the job a newer reload armed in its place. */
@@ -106,6 +124,11 @@ export function createScheduler(env: RunEnv & { logger?: YapLogger }): Scheduler
       return { kind: "disabled" };
     }
 
+    // Everything this tick changes is the schedule's doing, as its owner.
+    return runWithOrigin({ source: "schedule", actorUserId: row.ownerId }, () => fireRow(id, row, job));
+  }
+
+  async function fireRow(id: string, row: ScheduleRow, job?: Cron): Promise<FireOutcome> {
     const now = nowIso();
     if (row.lastRunId) {
       const last = await db.client.select({ status: runs.status }).from(runs).where(eq(runs.id, row.lastRunId));
@@ -121,7 +144,8 @@ export function createScheduler(env: RunEnv & { logger?: YapLogger }): Scheduler
     } catch (err) {
       if (err instanceof YapError && (err.code === "forbidden" || err.code === "not_found")) {
         const reason = `disabled ${now}: the owner no longer holds run_services on this bundle`;
-        await setRow(id, { enabled: 0, lastError: reason });
+        // The scheduler's own decision, not the owner's: logged with no actor.
+        await runWithOrigin(SCHEDULER, () => setRow(id, { enabled: 0, lastError: reason }));
         disarm(id, job);
         env.logger?.warn(`schedule ${id} ${reason}`);
         return { kind: "capability_lost", reason };
@@ -151,9 +175,11 @@ export function createScheduler(env: RunEnv & { logger?: YapLogger }): Scheduler
   }
 
   function fire(id: string, job?: Cron): Promise<FireOutcome> {
-    return runOutsideScope(async () => {
+    return runOutsideScope(() => runWithOrigin(SCHEDULER, async () => {
       if (firing.has(id)) {
-        await setRow(id, { lastSkippedAt: nowIso() });
+        // Logged as the owner's, like the rest of a tick.
+        const [owner] = await db.client.select({ id: schedules.ownerId }).from(schedules).where(eq(schedules.id, id));
+        if (owner) await runWithOrigin({ source: "schedule", actorUserId: owner.id }, () => setRow(id, { lastSkippedAt: nowIso() }));
         return { kind: "skipped" } as const;
       }
       firing.add(id);
@@ -162,7 +188,7 @@ export function createScheduler(env: RunEnv & { logger?: YapLogger }): Scheduler
       } finally {
         firing.delete(id);
       }
-    });
+    }));
   }
 
   function arm(row: ScheduleRow): void {

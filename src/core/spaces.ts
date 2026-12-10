@@ -15,6 +15,7 @@ import { requireAccountCapability } from "./accountCapabilities.js";
 import { assertCanCreateSpaces } from "./authScope.js";
 import { KNOWN_CAPABILITIES, effectiveCapabilities, hasAnyCapability, requireCapability, type SpaceRef } from "./capabilities.js";
 import { invalid, notFound } from "./errors.js";
+import { logged, signalGrantsChanged, transact } from "./events.js";
 import { clampLimit, decodeCursor, toPage, type Page } from "./pagination.js";
 import { newId, nowIso } from "./util.js";
 
@@ -59,8 +60,9 @@ export async function createSpace(
   };
   // The space and its owner's grants are one transaction: either both land
   // or neither does.
-  await db.transaction(function* (tx) {
+  await transact(db, function* (tx, record) {
     yield tx.insert(spaces).values(space);
+    record({ kind: "space", op: "create", entityId: space.id, bundleId: null, spaceId: space.id });
     yield tx.insert(grants).values(
       KNOWN_CAPABILITIES.map((capability) => ({
         id: newId(),
@@ -73,6 +75,7 @@ export async function createSpace(
       })),
     );
   });
+  signalGrantsChanged(db);
   return space;
 }
 
@@ -190,7 +193,14 @@ export async function updateSpace(
     ...(patch.context !== undefined ? { context: patch.context } : {}),
     updatedAt: nowIso(),
   };
-  await db.client.update(spaces).set(updated).where(eq(spaces.id, spaceId));
+  await logged(db, (tx) => tx.update(spaces).set(updated).where(eq(spaces.id, spaceId)), {
+    kind: "space",
+    op: "update",
+    entityId: spaceId,
+    bundleId: null,
+    spaceId,
+    fields: (["name", "description", "keywords", "context"] as const).filter((f) => patch[f] !== undefined),
+  });
   return getSpaceRow(db, spaceId);
 }
 
@@ -206,8 +216,9 @@ export async function deleteSpace(
   await requireCapability(db, userId, "manage_space", { space: toSpaceRef(space) });
   const { spaces, grants, bundles, files } = db.tables;
   // The database side is one transaction; the blob deletes run after commit,
-  // because a rollback cannot bring a blob back.
-  const storageKeys = await db.transaction(function* (tx) {
+  // because a rollback cannot bring a blob back. One event, for the space:
+  // its bundles and everything in them go unannounced.
+  const storageKeys = await transact(db, function* (tx, record) {
     // Grant rows reference resources by id without FK (resource may be a
     // space or a bundle), so clean up explicitly — including rows on
     // cascaded bundles.
@@ -230,7 +241,9 @@ export async function deleteSpace(
         ),
       );
     }
+    record({ kind: "space", op: "delete", entityId: spaceId, bundleId: null, spaceId });
     return fileRows.map((r) => r.storageKey);
   });
+  signalGrantsChanged(db);
   await deleteBlobsAfterCommit(blob, storageKeys, logger);
 }

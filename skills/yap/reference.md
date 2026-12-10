@@ -131,6 +131,13 @@ Service egress (the `http` driver, or any driver declaring `egress: true`) denie
 
 `load_bundle` likewise returns both `services` and a legacy `hooks` projection (http-driver services only). MCP: `run_service`/`get_run`/`list_runs` (and the schedule tools) are current; `fire_hook` is the deprecated alias. A few error strings changed under these compatible surfaces: a missing hook/service 404s as `service <id> not found` (was `hook <id> not found`); the SSRF guard says "service destination…" (was "hook destination…"); an unlisted call parameter says `unknown parameter "…"`.
 
+### Change log: live feed
+| Method & path | Notes |
+|---|---|
+| `GET /v1/events` | `?space=` / `?bundle=` (repeatable, at least one, at most 100), `kinds=item,doc,…`, `after=<event id>` (the `Last-Event-ID` header wins). `Accept: text/event-stream`: Server-Sent Events, a replay after the cursor then live; `change` events (`id:` = the event id), `ready` (no cursor: `{cursor}` = the head), `reset` (cursor pruned: `{oldestId, cursor}`, then closes; reload in full), `reauth` (credential revoked or expired; then closes), `: ping` every 25 s. Otherwise one JSON answer `{events, next}`, waiting up to `wait` ms (max 25000) for an event; send `next` back as `after`. Filtered per caller: `item` needs `read_items`, `file` `read_files`, `run` `run_services`, other kinds any capability on the bundle, `space` any on the space; token and key scopes apply. An unreadable space or bundle is 404; beyond `YAP_EVENTS_MAX_CONNECTIONS` / `YAP_EVENTS_MAX_PER_USER`, 429. Events carry ids and field names, never values. See `docs/events-feed.md` |
+
+**Change log over MCP** (second-tier `call` tools on a bundle, or on the space without `bundle_id`): `list_events` `{after?, kinds?, entity?, limit?}` reads the log after a cursor; `wait_events` takes the same plus `wait_ms` (default and cap `YAP_RUN_WAIT_CAP_MS`) and returns at the first matching event. Both answer `{events, next}` (send `next` back as `after`; no `after` starts from now, with no events) or `{reset: true, oldest}` when the cursor is older than what is kept (restart from `oldest - 1`). `limit` is 1–500 (default 100). Filtered exactly as `GET /v1/events`. To wait for a run: `list_events` for a cursor, start the run, then `wait_events` with `kinds: ["run"]`, `entity` the run id and that cursor, until `status` is `succeeded` or `failed`.
+
 ### Users, keys, OAuth (operator lane)
 | Method & path | Notes |
 |---|---|
@@ -257,5 +264,8 @@ A failure leaves stdout empty. With `--json` it prints one line on stderr, `{"er
 | `YAP_RUN_WAIT_CAP_MS` | 25000 | ceiling on a caller's `wait_ms` when starting a run |
 | `YAP_RUN_TIMEOUT_CAP_MS` | unset (uncapped) | operator ceiling on any driver action's own timeout |
 | `YAP_RUN_RETENTION_DAYS` | 7 | terminal runs older than this are pruned |
+| `YAP_EVENT_RETENTION_DAYS` | 7 | change-log events older than this are pruned; `0` keeps them forever |
+| `YAP_EVENTS_MAX_CONNECTIONS` | 500 | open event-feed connections (`GET /v1/events`) per process; beyond it, 429 |
+| `YAP_EVENTS_MAX_PER_USER` | 20 | open event-feed connections one user may hold per process; beyond it, 429 |
 | `YAP_DRIVERS_DIR` | `./drivers` | installed service drivers, one package folder each; loaded at startup |
 | `YAP_ENV_FILE` | — | explicit env-file path (real env vars always win) |

@@ -24,6 +24,7 @@ import {
 } from "./bundles.js";
 import { DATE_INPUT_HINT, DAY_INPUT_HINT, parseDateInput, parseDayInput } from "./dates.js";
 import { invalid, notFound } from "./errors.js";
+import { transact } from "./events.js";
 import { guardDatePrecision, type Property } from "./itemTypes.js";
 import { clampLimit, decodeCursor, toPage, type Page } from "./pagination.js";
 import {
@@ -653,7 +654,7 @@ export async function createItemsUnchecked(
   const { items, itemValues } = db.tables;
   const now = nowIso();
   const written = new Set(normalized.flat().map((r) => r.propertyId));
-  const created = await db.transaction(function* (tx) {
+  const created = await transact(db, function* (tx, record) {
     yield* guardDatePrecision(db, tx, props.filter((p) => written.has(p.id)));
     const created: { id: string; createdAt: string; updatedAt: string }[] = [];
     for (const rows of normalized) {
@@ -665,6 +666,7 @@ export async function createItemsUnchecked(
         );
       }
       created.push(item);
+      record({ kind: "item", op: "create", entityId: item.id, bundleId, itemTypeId: itemType.id });
     }
     return created;
   });
@@ -841,7 +843,7 @@ export async function updateItemsUnchecked(
   // The whole batch is one transaction, so a failed insert never leaves a
   // value deleted and an item half-updated: either every plan lands or none.
   const now = nowIso();
-  await db.transaction(function* (tx) {
+  await transact(db, function* (tx, record) {
     yield* guardDatePrecision(db, tx, plans.flatMap((plan) => plan.ops.map((op) => op.prop)));
     for (const plan of plans) {
       for (const op of plan.ops) {
@@ -861,6 +863,16 @@ export async function updateItemsUnchecked(
         }
       }
       yield tx.update(items).set({ updatedAt: now }).where(eq(items.id, plan.itemId));
+    }
+    // One event per item, even when the batch names an item twice.
+    const changed = new Map<string, Set<string>>();
+    for (const plan of plans) {
+      const fields = changed.get(plan.itemId) ?? new Set<string>();
+      for (const op of plan.ops) fields.add(op.prop.name);
+      changed.set(plan.itemId, fields);
+    }
+    for (const [itemId, fields] of changed) {
+      record({ kind: "item", op: "update", entityId: itemId, bundleId, itemTypeId: byId.get(itemId)!.itemTypeId, fields: [...fields] });
     }
   });
 
@@ -882,14 +894,20 @@ export async function deleteItems(db: Db, userId: string, bundleId: string, ids:
   await requireBundleCapability(db, userId, "edit_items", ctx);
   if (!Array.isArray(ids) || ids.length === 0) throw invalid("ids must be a non-empty array");
   const { items } = db.tables;
-  const existing = await db.client
-    .select({ id: items.id })
-    .from(items)
-    .where(and(eq(items.bundleId, bundleId), inArray(items.id, ids)));
-  if (existing.length > 0) {
-    await db.client.delete(items).where(inArray(items.id, existing.map((r) => r.id)));
-  }
-  return existing.length;
+  // One transaction with its events. A batch naming an item twice, or one
+  // already gone, counts it once.
+  // The events name the rows the DELETE itself removed, so two deletes of
+  // the same item racing on Postgres log it once.
+  return transact(db, function* (tx, record) {
+    const deleted: { id: string; itemTypeId: string }[] = yield tx
+      .delete(items)
+      .where(and(eq(items.bundleId, bundleId), inArray(items.id, ids)))
+      .returning({ id: items.id, itemTypeId: items.itemTypeId });
+    record(
+      ...deleted.map((r) => ({ kind: "item" as const, op: "delete" as const, entityId: r.id, bundleId, itemTypeId: r.itemTypeId })),
+    );
+    return deleted.length;
+  });
 }
 
 // ---- Query ------------------------------------------------------------------

@@ -3,7 +3,9 @@
  * identical; only the dialect-specific column builders differ. Both schemas
  * stay within the SQLite∩Postgres subset: text, integer, plain indexes, and
  * one expression index on `substr`, which both dialects support (see
- * valueIndex.ts).
+ * valueIndex.ts). The one exception is the change log (`events`): an
+ * autoincrementing integer id here, a bigserial there, and a Postgres-only
+ * `xid` column that only core/events.ts reads, in raw SQL.
  *
  * Portability conventions:
  * - ids: uuid strings
@@ -524,4 +526,35 @@ export const userDocs = sqliteTable(
     updatedAt: text("updated_at").notNull(),
   },
   (t) => [uniqueIndex("user_docs_user_name_idx").on(t.userId, t.name)],
+);
+
+/**
+ * The change log (core/events.ts): one row per change to bundle content and
+ * the spaces and bundles that hold it, written in the same transaction as the
+ * change. Rows carry ids and names only, never values; a reader refetches
+ * through the normal API. No foreign keys: an event outlives what it names.
+ * The integer id is the cursor; AUTOINCREMENT keeps a pruned or rolled-back id
+ * from ever being handed out again.
+ */
+export const events = sqliteTable(
+  "events",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    at: text("at").notNull(),
+    spaceId: text("space_id").notNull(),
+    bundleId: text("bundle_id"), // null for space-level events
+    kind: text("kind").notNull(), // 'item' | 'file' | 'doc' | 'item_type' | 'service' | 'schedule' | 'run' | 'bundle' | 'space'
+    op: text("op").notNull(), // 'create' | 'update' | 'delete' | 'status'
+    entityId: text("entity_id").notNull(),
+    itemTypeId: text("item_type_id"), // items only
+    fields: text("fields"), // JSON array of changed field names, on updates
+    status: text("status"), // runs only: the run's new status
+    actorUserId: text("actor_user_id"), // null for the system
+    source: text("source").notNull(), // 'mcp' | 'rest' | 'schedule' | 'driver' | 'system'
+  },
+  (t) => [
+    index("events_bundle_id_idx").on(t.bundleId, t.id),
+    index("events_space_id_idx").on(t.spaceId, t.id),
+    index("events_at_idx").on(t.at),
+  ],
 );

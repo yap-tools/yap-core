@@ -26,6 +26,10 @@ import * as servicesCore from "../core/services.js";
 import * as spacesCore from "../core/spaces.js";
 import type { PropertyConfig } from "../core/propertyConfig.js";
 import { YapError } from "../core/errors.js";
+import { currentScope } from "../core/authScope.js";
+import { FeedSession, parseCursor, parseKinds, pollFeed, type EventHub, type FeedRequest } from "../core/eventFeed.js";
+import { DEFAULT_EVENT_LIMIT } from "../core/events.js";
+import { createLogger } from "../logger.js";
 
 /** A second-tier call targets either a bundle (the default) or its space. */
 export type TargetKind = "bundle" | "space";
@@ -43,6 +47,8 @@ export interface CallEnv {
   logger?: YapLogger;
   /** Re-armed by schedule edits; absent in bare in-process callers. */
   scheduler?: schedulesCore.ScheduleReloader;
+  /** The live feed's shared reader: what `list_events` and `wait_events` read through. */
+  events: EventHub;
   userId: string;
   /** Always the call's space. */
   spaceId: string;
@@ -179,6 +185,65 @@ function clampWaitMs(config: YapConfig, value: unknown): number | undefined {
   }
   return runsCore.clampRunWait(config, ms);
 }
+
+/** The most events one `list_events`/`wait_events` answer holds. */
+const MAX_EVENTS_PER_CALL = 500;
+
+/**
+ * The change log for one call: a bundle's events, or with no bundle all of the
+ * space's. Reads through the same session and poll as the HTTP feed
+ * (core/eventFeed.ts), so what a caller may see is decided in one place.
+ * `waitMs` 0 answers at once; more waits for the first matching event.
+ */
+async function readFeed(env: CallEnv, params: Record<string, unknown>, waitMs: number) {
+  const after = parseCursor(params.after, "after");
+  const rawLimit = params.limit ?? DEFAULT_EVENT_LIMIT;
+  const limit = Number(rawLimit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EVENTS_PER_CALL) {
+    throw new YapError("invalid_request", `limit must be a whole number from 1 to ${MAX_EVENTS_PER_CALL} (got ${JSON.stringify(rawLimit)})`);
+  }
+  const rawKinds = params.kinds;
+  const kindList = rawKinds === undefined || rawKinds === null ? null
+    : typeof rawKinds === "string" ? rawKinds.split(",")
+    : Array.isArray(rawKinds) ? rawKinds.map(String)
+    : null;
+  if (rawKinds !== undefined && rawKinds !== null && kindList === null) {
+    throw new YapError("invalid_request", "kinds must be an array of event kinds or a comma-separated string");
+  }
+  if (params.entity !== undefined && params.entity !== null && typeof params.entity !== "string") {
+    throw new YapError("invalid_request", "entity must be an id (a string)");
+  }
+  const request: FeedRequest = {
+    spaceIds: env.bundleId ? [] : [env.spaceId],
+    bundleIds: env.bundleId ? [env.bundleId] : [],
+    kinds: kindList ? parseKinds(kindList) : null,
+    entityId: (params.entity as string | null | undefined) || null,
+  };
+  // Counts against the instance's feed limits, as a waiting HTTP long-poll does.
+  const release = env.events.admit(env.userId);
+  try {
+    const session = await FeedSession.open(env.events, env.db, {
+      userId: env.userId,
+      scope: currentScope(),
+      request,
+      after,
+      logger: env.logger ?? createLogger(),
+    });
+    try {
+      const answer = await pollFeed(session, { after, waitMs, limit });
+      return answer.reset ? { reset: true, oldest: answer.oldestId } : { events: answer.events, next: answer.next };
+    } finally {
+      session.close("done");
+    }
+  } finally {
+    release();
+  }
+}
+
+const EVENTS_PARAMS = { after: {}, kinds: {}, entity: {}, limit: {} };
+
+const EVENTS_DOC =
+  "The change log: what changed, never the new values. An event is {id, at, spaceId, bundleId, kind, op, entityId, itemTypeId, fields, status, actorUserId, source}: kind is item|file|doc|item_type|service|schedule|run|bundle|space, op is create|update|delete|status, entityId says which one, fields (item/doc updates) names the properties that changed, status (runs) is the run's new status. Refetch the data with the normal tools (get_items, get_doc, get_run…). Events are kept for YAP_EVENT_RETENTION_DAYS (7 by default). Call it on a bundle (bundle_id) for that bundle's events, or without bundle_id for every bundle of the space plus the space's own. You get only the events you could read through the normal tools (item events need read_items, file events read_files, run events run_services, the rest any capability on the bundle); a bundle you cannot read is a not_found. Params: after — the cursor, the `next` of your last answer (leave out to start from now: you get no events, just a `next`); kinds — array of kinds to keep (default all); entity — only events about this id; limit — events per answer, 1–" + MAX_EVENTS_PER_CALL + " (default " + DEFAULT_EVENT_LIMIT + "). Returns {events, next}: always pass `next` back as `after`, not the last event's id, as `next` can move past events you may not see. If `after` is older than the oldest event kept it returns {reset: true, oldest}: you missed events, so reload what you track with the normal tools and start again from `after: oldest - 1`.";
 
 /** The single canonical `capabilities` param accepts a scalar or an array — normalized here; core rejects an empty list. */
 function toCapabilityList(value: unknown): string[] {
@@ -450,6 +515,24 @@ export const secondTier: Record<string, SecondTierTool> = {
         cursor: params.cursor as string | undefined,
         limit: params.limit as number | undefined,
       }),
+    }),
+  },
+  list_events: {
+    description: "Read the change log after a cursor, without waiting. " + EVENTS_DOC,
+    capability: "(per event: read_items, read_files, run_services or any capability on the bundle)",
+    params: EVENTS_PARAMS,
+    targets: ["bundle", "space"],
+    handler: async (env, params) => ({ result: await readFeed(env, params, 0) }),
+  },
+  wait_events: {
+    description:
+      "Wait for the next change instead of polling. Returns as soon as at least one matching event exists after the cursor, else after wait_ms with no events and the same `next`; call it again with that `next` in a loop. Params as list_events, plus wait_ms (default and maximum: the server's run wait cap, 25000 by default). To wait for a run to finish: take a cursor first (list_events with no params gives `next`), start the run, then call wait_events with kinds [\"run\"], entity the run id and that cursor as after; each answer's events have status (running, succeeded, failed), so loop until it is terminal. That is one call per status change instead of get_run polling; read the run itself with get_run. " +
+      EVENTS_DOC,
+    capability: "(per event: read_items, read_files, run_services or any capability on the bundle)",
+    params: { ...EVENTS_PARAMS, wait_ms: {} },
+    targets: ["bundle", "space"],
+    handler: async (env, params) => ({
+      result: await readFeed(env, params, clampWaitMs(env.config, params.wait_ms) ?? env.config.runWaitCapMs),
     }),
   },
   list_schedules: {

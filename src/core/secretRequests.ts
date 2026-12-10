@@ -50,6 +50,7 @@ import { getBundleContext, hasBundleCapability, requireBundleCapability } from "
 import { describeDestinations, type DestinationView } from "./serviceApprovals.js";
 import type { DriverDefinition } from "./drivers/types.js";
 import { forbidden, invalid, unauthorized, YapError } from "./errors.js";
+import { transact } from "./events.js";
 import { SCOPED_KEY_LOGIN_REFUSED } from "./keys.js";
 import { loginOptions, type LoginOptions } from "./oidc.js";
 import { identifyPerson, loginRefusedMessage, type KeyLoginRefusalWords } from "./personLogin.js";
@@ -406,7 +407,7 @@ export async function submitSecrets(
 
   const { secretRequests, services } = db.tables;
   const usedAt = nowIso();
-  await db.transaction(function* (tx) {
+  await transact(db, function* (tx, record) {
     // Expiry is checked again here, at the moment of use: the driver's online
     // check above can take a while, and a form must not outlive its time in it.
     const claimed: unknown[] = yield tx
@@ -429,6 +430,8 @@ export async function submitSecrets(
     if (written.length === 0) {
       throw new YapError("conflict", "the service changed while this form was open: submit it again");
     }
-  });
+    // Which secrets were set, never their values.
+    record({ kind: "service", op: "update", entityId: row.id, bundleId: request.bundleId, spaceId: ctx.space.id, fields: ["secrets"] });
+  }, { origin: { source: "rest", actorUserId: login.userId } });
   return { saved: true, paths: Object.keys(values).sort() };
 }

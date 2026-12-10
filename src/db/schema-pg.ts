@@ -1,10 +1,12 @@
 /**
  * Postgres schema. Twin of schema-sqlite.ts — table and column names must
- * stay identical; only the dialect-specific column builders differ. See
- * schema-sqlite.ts for the portability conventions.
+ * stay identical (except `events.xid`, which only Postgres has); only the
+ * dialect-specific column builders differ. See schema-sqlite.ts for the
+ * portability conventions.
  */
 import { valueIndexPrefix } from "./valueIndex.js";
-import { index, integer, pgTable, text, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { bigserial, customType, index, integer, pgTable, text, uniqueIndex } from "drizzle-orm/pg-core";
 
 export const users = pgTable(
   "users",
@@ -516,4 +518,37 @@ export const userDocs = pgTable(
     updatedAt: text("updated_at").notNull(),
   },
   (t) => [uniqueIndex("user_docs_user_name_idx").on(t.userId, t.name)],
+);
+
+/** Postgres's 64-bit transaction id; read back as text, never by the shared code. */
+const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
+
+/**
+ * The change log: see schema-sqlite.ts. Two columns differ. `id` is a
+ * bigserial. `xid` is the writing transaction's id, Postgres only, which
+ * readEvents (core/events.ts) compares with the oldest transaction still
+ * running, so a reader never passes an id whose writer has not committed yet.
+ */
+export const events = pgTable(
+  "events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    xid: xid8("xid").notNull().default(sql`pg_current_xact_id()`),
+    at: text("at").notNull(),
+    spaceId: text("space_id").notNull(),
+    bundleId: text("bundle_id"), // null for space-level events
+    kind: text("kind").notNull(), // 'item' | 'file' | 'doc' | 'item_type' | 'service' | 'schedule' | 'run' | 'bundle' | 'space'
+    op: text("op").notNull(), // 'create' | 'update' | 'delete' | 'status'
+    entityId: text("entity_id").notNull(),
+    itemTypeId: text("item_type_id"), // items only
+    fields: text("fields"), // JSON array of changed field names, on updates
+    status: text("status"), // runs only: the run's new status
+    actorUserId: text("actor_user_id"), // null for the system
+    source: text("source").notNull(), // 'mcp' | 'rest' | 'schedule' | 'driver' | 'system'
+  },
+  (t) => [
+    index("events_bundle_id_idx").on(t.bundleId, t.id),
+    index("events_space_id_idx").on(t.spaceId, t.id),
+    index("events_at_idx").on(t.at),
+  ],
 );

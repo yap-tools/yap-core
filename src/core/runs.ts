@@ -54,6 +54,7 @@ import { createEgress, type Egress } from "./drivers/egress.js";
 import type { DriverRegistry } from "./drivers/registry.js";
 import type { DriverDefinition, RunContext } from "./drivers/types.js";
 import { type ErrorCode, invalid, notFound, YapError } from "./errors.js";
+import { currentOrigin, logged, transact, type Change, type ChangeOrigin } from "./events.js";
 import { clampLimit, decodeCursor, toPage } from "./pagination.js";
 import {
   createBundleReader,
@@ -360,7 +361,18 @@ interface Job {
   /** The service's stored config columns; turned into the driver's config by
    *  `configForRun` once the run starts. */
   storedConfig: StoredConfigColumns;
+  /** Whoever started the run: its status changes are logged as theirs. */
+  origin: ChangeOrigin;
 }
+
+/** A run's status change, for the change log. */
+const statusChange = (job: Pick<Job, "runId" | "bundleId">, status: RunStatus): Change => ({
+  kind: "run",
+  op: "status",
+  entityId: job.runId,
+  bundleId: job.bundleId,
+  status,
+});
 
 /**
  * What `attempt` hands back. The success payload is already JSON *text*:
@@ -449,7 +461,11 @@ async function attempt(env: RunEnv, job: Job): Promise<Outcome> {
   let reader: ScopedBundleReader | null = null;
   let writer: ScopedBundleWriter | null = null;
   try {
-    await db.client.update(runs).set({ status: "running", startedAt: nowIso() }).where(eq(runs.id, job.runId));
+    await logged(
+      db,
+      (tx) => tx.update(runs).set({ status: "running", startedAt: nowIso() }).where(eq(runs.id, job.runId)),
+      statusChange(job, "running"),
+    );
     // The decrypted config exists only here, only in memory.
     // For a split service that is settings and secrets merged back into the
     // one object the driver always got (serviceConfig.ts).
@@ -575,17 +591,24 @@ async function execute(env: RunEnv, job: Job): Promise<void> {
   if (outcome.status === "failed") logFailure(env, job, outcome);
   const { runs } = env.db.tables;
   try {
-    await env.db.client
-      .update(runs)
-      .set({
-        status: outcome.status,
-        ...(outcome.status === "succeeded"
-          ? { result: outcome.result }
-          : { error: outcome.error, errorCode: outcome.errorCode }),
-        writes: JSON.stringify(outcome.writes),
-        finishedAt: nowIso(),
-      })
-      .where(eq(runs.id, job.runId));
+    await transact(
+      env.db,
+      function* (tx, record) {
+        yield tx
+          .update(runs)
+          .set({
+            status: outcome.status,
+            ...(outcome.status === "succeeded"
+              ? { result: outcome.result }
+              : { error: outcome.error, errorCode: outcome.errorCode }),
+            writes: JSON.stringify(outcome.writes),
+            finishedAt: nowIso(),
+          })
+          .where(eq(runs.id, job.runId));
+        record(statusChange(job, outcome.status));
+      },
+      { origin: job.origin },
+    );
   } catch {
     // Only a genuine write failure can land here now — the outcome was already
     // serialized inside `attempt`. The row is the only channel there is; if the
@@ -653,7 +676,8 @@ export async function runService(
 
   const runId = newId();
   const { runs } = db.tables;
-  await db.client.insert(runs).values({
+  const origin = currentOrigin();
+  const row = {
     id: runId,
     bundleId,
     serviceId: service.id,
@@ -669,6 +693,14 @@ export async function runService(
     userId,
     source: input.source,
     scheduleId: input.scheduleId ?? null,
+  };
+  await logged(db, (tx) => tx.insert(runs).values(row), {
+    kind: "run",
+    op: "create",
+    entityId: runId,
+    bundleId,
+    spaceId: bundleCtx.space.id,
+    status: "queued",
   });
 
   // Floating on purpose: the wait window must be honoured even for a run that
@@ -688,6 +720,7 @@ export async function runService(
       settings: service.settings,
       secretsEncrypted: service.secretsEncrypted,
     },
+    origin,
   }).catch(
     () => {
       // `execute` funnels everything into the row and does not reject; this is
@@ -795,16 +828,24 @@ export async function recoverInterruptedRuns(db: Db): Promise<number> {
   // UPDATE itself — no third statement, and no inferring the count from a
   // re-SELECT. A candidate missing from this list is one the status guard
   // skipped because it raced to a terminal state after the SELECT above.
-  const recovered = await db.client
-    .update(runs)
-    .set({
-      status: "failed",
-      error: "interrupted by server restart",
-      errorCode: "internal",
-      finishedAt: nowIso(),
-    })
-    .where(and(inArray(runs.id, strandedIds), inArray(runs.status, IN_FLIGHT)))
-    .returning({ id: runs.id });
+  const recovered = await transact(
+    db,
+    function* (tx, record) {
+      const rows: { id: string; bundleId: string }[] = yield tx
+        .update(runs)
+        .set({
+          status: "failed",
+          error: "interrupted by server restart",
+          errorCode: "internal",
+          finishedAt: nowIso(),
+        })
+        .where(and(inArray(runs.id, strandedIds), inArray(runs.status, IN_FLIGHT)))
+        .returning({ id: runs.id, bundleId: runs.bundleId });
+      record(...rows.map((r) => statusChange({ runId: r.id, bundleId: r.bundleId }, "failed")));
+      return rows;
+    },
+    { origin: { source: "system", actorUserId: null } },
+  );
   return recovered.length;
 }
 
