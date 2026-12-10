@@ -105,9 +105,8 @@ curl -fsSL https://github.com/yap-tools/yap-core/releases/latest/download/instal
 - It installs into the global npm prefix. When you cannot write there, it
   installs into `~/.local` instead, and prints the line to add to your shell
   profile if `~/.local/bin` is not on your `PATH`. It edits no profile itself.
-- Running it again upgrades the CLI. Instances are not touched; each moves with
-  `yap upgrade`.
-- `YAP_VERSION=v0.10.0` installs that release instead of the latest, and
+- `YAP_VERSION=v0.10.0` installs that release instead of the latest and pins
+  it, `YAP_REF=main` installs the edge build of main (below), and
   `YAP_INSTALL_PREFIX=<dir>` installs under that directory. Set them on the
   shell that runs the script: `curl … | YAP_VERSION=v0.10.0 bash`.
 
@@ -116,6 +115,40 @@ By hand, with npm alone:
 ```sh
 npm install -g https://github.com/yap-tools/yap-core/releases/latest/download/yap-cli.tgz
 ```
+
+### Keeping the CLI up to date
+
+The CLI updates itself; instances are not touched (each moves with
+`yap upgrade`):
+
+```sh
+yap self-update              # the newest build of what it tracks
+yap self-update --edge       # track main instead (also: --ref main)
+yap self-update --release    # back to the latest release
+yap self-update --version v0.10.0   # pin a release
+```
+
+It tracks the latest release unless told otherwise, and remembers the
+choice in its own build info. A pinned release stays pinned:
+`yap self-update` reinstalls the pin, `--release` unpins it. **Edge** is a
+rolling build of `main`: CI replaces the `edge` prerelease on every push to
+`main` that passes the tests. Only `main` has one: `--ref` names no other
+branch.
+
+It installs into the npm prefix it is installed in, with the same
+`npm install -g` the install script uses. If you cannot write there (a
+global install owned by root), it changes nothing and prints the
+`sudo …/bin/yap self-update` command to run instead.
+
+Nothing checks for updates in the background. `yap status`, `upgrade`,
+`check` and `version` (run in an instance) say when the instance's server
+is a newer version than the CLI, and `yap upgrade` and `yap version` look
+up the newest CLI for what it tracks (a 3-second lookup; silent if GitHub
+does not answer) and say `a newer yap is available (0.10.1): run yap
+self-update`. A notice goes to stderr, or into a `warnings` array of the
+document with `--json`, and never changes the exit code.
+`YAP_NO_UPDATE_NOTICE=1` turns them off. `YAP_RELEASES_URL` points the
+lookup and `self-update` at an https mirror of the releases.
 
 **An instance is a directory.** `yap init` records the instance's name in
 `.yap/instance.json`, writes a `.env` (generated
@@ -500,12 +533,12 @@ the instance, backs the instance up, installs into the code folder, restarts
 the unit and waits for `/health`. As root, everything that writes the
 instance folder (backups, restores, drivers, `yap check`'s probe, naming the
 instance) runs as the unit's `User`/`Group`, so nothing there becomes
-root-owned, and they get a bare environment (`PATH`, locale, the user's
-`HOME`), none of root's own variables. Only the install into the code folder
-runs as root, and only into a code folder root alone can change: if the code
-folder or its `.yap` is owned by someone else, or writable by group or
-others, an upgrade as root for a unit with another `User` stops before
-anything happens. Every instance's commands read that instance's own `.env`,
+root-owned, and they get a bare environment (`PATH`, locale, time zone,
+`TMPDIR` when set, the user's `HOME`), none of root's other variables. Only
+the install into the code folder runs as root, and only into a code folder
+root alone can change: if the code folder or its `.yap` is owned by someone
+else, or writable by group or others, an upgrade as root for a unit with
+another `User` stops before anything happens. Every instance's commands read that instance's own `.env`,
 whatever `YAP_ENV_FILE` the shell carries. Run without root by a user who
 cannot write the code folder, `upgrade` stops up front: `the code folder
 /opt/yap is not writable by <user>: run as root`.
@@ -604,6 +637,18 @@ yap backup list
 yap restore --latest            # replace this instance's data (server stopped)
 yap restore yap-backup-20260612T030000Z-scheduled.tar.gz
 ```
+
+A backup is written whole into a work folder under the instance's `.yap/tmp/`
+before the sink takes it, and a restore downloads its archive there, so
+neither needs free space in `/tmp`. The folder is removed when the run ends;
+one left by a crash is removed by the next backup or restore once it is a day
+old. The disk holding the instance folder needs room for the archive while a
+backup runs (twice that with the `fs` sink on the same disk, which copies it
+into place). Whoever takes the backup must be able to write `.yap/`; for
+scheduled and pre-migration backups that is the server's user, in the folder
+the server runs in. So run a backup or restore as that user (`--name` does):
+one run as root and cut short can leave a `.yap/tmp/` only root can write,
+which has to be removed by hand.
 
 Restore brings a fresh database to exactly the archive's schema version,
 loads the data, then lets the normal startup migration carry it forward. So

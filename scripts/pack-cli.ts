@@ -8,7 +8,13 @@
  *
  * The package also gets its own dist/build-info.json, which `yap version`
  * reads to tell a build between releases from the release itself (see
- * build-info.mjs).
+ * build-info.mjs), and which records the source the CLI tracks when
+ * `YAP_CLI_SOURCE` says it (`release` or `edge`; the release and edge
+ * workflows set it; unset, nothing is recorded and the CLI counts as tracking
+ * the latest release). Beside yap-cli.tgz it writes yap-cli.json,
+ * `{version, commit}`: what the edge prerelease publishes so `yap self-update`
+ * and the update notice know what it holds. An edge build always records its
+ * commit, even on a tagged commit, so the package and yap-cli.json agree.
  *
  * Usage: npm run pack:cli  (expects dist/ to be built)
  */
@@ -18,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import type { CliSource } from "../src/instance/version.js";
 import { buildInfo } from "./build-info.mjs";
 
 export const CLI_PACKAGE = "yap-cli";
@@ -52,6 +59,25 @@ export function cliPackageJson(base: PackageJson): PackageJson {
   return pkg;
 }
 
+/** The source YAP_CLI_SOURCE names, undefined when it is unset; anything else is refused. */
+export function cliSourceFromEnv(env: NodeJS.ProcessEnv = process.env): CliSource | undefined {
+  const value = env.YAP_CLI_SOURCE;
+  if (!value) return undefined;
+  if (value === "release" || value === "edge") return { kind: value };
+  throw new Error(`YAP_CLI_SOURCE must be release or edge, got ${JSON.stringify(value)}`);
+}
+
+/** What the CLI package's dist/build-info.json records. */
+export function cliBuildInfo(root: string, version: string, env: NodeJS.ProcessEnv = process.env): { commit?: string; source?: CliSource } {
+  const source = cliSourceFromEnv(env);
+  const info: { commit?: string; source?: CliSource } = buildInfo(root, version, env);
+  if (source?.kind === "edge" && !info.commit) {
+    info.commit = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  }
+  if (source) info.source = source;
+  return info;
+}
+
 export function packCli(root: string): string {
   const base = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as PackageJson;
   const staging = mkdtempSync(join(tmpdir(), "yap-cli-pack-"));
@@ -61,7 +87,8 @@ export function packCli(root: string): string {
     }
     cpSync(join(root, "LICENSE"), join(staging, "LICENSE"));
     writeFileSync(join(staging, "package.json"), JSON.stringify(cliPackageJson(base), null, 2) + "\n");
-    writeFileSync(join(staging, "dist", "build-info.json"), JSON.stringify(buildInfo(root, String(base.version))) + "\n");
+    const info = cliBuildInfo(root, String(base.version));
+    writeFileSync(join(staging, "dist", "build-info.json"), JSON.stringify(info) + "\n");
 
     const npm = process.platform === "win32" ? "npm.cmd" : "npm";
     // npm writes straight into the repo root: the temp dir can be on another
@@ -76,6 +103,8 @@ export function packCli(root: string): string {
       .pop()!;
     const target = join(destination, "yap-cli.tgz");
     renameSync(join(destination, artifact), target);
+    const published = { version: String(base.version), commit: info.commit ?? null };
+    writeFileSync(join(destination, "yap-cli.json"), JSON.stringify(published) + "\n");
     return target;
   } finally {
     rmSync(staging, { recursive: true, force: true });

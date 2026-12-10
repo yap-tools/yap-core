@@ -301,14 +301,14 @@ export interface Runner {
   gid?: number;
   env?: Record<string, string>;
   /**
-   * Start from a minimal environment (PATH, locale, time zone) instead of
-   * this process's: root running a command as a service user hands it none
-   * of root's own variables, which that user could read from /proc.
+   * Start from a minimal environment (PATH, locale, time zone, TMPDIR)
+   * instead of this process's: root running a command as a service user hands
+   * it none of root's other variables, which that user could read from /proc.
    */
   isolated?: boolean;
 }
 
-const KEPT_WHEN_ISOLATED = ["PATH", "LANG", "LC_ALL", "TZ", "TERM", "NO_COLOR"];
+const KEPT_WHEN_ISOLATED = ["PATH", "LANG", "LC_ALL", "TZ", "TERM", "NO_COLOR", "TMPDIR"];
 
 function baseEnv(runner: Runner): NodeJS.ProcessEnv {
   if (!runner.isolated) return process.env;

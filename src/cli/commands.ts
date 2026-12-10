@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { instanceBaseUrl, loadInstanceEnv } from "../instance/env.js";
 import { usageError } from "../instance/errors.js";
 import { envPath } from "../instance/layout.js";
-import { displayVersion, ownBuildInfo } from "../instance/version.js";
+import { displayVersion, ownBuildInfo, ownPackageRoot, readCliSource } from "../instance/version.js";
 import { cmdBackup, cmdRestore } from "./backup.js";
 import { cmdCheck } from "./check.js";
 import { cmdDriver } from "./driver.js";
@@ -16,10 +16,12 @@ import { cmdLogs, cmdServe, cmdStart, cmdStatus, cmdStop } from "./lifecycle.js"
 import { emit, jsonMode, print, refuseArgs, refuseJson } from "./output.js";
 import { cmdPreflight } from "./preflight.js";
 import { cmdRename } from "./rename.js";
+import { cmdSelfUpdate } from "./self-update.js";
 import { cmdApi, cmdUsers, refuseSave, USERS_COMMANDS } from "./resources.js";
 import { cmdCreate, cmdDaemon, cmdInit, cmdUpgrade } from "./setup.js";
 import { isHelpFlag, type Target } from "./target.js";
 import type { UnitInstance } from "./unit.js";
+import { noticeUpdates, startLookup } from "./update-notice.js";
 
 /** The help sections, in the order they print. */
 const GROUPS = {
@@ -370,16 +372,42 @@ export const COMMANDS: Entry[] = [
   userLane("keys", "/v1/keys"),
   userLane("connections", "/v1/oauth/grants"),
   {
+    name: "self-update",
+    anyDirectory: true,
+    usage: [
+      {
+        form: "self-update",
+        note:
+          "Install the newest yap for what it tracks (the latest release, a pinned release, or the edge build of main) " +
+          "into the npm prefix it is installed in. Needs to write there: otherwise says to run it with sudo",
+      },
+      { form: "self-update --edge | --ref main", note: "Track main: the edge build CI publishes on every push to main" },
+      { form: "self-update --release", note: "Track the latest release again" },
+      { form: "self-update --version vX.Y.Z", note: "Pin that release" },
+    ],
+    summary: "Update the yap command itself",
+    run: (argv) => cmdSelfUpdate(argv),
+  },
+  {
     name: "version",
     aliases: ["--version", "-v"],
     anyDirectory: true,
-    usage: [{ form: "version" }],
+    usage: [
+      {
+        form: "version",
+        note:
+          "Print the CLI's version, and say when a newer yap is published for what it tracks, or when this " +
+          "folder's instance runs a newer server (YAP_NO_UPDATE_NOTICE=1: never)",
+      },
+    ],
     summary: "Print the CLI's version",
-    run: (argv) => {
+    run: async (argv, { dir }) => {
       refuseArgs("version", argv);
       const build = ownBuildInfo();
+      const lookup = startLookup();
       print(displayVersion(build));
-      emit(build);
+      await noticeUpdates({ serverDir: dir, lookup });
+      emit({ ...build, source: readCliSource(ownPackageRoot()) });
     },
   },
   {

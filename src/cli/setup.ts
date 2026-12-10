@@ -49,6 +49,7 @@ import {
 } from "./service.js";
 import { localTarget } from "./target.js";
 import type { UnitInstance } from "./unit.js";
+import { noticeUpdates, startLookup } from "./update-notice.js";
 import { upgradeByName } from "./upgrade-unit.js";
 
 export interface InitResult {
@@ -248,8 +249,11 @@ export async function cmdUpgrade(
     },
     allowPositionals: true,
   });
+  // The newest CLI is looked up while the upgrade runs, and noticed at its end.
+  const lookup = startLookup();
   if (io.unit) {
     return upgradeByName(io.unit, {
+      lookup,
       version: positionals[0],
       check: Boolean(values.check),
       noRestart: Boolean(values["no-restart"]),
@@ -275,6 +279,7 @@ export async function cmdUpgrade(
   ]);
   if (values.check) {
     print(`check only: nothing was installed or backed up (${was} unchanged)`);
+    await noticeUpdates({ serverDir: dir, lookup });
     emit({ ...fromTo(before, target), source: source.kind, changed: false, restarted: false, backedUp: false, checkOnly: true });
     return;
   }
@@ -321,6 +326,7 @@ export async function cmdUpgrade(
     say(startedLine(await startServer(dir)));
     restarted = true;
   }
+  await noticeUpdates({ serverDir: dir, lookup });
   emit({ ...fromTo(before, after), source: source.kind, changed, restarted, backedUp, checkOnly: false });
 }
 

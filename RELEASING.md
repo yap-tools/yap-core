@@ -61,6 +61,14 @@ When the accumulated commits feel like a coherent release:
    which installs `yap-cli.tgz`). A red tag fails the release instead of
    shipping — but only tag commits you know are green and on `main`.
 
+Between releases, every push to `main` that passes CI replaces the `edge`
+prerelease (the `edge` job in `ci.yml`): the `edge` tag moves to the pushed
+commit and its assets become that commit's `yap-cli.tgz`, `install.sh` and
+`yap-cli.json` (`{version, commit}`). It is a prerelease, so
+`releases/latest` keeps meaning the newest tagged release. CLIs that track
+it (`yap self-update --edge`, `YAP_REF=main`) update from it; nothing else
+does. Never tag anything `edge` by hand.
+
 Release notes are generated from merged PR/commit titles, so write titles that
 read well in a changelog.
 

@@ -1,9 +1,8 @@
 /**
- * The automatic paths: export-to-temp-then-sink (shared by every trigger),
+ * The automatic paths: export-to-a-work-folder-then-sink (shared by every trigger),
  * the pre-migration gate, and the in-process cron scheduler.
  */
-import { mkdtempSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 
 import { Cron } from "croner";
@@ -11,6 +10,7 @@ import { Cron } from "croner";
 import type { BlobStore } from "../blob/index.js";
 import type { Db } from "../db/index.js";
 import type { BuildInfo } from "../instance/version.js";
+import { makeWorkFolder, removeStaleWorkFolders } from "../instance/work.js";
 import type { YapLogger } from "../logger.js";
 import { exportBackup } from "./export.js";
 import { archiveName, type BackupTrigger } from "./format.js";
@@ -21,6 +21,8 @@ export interface AutoBackupCtx {
   blob: BlobStore;
   sink: BackupSink;
   build: BuildInfo;
+  /** The instance directory; the archive is written under it before the sink takes it. */
+  instanceDir: string;
   /** Test injection for deterministic archive names. */
   now?: () => Date;
 }
@@ -32,15 +34,16 @@ export async function backupToSink(ctx: AutoBackupCtx, trigger: BackupTrigger): 
 /** backupToSink, also saying how large the stored archive is (for `yap backup --json`). */
 export async function storeBackup(ctx: AutoBackupCtx, trigger: BackupTrigger): Promise<{ name: string; bytes: number }> {
   const name = archiveName((ctx.now ?? (() => new Date()))(), trigger);
-  const work = mkdtempSync(join(tmpdir(), "yap-backup-"));
+  removeStaleWorkFolders(ctx.instanceDir);
+  const work = makeWorkFolder(ctx.instanceDir, "backup");
   try {
-    const path = join(work, name);
+    const path = join(work.path, name);
     await exportBackup({ db: ctx.db, blob: ctx.blob, trigger, build: ctx.build, outPath: path });
     const bytes = statSync(path).size;
     await ctx.sink.store(name, path);
     return { name, bytes };
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    work.remove();
   }
 }
 

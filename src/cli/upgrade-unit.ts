@@ -41,6 +41,7 @@ import { readName, writeName } from "./name.js";
 import { childStdio, emit, print, say } from "./output.js";
 import { displayVersion } from "../instance/version.js";
 import { checkStaged, fromTo } from "./setup.js";
+import { noticeUpdates } from "./update-notice.js";
 import {
   asUser,
   instancesSharingCode,
@@ -57,6 +58,8 @@ export interface UnitUpgradeOptions {
   noRestart: boolean;
   skipBackup: boolean;
   all: boolean;
+  /** The newest-CLI lookup `cmdUpgrade` started, noticed at the end (cli/update-notice.ts). */
+  lookup?: Promise<string | undefined>;
 }
 
 /** One instance's part in the upgrade, as `--json` lists it. */
@@ -140,6 +143,7 @@ export async function upgradeByName(u: UnitInstance, opts: UnitUpgradeOptions): 
   );
   if (opts.check) {
     print(`check only: nothing was installed or backed up (${was} unchanged)`);
+    await noticeUpdates({ serverDir: u.code, lookup: opts.lookup });
     emit({
       ...fromTo(before, target),
       source: source.kind,
@@ -211,6 +215,7 @@ export async function upgradeByName(u: UnitInstance, opts: UnitUpgradeOptions): 
       instances: results,
     });
   }
+  await noticeUpdates({ serverDir: u.code, lookup: opts.lookup });
   emit({
     ...fromTo(before, after),
     source: source.kind,

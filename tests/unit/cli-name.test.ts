@@ -478,7 +478,7 @@ describe("commands on an instance found by --name", () => {
 describe("the yap command with --name", () => {
   async function yap(args: string[], extraEnv: Record<string, string> = {}) {
     const env = {
-      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("YAP_"))),
+      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => (!k.startsWith("YAP_") || k === "YAP_NO_UPDATE_NOTICE"))),
       ...extraEnv,
     };
     try {

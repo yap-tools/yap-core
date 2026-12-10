@@ -37,6 +37,10 @@ done
 mkdir -p "$prefix/bin"
 printf '#!/bin/sh\\necho 9.8.7\\n' > "$prefix/bin/yap"
 chmod +x "$prefix/bin/yap"
+if [ -z "\${STUB_NO_PACKAGE:-}" ]; then
+  mkdir -p "$prefix/lib/node_modules/yap-cli/dist"
+  echo '{"commit":"abc1234"}' > "$prefix/lib/node_modules/yap-cli/dist/build-info.json"
+fi
 `;
 
 const isRoot = process.getuid?.() === 0;
@@ -53,6 +57,11 @@ describe.skipIf(process.platform === "win32")("scripts/install.sh", () => {
   }
 
   const node = (version: string) => stub("node", `#!/bin/sh\necho ${version}\n`);
+  /** A node that answers --version as 22 and runs anything else with the real node. */
+  const realNode = () =>
+    stub("node", `#!/bin/sh\nif [ "$1" = --version ]; then echo v22.11.0; else exec "${process.execPath}" "$@"; fi\n`);
+  const recorded = () =>
+    JSON.parse(readFileSync(join(prefix, "lib", "node_modules", "yap-cli", "dist", "build-info.json"), "utf8"));
   const system = (name: string) => stub("uname", `#!/bin/sh\necho ${name}\n`);
 
   function install(env: Record<string, string> = {}, opts: { shell?: string; script?: string } = {}) {
@@ -183,6 +192,51 @@ describe.skipIf(process.platform === "win32")("scripts/install.sh", () => {
   it("reads a bare version number as its tag", () => {
     const res = install({ YAP_VERSION: "0.10.0" });
     expect(res.calls[0]).toContain(`${RELEASES}/download/v0.10.0/yap-cli.tgz`);
+  });
+
+  it.each(['v1.0.0"x', "v1 0", ""])("refuses YAP_VERSION=%j before installing anything", (version) => {
+    const res = install({ YAP_VERSION: version });
+    if (version === "") return expect(res.code).toBe(0); // unset: the latest release
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("release tag");
+    expect(res.calls).toEqual([]);
+  });
+
+  it("installs the edge build of main with YAP_REF=main", () => {
+    const res = install({ YAP_REF: "main" });
+    expect(res.code).toBe(0);
+    expect(res.calls[0]).toContain(`${RELEASES}/download/edge/yap-cli.tgz`);
+  });
+
+  it("refuses any other YAP_REF, and YAP_REF with YAP_VERSION", () => {
+    const other = install({ YAP_REF: "feature-x" });
+    expect(other.code).toBe(1);
+    expect(other.stderr).toContain("only main has a rolling build");
+    expect(other.calls).toEqual([]);
+    const both = install({ YAP_REF: "main", YAP_VERSION: "v0.10.0" });
+    expect(both.code).toBe(1);
+    expect(both.stderr).toContain("not both");
+    expect(both.calls).toEqual([]);
+  });
+
+  it.each([
+    [{}, { kind: "release" }],
+    [{ YAP_VERSION: "v0.10.0" }, { kind: "release", version: "v0.10.0" }],
+    [{ YAP_VERSION: "0.10.0" }, { kind: "release", version: "v0.10.0" }],
+    [{ YAP_REF: "main" }, { kind: "edge" }],
+  ])("records what %o tracks in the installed build info, keeping its commit", (env, source) => {
+    realNode();
+    const res = install(env);
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+    expect(recorded()).toEqual({ commit: "abc1234", source });
+  });
+
+  it("fails a pinned install whose pin cannot be recorded", () => {
+    realNode();
+    const res = install({ YAP_VERSION: "v0.10.0", STUB_NO_PACKAGE: "1" });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("could not record");
   });
 
   describe.skipIf(isRoot)("with a global prefix the user cannot write", () => {

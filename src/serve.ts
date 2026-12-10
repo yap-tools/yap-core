@@ -39,6 +39,8 @@ export async function serve(): Promise<void> {
   const build = ownBuildInfo();
   const db = await createDb(config.db);
   const blob = await createBlobStore(config);
+  // The server runs from the instance directory.
+  const backups = { db, blob, build, instanceDir: process.cwd() };
 
   // One pre-migration backup per start, taken before whichever step first
   // changes data: pending schema migrations, else the link target upgrade.
@@ -46,7 +48,7 @@ export async function serve(): Promise<void> {
   const takePreMigrationBackup = async (force: boolean): Promise<void> => {
     if (!config.backup.beforeMigrate || preMigrationBackupTaken) return;
     const sink = await createBackupSink(config.backup.sink);
-    const ctx = { db, blob, sink, build };
+    const ctx = { ...backups, sink };
     const name = force ? await backupToSink(ctx, "pre-migration") : await maybePreMigrationBackup(ctx);
     if (!name) return;
     preMigrationBackupTaken = true;
@@ -192,7 +194,7 @@ export async function serve(): Promise<void> {
   let stopScheduler: (() => void) | undefined;
   if (config.backup.schedule) {
     const sink = await createBackupSink(config.backup.sink);
-    stopScheduler = startBackupScheduler({ db, blob, sink, build }, config.backup.schedule, config.backup.keep, logger);
+    stopScheduler = startBackupScheduler({ ...backups, sink }, config.backup.schedule, config.backup.keep, logger);
     logger.info(
       `backup scheduler active (${config.backup.schedule}, keep ${config.backup.keep ?? "all"}) → ${sink.describe()}`,
     );

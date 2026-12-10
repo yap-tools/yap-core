@@ -5,8 +5,7 @@
  * Results print as text, or as one JSON document under `--json` (see
  * cli/output.ts).
  */
-import { createWriteStream, existsSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createWriteStream, existsSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
@@ -19,6 +18,7 @@ import { runningPid } from "../instance/proc.js";
 import { ConfigError, loadConfig, type YapConfig } from "../config.js";
 import { createDb } from "../db/index.js";
 import { ownBuildInfo } from "../instance/version.js";
+import { makeWorkFolder, removeStaleWorkFolders } from "../instance/work.js";
 import { storeBackup } from "./auto.js";
 import { exportBackup } from "./export.js";
 import { parseArchiveName, readManifest, writtenBy, type BackupManifest, type BackupTrigger } from "./format.js";
@@ -119,6 +119,7 @@ export async function takeBackup(dir: string, argv: string[]): Promise<{ result:
     const blob = await createBlobStore(config);
     if (values.out) {
       const out = isAbsolute(values.out) ? values.out : resolve(dir, values.out);
+      removeStaleWorkFolders(dir); // --out needs no work folder, but is a backup
       const manifest = await exportBackup({ db, blob, trigger, build: ownBuildInfo(), outPath: out });
       const rows = Object.values(manifest.tables).reduce((a, b) => a + b, 0);
       for (const w of manifest.warnings) console.error(`warning: ${w}`);
@@ -128,7 +129,7 @@ export async function takeBackup(dir: string, argv: string[]): Promise<{ result:
       };
     }
     const sink = await createBackupSink(config.backup.sink);
-    const { name, bytes } = await storeBackup({ db, blob, sink, build: ownBuildInfo() }, trigger);
+    const { name, bytes } = await storeBackup({ db, blob, sink, build: ownBuildInfo(), instanceDir: dir }, trigger);
     return {
       result: { name, sink: sink.describe(), size: bytes },
       line: `backup written: ${name} → ${sink.describe()}`,
@@ -157,7 +158,8 @@ export async function runRestore(dir: string, argv: string[]): Promise<void> {
   }
 
   const ref = positionals[0];
-  const work = mkdtempSync(join(tmpdir(), "yap-restore-"));
+  removeStaleWorkFolders(dir);
+  const work = makeWorkFolder(dir, "restore");
   try {
     // Resolve the archive to a local file: a sink name / --latest, or a path.
     let archivePath: string;
@@ -172,7 +174,7 @@ export async function runRestore(dir: string, argv: string[]): Promise<void> {
           "not_found",
         );
       }
-      archivePath = join(work, name);
+      archivePath = join(work.path, name);
       from = sink.describe();
       await pipeline(await sink.read(name), createWriteStream(archivePath));
     } else if (ref) {
@@ -213,7 +215,7 @@ export async function runRestore(dir: string, argv: string[]): Promise<void> {
     for (const m of aside) renameSync(m.from, m.to);
 
     try {
-      const db = await createDb(config.db);
+      const db = await createDb(config.db, { instanceDir: dir });
       try {
         const blob = await createBlobStore(config);
         await importArchive({ db, blob, archivePath, force: values.force });
@@ -236,6 +238,6 @@ export async function runRestore(dir: string, argv: string[]): Promise<void> {
     print("restore complete — start the server to migrate forward to the current schema");
     emit({ restored: basename(archivePath), from });
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    work.remove();
   }
 }

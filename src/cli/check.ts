@@ -11,8 +11,9 @@ import { existsSync } from "node:fs";
 import { CliError, usageError } from "../instance/errors.js";
 import { entrySupportsCheck, execEntry, vendoredServerEntry } from "../instance/server.js";
 import { delegate, unitServerEntry } from "./delegate.js";
-import { childStdio } from "./output.js";
+import { childStdio, flushWarnings } from "./output.js";
 import type { UnitInstance } from "./unit.js";
+import { noticeUpdates } from "./update-notice.js";
 
 /** Whether this package ships the check itself (.ts when run from source with tsx). */
 function shipsCheck(): boolean {
@@ -28,6 +29,9 @@ export async function cmdCheck(dir: string, argv: string[], unit?: UnitInstance)
   const entry = unit ? unitServerEntry(unit) : vendoredServerEntry(dir);
   // An older server would answer "unknown command" in its own words; say what to do instead.
   if (entry && !entrySupportsCheck(entry)) throw usageError(TOO_OLD);
+  // The installed server writes the document, so a notice goes to stderr first, --json or not.
+  await noticeUpdates({ serverDir: unit ? unit.code : dir });
+  flushWarnings();
   const r = entry ? await delegate(dir, ["check", ...argv], unit) : { status: "absent" as const };
   if (r.status === "ran") {
     if (r.code !== 0) process.exit(r.code);

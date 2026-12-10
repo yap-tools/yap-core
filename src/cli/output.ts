@@ -15,6 +15,10 @@
  * - `print` for the human form of its result;
  * - `emit` for the JSON form of its result, once.
  *
+ * A notice that is not part of the result (a newer yap is available) goes
+ * through `warn`: stderr normally, and in JSON mode a `warnings` array in the
+ * document `emit` writes next, so it never mixes into stdout.
+ *
  * Child processes follow the same rule through `childStdio`: their stdout
  * goes to stderr in JSON mode. Delegated commands are the exception: the
  * vendored server gets `--json` itself and writes the document (see
@@ -28,6 +32,7 @@ import { CliError, usageError, type ErrorCode } from "../instance/errors.js";
 
 let json = false;
 let emitted = false;
+let warnings: string[] = [];
 
 /** Whether this invocation asked for `--json`. */
 export function jsonMode(): boolean {
@@ -38,6 +43,7 @@ export function jsonMode(): boolean {
 export function setJsonMode(on: boolean): void {
   json = on;
   emitted = false;
+  warnings = [];
 }
 
 /**
@@ -67,15 +73,46 @@ export function print(text = ""): void {
 }
 
 /**
+ * A notice beside the result: `note: <text>` on stderr, or in JSON mode one
+ * entry of the `warnings` array of the document `emit` writes. Call it before
+ * `emit`; one that comes after, or for a document that is not an object, is
+ * written to stderr.
+ */
+export function warn(text: string): void {
+  if (json && !emitted) warnings.push(text);
+  else console.error(`note: ${text}`);
+}
+
+/**
+ * Writes pending notices to stderr now: for a command whose document another
+ * process writes (the delegated ones, see delegate.ts), so there is none to add them to.
+ */
+export function flushWarnings(): void {
+  for (const w of warnings) console.error(`note: ${w}`);
+  warnings = [];
+}
+
+/**
  * The JSON form of a result: written to stdout in JSON mode, ignored
- * otherwise. A second call in one invocation is a bug (stdout would hold two
+ * otherwise. Notices from `warn` are added as `warnings` to an object
+ * document. A second call in one invocation is a bug (stdout would hold two
  * documents), so it throws instead of writing.
  */
 export function emit(doc: unknown): void {
   if (!json) return;
   if (emitted) throw new Error("a command emitted two JSON documents");
   emitted = true;
-  process.stdout.write(`${JSON.stringify(doc ?? null, null, 2)}\n`);
+  let out = doc ?? null;
+  if (warnings.length > 0) {
+    if (out && typeof out === "object" && !Array.isArray(out)) {
+      const own = (out as { warnings?: unknown }).warnings;
+      out = { ...out, warnings: [...(Array.isArray(own) ? own : []), ...warnings] };
+      warnings = [];
+    } else {
+      flushWarnings();
+    }
+  }
+  process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
 
 /** Refuses arguments a command does not take, which would otherwise be ignored. */

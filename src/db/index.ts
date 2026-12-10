@@ -14,8 +14,7 @@
  * import work at whatever schema version the database file is actually at —
  * including one older than this build (the pre-migration backup case).
  */
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,6 +26,7 @@ import { migrate as migratePg } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 
 import type { PgDbConfig, SqliteDbConfig } from "../config.js";
+import { makeWorkFolder, type WorkFolder } from "../instance/work.js";
 import { checkPendingMigrations, type RawQuery } from "./migrationGuards.js";
 import * as sqliteSchema from "./schema-sqlite.js";
 import * as pgSchema from "./schema-pg.js";
@@ -99,9 +99,10 @@ export function journalTag(dialect: "sqlite" | "pg", index: number): string {
  * Stock-migrator partial apply: copy the migrations folder with the journal
  * truncated to `index` and run the normal migrator against the copy. Its
  * bookkeeping rows match a full run exactly (same hashes, same timestamps),
- * so a later migrate() continues from where this stopped.
+ * so a later migrate() continues from where this stopped. The copy is a work
+ * folder of the instance; the caller removes it.
  */
-function truncatedMigrationsFolder(dialect: "sqlite" | "pg", index: number): string {
+function truncatedMigrationsFolder(dialect: "sqlite" | "pg", index: number, instanceDir: string): WorkFolder {
   const src = resolve(repoRoot, "drizzle", dialect);
   const journal = JSON.parse(readFileSync(resolve(src, "meta", "_journal.json"), "utf8")) as {
     entries: JournalEntry[];
@@ -110,14 +111,19 @@ function truncatedMigrationsFolder(dialect: "sqlite" | "pg", index: number): str
   if (index < 0 || index >= journal.entries.length) {
     throw new Error(`migration index ${index} out of range (journal has ${journal.entries.length} entries)`);
   }
-  const dir = mkdtempSync(join(tmpdir(), "yap-migrate-to-"));
-  mkdirSync(join(dir, "meta"), { recursive: true });
-  const entries = journal.entries.filter((e) => e.idx <= index);
-  writeFileSync(join(dir, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
-  for (const e of entries) {
-    copyFileSync(resolve(src, `${e.tag}.sql`), join(dir, `${e.tag}.sql`));
+  const work = makeWorkFolder(instanceDir, "migrate-to");
+  try {
+    mkdirSync(join(work.path, "meta"));
+    const entries = journal.entries.filter((e) => e.idx <= index);
+    writeFileSync(join(work.path, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+    for (const e of entries) {
+      copyFileSync(resolve(src, `${e.tag}.sql`), join(work.path, `${e.tag}.sql`));
+    }
+  } catch (err) {
+    work.remove();
+    throw err;
   }
-  return dir;
+  return work;
 }
 
 /** A prepared query in drizzle's SQLite sync mode hands its result over without a promise in between. */
@@ -188,7 +194,11 @@ export function isUniqueViolation(err: unknown, target: { index: string; column:
   return false;
 }
 
-export async function createDb(config: SqliteDbConfig | PgDbConfig): Promise<Db> {
+export async function createDb(
+  config: SqliteDbConfig | PgDbConfig,
+  /** Where migrateTo keeps its work folder. The CLI and the server run from the instance directory. */
+  { instanceDir = process.cwd() }: { instanceDir?: string } = {},
+): Promise<Db> {
   if (config.dialect === "sqlite") {
     if (config.path !== ":memory:") {
       mkdirSync(dirname(resolve(config.path)), { recursive: true });
@@ -224,11 +234,11 @@ export async function createDb(config: SqliteDbConfig | PgDbConfig): Promise<Db>
         withForeignKeysOff(sqlite, () => migrateSqlite(client, { migrationsFolder: resolve(repoRoot, "drizzle/sqlite") }));
       },
       migrateTo: async (index) => {
-        const folder = truncatedMigrationsFolder("sqlite", index);
+        const work = truncatedMigrationsFolder("sqlite", index, instanceDir);
         try {
-          withForeignKeysOff(sqlite, () => migrateSqlite(client, { migrationsFolder: folder }));
+          withForeignKeysOff(sqlite, () => migrateSqlite(client, { migrationsFolder: work.path }));
         } finally {
-          rmSync(folder, { recursive: true, force: true });
+          work.remove();
         }
       },
       journalLength: () => journalEntries("sqlite").length,
@@ -302,11 +312,11 @@ export async function createDb(config: SqliteDbConfig | PgDbConfig): Promise<Db>
       await migratePg(client, { migrationsFolder: resolve(repoRoot, "drizzle/pg") });
     },
     migrateTo: async (index) => {
-      const folder = truncatedMigrationsFolder("pg", index);
+      const work = truncatedMigrationsFolder("pg", index, instanceDir);
       try {
-        await migratePg(client, { migrationsFolder: folder });
+        await migratePg(client, { migrationsFolder: work.path });
       } finally {
-        rmSync(folder, { recursive: true, force: true });
+        work.remove();
       }
     },
     journalLength: () => journalEntries("pg").length,

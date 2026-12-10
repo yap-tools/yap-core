@@ -2,9 +2,10 @@
  * The instance directory's shape, in one place. A Yap instance is a
  * directory: its .env (operator configuration and keys), data/ (database and
  * blobs), drivers/ (installed service drivers), vendored server
- * (node_modules/yap-core), and CLI state (.yap/: the instance's name, pidfile,
- * logs, saved server source, upgrade staging) live together, and `yap` operates on one
- * such directory at a time (cli/dir.ts picks it). Every path below resolves
+ * (node_modules/yap-core), and yap's own state (.yap/: the instance's name,
+ * pidfile, logs, saved server source, upgrade staging, work files) live
+ * together, and `yap` operates on one such directory at a time (cli/dir.ts
+ * picks it). Every path below resolves
  * relative to the instance directory so the whole instance stays relocatable.
  */
 import { join } from "node:path";
@@ -22,7 +23,7 @@ export function driversDir(dir: string): string {
   return join(dir, "drivers");
 }
 
-/** CLI state the operator never edits: name, pidfile, logs, server source, staging. */
+/** State the operator never edits: name, pidfile, logs, server source, staging, work files. */
 export function stateDir(dir: string): string {
   return join(dir, ".yap");
 }
@@ -59,4 +60,9 @@ export function sourcePath(dir: string): string {
  */
 export function stagingDir(dir: string): string {
   return join(stateDir(dir), "staging");
+}
+
+/** Holds the work folders of backups, restores and partial migrations (work.ts). */
+export function workDir(dir: string): string {
+  return join(stateDir(dir), "tmp");
 }
