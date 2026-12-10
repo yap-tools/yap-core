@@ -241,21 +241,21 @@ describeEachAdapter("change log over MCP", (adapter) => {
     });
 
     it("caps wait_ms at the run wait cap", async () => {
-      const capped = await bootTestApp({ YAP_RUN_WAIT_CAP_MS: "150" }, await adapter.makeDb());
+      const config = app.config as { runWaitCapMs: number };
+      const before = config.runWaitCapMs;
+      config.runWaitCapMs = 150;
       try {
-        const sys = apiClient(capped.baseUrl, TEST_SYSADMIN_KEY);
-        const user = await sys.post("/v1/users", { name: "Cap" });
-        const key = user.body.initialKey.key;
-        const space = (await apiClient(capped.baseUrl, key).post("/v1/spaces", { name: "Cap" })).body.id;
-        const mcp = await connectMcp(capped.baseUrl, key);
         const t0 = Date.now();
-        const out = await mcp.call("call", { space_id: space, calls: [{ tool: "wait_events", params: { wait_ms: 60_000 } }] });
-        expect(out.results[0].ok).toBe(true);
-        expect(out.results[0].result.events).toEqual([]);
+        const out = await events(aliceMcp, "wait_events", { after: await head(), wait_ms: 60_000 }, notesId);
+        expect(out.ok).toBe(true);
+        expect(out.result.events).toEqual([]);
         expect(Date.now() - t0).toBeLessThan(5_000);
-        await mcp.close();
+        // Left out, it waits the cap too.
+        const t1 = Date.now();
+        expect((await events(aliceMcp, "wait_events", { after: await head() }, notesId)).result.events).toEqual([]);
+        expect(Date.now() - t1).toBeLessThan(5_000);
       } finally {
-        await capped.stop();
+        config.runWaitCapMs = before;
       }
     });
 
