@@ -100,6 +100,21 @@ describe("loadConfig", () => {
   });
 });
 
+describe("change log config", () => {
+  it("keeps events 7 days by default; 0 keeps them forever; any whole number of days is taken", () => {
+    expect(loadConfig(base).eventRetentionDays).toBe(7);
+    expect(loadConfig({ ...base, YAP_EVENT_RETENTION_DAYS: "0" }).eventRetentionDays).toBe(0);
+    expect(loadConfig({ ...base, YAP_EVENT_RETENTION_DAYS: "1" }).eventRetentionDays).toBe(1);
+    expect(loadConfig({ ...base, YAP_EVENT_RETENTION_DAYS: "365" }).eventRetentionDays).toBe(365);
+  });
+
+  it("refuses a negative, fractional, non-numeric or out-of-range retention", () => {
+    for (const value of ["-1", "1.5", "week", "7d", "36501"]) {
+      expect(() => loadConfig({ ...base, YAP_EVENT_RETENTION_DAYS: value }), value).toThrow(ConfigError);
+    }
+  });
+});
+
 describe("run config", () => {
   it("defaults: 25s wait cap, no timeout cap, 7-day retention", () => {
     const config = loadConfig(base);

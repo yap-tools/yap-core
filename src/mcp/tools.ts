@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import type { YapConfig } from "../config.js";
 import { runWithScope } from "../core/authScope.js";
+import { runWithOrigin } from "../core/events.js";
 import {
   DATATYPES,
   getBundleContext,
@@ -140,7 +141,9 @@ export function registerMcpTools(server: YapServer): void {
       ...tool,
       execute: async (args, ctx) => {
         const scopedAuth = ctx.session?.scopedAuth;
-        const run = () => tool.execute(args, ctx);
+        // Changes a tool makes are logged as MCP's, by the session's user.
+        const origin = { source: "mcp", actorUserId: ctx.session?.userId ?? null } as const;
+        const run = () => runWithOrigin(origin, () => tool.execute(args, ctx));
         try {
           return await (scopedAuth ? runWithScope(scopedAuth, run) : run());
         } catch (err) {

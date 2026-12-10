@@ -141,6 +141,13 @@
       "when": 1795615283052,
       "tag": "0019_unique_user_email",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796900302514,
+      "tag": "0020_change_log",
+      "breakpoints": true
     }
   ]
 }

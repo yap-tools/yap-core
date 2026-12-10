@@ -98,6 +98,7 @@ import { PARAM_NAME, type DriverRegistry } from "./drivers/registry.js";
 import type { BundleReader, BundleWriter, DriverDefinition, DriverReads } from "./drivers/types.js";
 import { onScopedKey } from "./authScope.js";
 import { forbidden, invalid, notFound, tooLarge, YapError } from "./errors.js";
+import { logged, runWithOrigin, transact } from "./events.js";
 import { parseFileRef } from "./fileRefs.js";
 import { writeFileUnchecked, type FileWriteInput } from "./files.js";
 import { createItemsUnchecked, getItemsUnchecked, updateItemsUnchecked, type ItemUpdateInput } from "./items.js";
@@ -838,21 +839,26 @@ export async function createService(
   const approves = authoring === "rest" && !onScopedKey();
   const approvedAt = approves ? now : null;
   const approvedBy = approves ? userId : null;
-  await db.client.insert(services).values({
-    id,
-    bundleId,
-    name,
-    description,
-    driver,
-    params: JSON.stringify(params),
-    pins: JSON.stringify(pins),
-    actions,
-    ...columns,
-    approvedAt,
-    approvedBy,
-    createdAt: now,
-    updatedAt: now,
-  });
+  await logged(
+    db,
+    (tx) =>
+      tx.insert(services).values({
+        id,
+        bundleId,
+        name,
+        description,
+        driver,
+        params: JSON.stringify(params),
+        pins: JSON.stringify(pins),
+        actions,
+        ...columns,
+        approvedAt,
+        approvedBy,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    { kind: "service", op: "create", entityId: id, bundleId, spaceId: ctx.space.id },
+  );
   return {
     id,
     name,
@@ -1006,48 +1012,54 @@ export async function updateService(
   }
 
   const { services, secretRequests, serviceApprovals } = db.tables;
-  if (columns) {
-    // A config change closes the service's open secret forms: a form was
-    // handed to a human for the service as it was, and must not deliver a
-    // secret to wherever the change points it. Closed before the write, so a
-    // submission that reads the new config finds its form gone (it checks
-    // again after reading; see secretRequests.ts).
-    await db.client
-      .delete(secretRequests)
-      .where(and(eq(secretRequests.serviceId, serviceId), isNull(secretRequests.usedAt)));
-  }
-  if (approval) {
-    // An approval page shows the service as it was; one opened before this
-    // write must not approve what the write made of it.
-    await db.client
-      .delete(serviceApprovals)
-      .where(and(eq(serviceApprovals.serviceId, serviceId), isNull(serviceApprovals.usedAt)));
-  }
-  await db.client
-    .update(services)
-    .set({
-      ...(name !== undefined ? { name } : {}),
-      ...(patch.description !== undefined ? { description: patch.description } : {}),
-      ...(patch.params !== undefined ? { params: JSON.stringify(params) } : {}),
-      ...(patch.pins !== undefined ? { pins: JSON.stringify(pins) } : {}),
-      ...(patch.actions !== undefined ? { actions } : {}),
-      ...(columns ?? {}),
-      ...(approval ?? {}),
-      updatedAt: nowIso(),
-    })
-    // Over MCP, and for a scoped key, the approval decision above was made
-    // against the row as read, so the write lands only on that row: a write
-    // in between (another update, an approval) fails this one rather than
-    // letting it keep an approval given to something else.
-    .where(
-      authoring === "mcp" || scopedKey
-        ? and(eq(services.id, serviceId), eq(services.updatedAt, row.updatedAt), eq(services.configEncrypted, row.configEncrypted))
-        : eq(services.id, serviceId),
-    )
-    .returning({ id: services.id })
-    .then((written) => {
-      if (written.length === 0) throw new YapError("conflict", `service "${row.name}" changed while this update was made: read it again and retry`);
-    });
+  const fields: string[] = (["name", "description", "params", "pins", "actions", "config"] as const).filter(
+    (f) => patch[f] !== undefined,
+  );
+  if (approval && (approval.approvedAt !== null) !== (row.approvedAt !== null)) fields.push("approved");
+  // One transaction: the forms and pages it closes, the row, and its event.
+  await transact(db, function* (tx, record) {
+    if (columns) {
+      // A config change closes the service's open secret forms: a form was
+      // handed to a human for the service as it was, and must not deliver a
+      // secret to wherever the change points it. Closed before the write, so a
+      // submission that reads the new config finds its form gone (it checks
+      // again after reading; see secretRequests.ts).
+      yield tx
+        .delete(secretRequests)
+        .where(and(eq(secretRequests.serviceId, serviceId), isNull(secretRequests.usedAt)));
+    }
+    if (approval) {
+      // An approval page shows the service as it was; one opened before this
+      // write must not approve what the write made of it.
+      yield tx
+        .delete(serviceApprovals)
+        .where(and(eq(serviceApprovals.serviceId, serviceId), isNull(serviceApprovals.usedAt)));
+    }
+    const written: unknown[] = yield tx
+      .update(services)
+      .set({
+        ...(name !== undefined ? { name } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.params !== undefined ? { params: JSON.stringify(params) } : {}),
+        ...(patch.pins !== undefined ? { pins: JSON.stringify(pins) } : {}),
+        ...(patch.actions !== undefined ? { actions } : {}),
+        ...(columns ?? {}),
+        ...(approval ?? {}),
+        updatedAt: nowIso(),
+      })
+      // Over MCP, and for a scoped key, the approval decision above was made
+      // against the row as read, so the write lands only on that row: a write
+      // in between (another update, an approval) fails this one rather than
+      // letting it keep an approval given to something else.
+      .where(
+        authoring === "mcp" || scopedKey
+          ? and(eq(services.id, serviceId), eq(services.updatedAt, row.updatedAt), eq(services.configEncrypted, row.configEncrypted))
+          : eq(services.id, serviceId),
+      )
+      .returning({ id: services.id });
+    if (written.length === 0) throw new YapError("conflict", `service "${row.name}" changed while this update was made: read it again and retry`);
+    record({ kind: "service", op: "update", entityId: serviceId, bundleId: row.bundleId, spaceId: ctx.space.id, fields });
+  });
   // Built from the row plus the patch rather than read back: every field of the
   // view is already resolved above — the effective actions from the *post*-patch
   // params, pins, and allowlist — so a second SELECT would only re-derive what
@@ -1073,7 +1085,13 @@ export async function deleteService(env: ServiceEnv, userId: string, serviceId: 
   const ctx = await getBundleContext(db, row.bundleId);
   await requireBundleCapability(db, userId, "edit_services", ctx);
   const { services } = db.tables;
-  await db.client.delete(services).where(eq(services.id, serviceId));
+  await logged(db, (tx) => tx.delete(services).where(eq(services.id, serviceId)), {
+    kind: "service",
+    op: "delete",
+    entityId: serviceId,
+    bundleId: row.bundleId,
+    spaceId: ctx.space.id,
+  });
 }
 
 // ---- The bundle reader ------------------------------------------------------
@@ -1277,12 +1295,16 @@ export function createBundleWriter(
   // reach its end with items on the way to the database. Tracking them is what
   // lets `close()` wait instead of walking away from their audit entries.
   const inFlight = new Set<Promise<unknown>>();
+  // The change log records a write-back as the driver's, made as the user the
+  // run runs as.
+  const asDriver = <T>(write: () => Promise<T>): Promise<T> =>
+    runWithOrigin({ source: "driver", actorUserId: ownerId }, write);
   return {
     async createItems(itemTypeName: string, values: Array<Record<string, unknown>>): Promise<string[]> {
       if (closed) throw invalid("this service run has ended; its write handle is no longer usable");
       if (!surfaces.items) throw invalid("this service did not declare item writes");
       const landing = (async (): Promise<string[]> => {
-        const created = await createItemsUnchecked(db, bundleId, { itemType: itemTypeName, items: values }).catch(
+        const created = await asDriver(() => createItemsUnchecked(db, bundleId, { itemType: itemTypeName, items: values })).catch(
           (err: unknown) => {
             // A uniqueness rejection is written by the *bundle's* data: the item
             // layer's message quotes the colliding value and the id of the item
@@ -1314,7 +1336,7 @@ export function createBundleWriter(
       if (closed) throw invalid("this service run has ended; its write handle is no longer usable");
       if (!surfaces.items) throw invalid("this service did not declare item writes");
       const landing = (async () => {
-        const updated = await updateItemsUnchecked(db, bundleId, updates).catch((err: unknown) => {
+        const updated = await asDriver(() => updateItemsUnchecked(db, bundleId, updates)).catch((err: unknown) => {
           if (err instanceof YapError && (err.code === "conflict" || /must be unique/.test(err.message))) {
             throw new YapError("conflict", "service write-back hit a uniqueness conflict");
           }
@@ -1338,7 +1360,7 @@ export function createBundleWriter(
       if (closed) throw invalid("this service run has ended; its write handle is no longer usable");
       if (!surfaces.files) throw invalid("this service did not declare file writes");
       const landing = (async () => {
-        const file = await writeFileUnchecked({ db, blob, config }, ownerId, bundleId, input);
+        const file = await asDriver(() => writeFileUnchecked({ db, blob, config }, ownerId, bundleId, input));
         audit({ type: "file", id: file.id, name: file.name, size: file.size });
         return file;
       })();

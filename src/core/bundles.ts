@@ -11,6 +11,7 @@ import type { Db } from "../db/index.js";
 import type { YapLogger } from "../logger.js";
 import { effectiveCapabilities, hasAnyCapability, requireCapability, resolveCapability } from "./capabilities.js";
 import { forbidden, invalid, notFound } from "./errors.js";
+import { logged, signalGrantsChanged, transact } from "./events.js";
 import type { GrantTarget } from "./grants.js";
 import { clampLimit, decodeCursor, toPage, type Page } from "./pagination.js";
 import { serializeConfig, validatePropertyConfig, type PropertyConfig } from "./propertyConfig.js";
@@ -173,27 +174,31 @@ export async function createBundle(db: Db, userId: string, spaceId: string, inpu
   );
   // One transaction: the bundle, its docs, types and properties land together
   // or not at all, so a failed seed never leaves a half-built bundle behind.
-  await db.transaction(function* (tx) {
+  const docRows = (input.docs ?? []).map((doc) => ({
+    id: newId(),
+    bundleId: bundle.id,
+    name: doc.name.trim(),
+    content: doc.content ?? "",
+    autoload: doc.autoload ? 1 : 0,
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await transact(db, function* (tx, record) {
     yield tx.insert(bundles).values(bundle);
-    if ((input.docs ?? []).length > 0) {
-      yield tx.insert(bundleDocs).values(
-        (input.docs ?? []).map((doc) => ({
-          id: newId(),
-          bundleId: bundle.id,
-          name: doc.name.trim(),
-          content: doc.content ?? "",
-          autoload: doc.autoload ? 1 : 0,
-          createdAt: now,
-          updatedAt: now,
-        })),
-      );
-    }
+    if (docRows.length > 0) yield tx.insert(bundleDocs).values(docRows);
     if (seeded.length > 0) {
       yield tx
         .insert(itemTypes)
         .values(seeded.map((t) => ({ id: t.id, bundleId: bundle.id, name: t.name, createdAt: now })));
     }
     if (propRows.length > 0) yield tx.insert(properties).values(propRows);
+    // The bundle first, then what it was seeded with, one event each.
+    const at = { bundleId: bundle.id, spaceId };
+    record(
+      { kind: "bundle", op: "create", entityId: bundle.id, ...at },
+      ...docRows.map((d) => ({ kind: "doc" as const, op: "create" as const, entityId: d.id, ...at })),
+      ...seeded.map((t) => ({ kind: "item_type" as const, op: "create" as const, entityId: t.id, ...at })),
+    );
   });
   return bundle;
 }
@@ -338,14 +343,26 @@ export async function updateBundle(
       throw invalid(`a bundle named "${name}" already exists in this space`);
     }
   }
-  await db.client
-    .update(bundles)
-    .set({
-      ...(name !== undefined ? { name } : {}),
-      ...(patch.description !== undefined ? { description: patch.description } : {}),
-      updatedAt: nowIso(),
-    })
-    .where(eq(bundles.id, bundleId));
+  await logged(
+    db,
+    (tx) =>
+      tx
+        .update(bundles)
+        .set({
+          ...(name !== undefined ? { name } : {}),
+          ...(patch.description !== undefined ? { description: patch.description } : {}),
+          updatedAt: nowIso(),
+        })
+        .where(eq(bundles.id, bundleId)),
+    {
+      kind: "bundle",
+      op: "update",
+      entityId: bundleId,
+      bundleId,
+      spaceId: ctx.bundle.spaceId,
+      fields: (["name", "description"] as const).filter((f) => patch[f] !== undefined),
+    },
+  );
   return getBundleRow(db, bundleId);
 }
 
@@ -365,15 +382,19 @@ export async function deleteBundle(
   // rows (they have no FK to resources). The bytes go after commit, because
   // "deleting a file record deletes the underlying blob immediately" applies
   // to cascade deletions too, and a rollback cannot bring a blob back.
-  const storageKeys = await db.transaction(function* (tx) {
+  // The change log gets one event, for the bundle: nothing under it is
+  // announced, and a reader drops everything it holds under the bundle.
+  const storageKeys = await transact(db, function* (tx, record) {
     const fileRows: { storageKey: string }[] = yield tx
       .select({ storageKey: files.storageKey })
       .from(files)
       .where(eq(files.bundleId, bundleId));
     yield tx.delete(bundles).where(eq(bundles.id, bundleId));
     yield tx.delete(grants).where(and(eq(grants.resourceType, "bundle"), eq(grants.resourceId, bundleId)));
+    record({ kind: "bundle", op: "delete", entityId: bundleId, bundleId, spaceId: ctx.bundle.spaceId });
     return fileRows.map((r) => r.storageKey);
   });
+  signalGrantsChanged(db);
   await deleteBlobsAfterCommit(blob, storageKeys, logger);
 }
 

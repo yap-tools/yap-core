@@ -12,6 +12,7 @@ import { and, asc, eq, getTableColumns } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { CAPABILITY_NAME_PATTERN, normalizeCapability, requireCapability } from "./capabilities.js";
 import { invalid, notFound } from "./errors.js";
+import { signalGrantsChanged } from "./events.js";
 import { getSpaceRow, toSpaceRef, type Space } from "./spaces.js";
 import { getUser, getUserByEmail } from "./users.js";
 import { newId, nowIso } from "./util.js";
@@ -86,6 +87,7 @@ export async function createGrants(
     createdAt: now,
   }));
   await db.client.insert(grants).values(rows);
+  signalGrantsChanged(db);
   return rows.map((row) => ({ ...row, userName: grantee.name, userEmail: grantee.email }));
 }
 
@@ -112,6 +114,7 @@ export async function deleteGrant(db: Db, actorId: string, target: GrantTarget, 
     .where(and(eq(grants.id, grantId), eq(grants.resourceType, target.type), eq(grants.resourceId, target.id)));
   if (rows.length === 0) throw notFound("grant", grantId);
   await db.client.delete(grants).where(eq(grants.id, grantId));
+  signalGrantsChanged(db);
 }
 
 /** Resolves a space-level grant target. */

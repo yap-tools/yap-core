@@ -589,8 +589,9 @@ not found, and comes up on the new code at its next restart.
 | `YAP_RUN_WAIT_CAP_MS` | 25000 | Ceiling on a caller's `wait_ms`: how long `run_service`/`POST /v1/services/:id/run` may block before returning a still-running run |
 | `YAP_RUN_TIMEOUT_CAP_MS` | *(unset = uncapped)* | Operator ceiling on any driver action's own `timeoutMs` |
 | `YAP_RUN_RETENTION_DAYS` | 7 | Terminal runs (`succeeded`/`failed`) older than this are pruned |
+| `YAP_EVENT_RETENTION_DAYS` | 7 | Change-log events older than this are pruned, in batches, on the sweep interval; `0` keeps them forever ([docs/change-log.md](docs/change-log.md)) |
 | `YAP_SCHEDULER` | `on` | Whether this process fires service schedules: `on` or `off`. Turn it on in exactly one process per database (see *Schedules*) |
-| `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup |
+| `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup; the interval also paces run and change-log retention |
 | `YAP_BACKUP_BEFORE_MIGRATE` | `true` | Snapshot automatically before pending schema migrations |
 | `YAP_BACKUP_SINK` | `fs` | Where archives go: `fs` or `s3` |
 | `YAP_BACKUP_FS_ROOT` | `./data/backups` | Local archive directory |
@@ -661,6 +662,27 @@ An archive's manifest records the version that wrote it (`yapVersion`, and
 `yapCommit` for a build between releases). `yap restore` says it, and so does
 `yap backup list` for archives on local disk; for an S3 sink the list leaves
 it out, since reading it means downloading the archive.
+
+Backups include the change log (see below), and a restore keeps its ids.
+
+## Change log
+
+Every change to bundle content (items, files, docs, item-types and their
+properties, services, schedules, runs) and to bundles and spaces is written as
+one row of an append-only `events` table, in the same transaction as the
+change. An event names what changed and never its values: its `kind`, `op`
+(`create`, `update`, `delete`, or `status` for a run), the entity's id, the
+changed field names of an update, the user who made it and the surface it came
+through (`mcp`, `rest`, `schedule`, `driver` or `system`). Its integer `id` is
+a cursor that only goes up, so a reader keeps the last id it saw and reads what
+came after.
+
+Deleting a bundle, space or item-type logs one event for it and none for what
+went with it: a reader drops everything it holds under it. Grants, keys and
+users are not logged. Events are kept for `YAP_EVENT_RETENTION_DAYS` (default
+7; `0` keeps them forever). The full shape, what is and isn't logged, and how
+ordering holds when several processes share one Postgres database are in
+[docs/change-log.md](docs/change-log.md).
 
 ## The MCP surface
 

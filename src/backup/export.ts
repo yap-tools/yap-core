@@ -51,6 +51,10 @@ export async function exportBackup(opts: ExportOpts): Promise<BackupManifest> {
     return out;
   });
 
+  // A change-log row's `xid` (Postgres only) is a transaction id of this
+  // database cluster and means nothing anywhere else: a restore writes its own.
+  for (const row of tableRows.get("events") ?? []) delete row.xid;
+
   const entries: { name: string; bytes: Buffer }[] = [];
   const tables: Record<string, number> = {};
   for (const [name, rows] of tableRows) {

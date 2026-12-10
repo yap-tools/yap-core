@@ -19,6 +19,7 @@ import {
 } from "./bundles.js";
 import { MIDNIGHT_UTC_SUFFIX as MIDNIGHT_UTC, STORED_DAY_LENGTH, STORED_INSTANT_LENGTH } from "./dates.js";
 import { invalid, notFound, YapError } from "./errors.js";
+import { logged, transact, type Change } from "./events.js";
 import { hasLinkTarget, linkTargetCandidates, withResolvedLinkTarget } from "./linkTargets.js";
 import {
   isDayPrecision,
@@ -127,8 +128,9 @@ export async function createItemType(
   const configs = propInputs.map((prop) => withResolvedLinkTarget(prop.name.trim(), prop.config, candidates));
 
   // The type and its properties are one transaction: no type without them.
-  await db.transaction(function* (tx) {
+  await transact(db, function* (tx, record) {
     yield tx.insert(itemTypes).values({ id, bundleId, name, createdAt: nowIso() });
+    record({ kind: "item_type", op: "create", entityId: id, bundleId });
     if (propInputs.length > 0) {
       yield tx.insert(properties).values(
         propInputs.map((prop, order) => ({
@@ -175,16 +177,31 @@ export async function updateItemType(
       .from(itemTypes)
       .where(and(eq(itemTypes.bundleId, itemType.bundleId), eq(itemTypes.name, name)));
     if (clash.some((r) => r.id !== itemTypeId)) throw invalid(`item-type "${name}" already exists in this bundle`);
-    await db.client.update(itemTypes).set({ name }).where(eq(itemTypes.id, itemTypeId));
+    await logged(db, (tx) => tx.update(itemTypes).set({ name }).where(eq(itemTypes.id, itemTypeId)), {
+      kind: "item_type",
+      op: "update",
+      entityId: itemTypeId,
+      bundleId: itemType.bundleId,
+      fields: ["name"],
+    });
   }
 }
 
-/** Deletes the schema and (via FK cascade) its properties, items, and values. */
+/**
+ * Deletes the schema and (via FK cascade) its properties, items, and values.
+ * The change log gets one event, for the item-type: its items go with it
+ * unannounced, and a reader drops whatever it holds under the type.
+ */
 export async function deleteItemType(db: Db, userId: string, itemTypeId: string): Promise<void> {
-  const { ctx } = await getItemTypeContext(db, itemTypeId);
+  const { itemType, ctx } = await getItemTypeContext(db, itemTypeId);
   await requireBundleCapability(db, userId, "edit_bundles", ctx);
   const { itemTypes } = db.tables;
-  await db.client.delete(itemTypes).where(eq(itemTypes.id, itemTypeId));
+  await logged(db, (tx) => tx.delete(itemTypes).where(eq(itemTypes.id, itemTypeId)), {
+    kind: "item_type",
+    op: "delete",
+    entityId: itemTypeId,
+    bundleId: itemType.bundleId,
+  });
 }
 
 /**
@@ -220,7 +237,7 @@ export async function addProperty(
     config: serializeConfig(config),
     sortOrder: siblings.reduce((max, p) => Math.max(max, p.sortOrder), -1) + 1,
   };
-  await db.client.insert(properties).values(row);
+  await logged(db, (tx) => tx.insert(properties).values(row), propertyChange(ctx.bundle.id, itemTypeId, name));
   return row;
 }
 
@@ -311,7 +328,8 @@ export async function updateProperty(
   // of it means instant. The precision it is switched from is read inside the
   // transaction, under a row lock on Postgres, so two concurrent config
   // changes cannot both decide from the same stale value.
-  await db.transaction(function* (tx) {
+  await transact(db, function* (tx, record) {
+    record(propertyChange(ctx.bundle.id, itemTypeId, current.name, patch.name?.trim()));
     if (current.datatype === "date" && config !== undefined) {
       const query = tx.select({ config: properties.config }).from(properties).where(eq(properties.id, propertyId));
       const [fresh]: { config: string }[] = yield lockRows(db, query, "update");
@@ -436,9 +454,24 @@ export async function deleteProperty(db: Db, userId: string, itemTypeId: string,
   await requireBundleCapability(db, userId, "edit_bundles", ctx);
   const { properties } = db.tables;
   const rows = await db.client
-    .select({ id: properties.id })
+    .select({ id: properties.id, name: properties.name })
     .from(properties)
     .where(and(eq(properties.id, propertyId), eq(properties.itemTypeId, itemTypeId)));
   if (rows.length === 0) throw notFound("property", propertyId);
-  await db.client.delete(properties).where(eq(properties.id, propertyId));
+  await logged(
+    db,
+    (tx) => tx.delete(properties).where(eq(properties.id, propertyId)),
+    propertyChange(ctx.bundle.id, itemTypeId, rows[0]!.name),
+  );
+}
+
+/**
+ * A property added, changed or deleted is logged as an update of its
+ * item-type, naming the property (and its new name, after a rename). Item
+ * values a property change rewrites or removes (a date precision switch, a
+ * deleted property's values) are covered by this one event, not one per item.
+ */
+function propertyChange(bundleId: string, itemTypeId: string, name: string, renamedTo?: string): Change {
+  const fields = renamedTo && renamedTo !== name ? [name, renamedTo] : [name];
+  return { kind: "item_type", op: "update", entityId: itemTypeId, bundleId, fields: fields.map((f) => `properties.${f}`) };
 }

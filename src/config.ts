@@ -211,6 +211,8 @@ export interface YapConfig {
   runTimeoutCapMs?: number;
   /** Terminal runs older than this are pruned by the retention sweep. */
   runRetentionDays: number;
+  /** Change-log events older than this are pruned by the same sweep; 0 keeps them forever. */
+  eventRetentionDays: number;
   orphanSweepIntervalMs: number;
   /** Reserved file records older than this are swept. */
   orphanMaxAgeMs: number;
@@ -254,6 +256,18 @@ function intEnv(env: Env, name: string, fallback: number, max?: number): number 
   if (max !== undefined && n > max) {
     throw new ConfigError(`${name} must be at most ${max}, got ${JSON.stringify(raw)}`);
   }
+  return n;
+}
+
+/** Like intEnv, but 0 is a value too (for settings where 0 means "never"). */
+function nonNegativeIntEnv(env: Env, name: string, fallback: number, max: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  if (!/^\s*\d+\s*$/.test(raw)) {
+    throw new ConfigError(`${name} must be 0 or a positive integer, got ${JSON.stringify(raw)}`);
+  }
+  const n = Number(raw);
+  if (n > max) throw new ConfigError(`${name} must be at most ${max}, got ${JSON.stringify(raw)}`);
   return n;
 }
 
@@ -579,6 +593,8 @@ export function loadConfig(env: Env = process.env): YapConfig {
     runWaitCapMs: intEnv(env, "YAP_RUN_WAIT_CAP_MS", DEFAULT_RUN_WAIT_CAP_MS, MAX_TIMER_MS),
     runTimeoutCapMs: optionalIntEnv(env, "YAP_RUN_TIMEOUT_CAP_MS", MAX_TIMER_MS),
     runRetentionDays: intEnv(env, "YAP_RUN_RETENTION_DAYS", 7),
+    // Bounded so the cutoff date stays a date: 100 years is "forever" in practice, and 0 says so outright.
+    eventRetentionDays: nonNegativeIntEnv(env, "YAP_EVENT_RETENTION_DAYS", 7, 36_500),
     orphanSweepIntervalMs: intEnv(env, "YAP_ORPHAN_SWEEP_INTERVAL_MS", 10 * 60 * 1000, MAX_TIMER_MS),
     orphanMaxAgeMs: intEnv(env, "YAP_ORPHAN_MAX_AGE_MS", 60 * 60 * 1000),
     driversDir: env.YAP_DRIVERS_DIR || "./drivers",

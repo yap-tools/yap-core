@@ -13,6 +13,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 
 import { runWithScope } from "../core/authScope.js";
+import { runWithOrigin } from "../core/events.js";
 import * as bundlesCore from "../core/bundles.js";
 import { describeDriver } from "../core/drivers/registry.js";
 import * as bundleDocsCore from "../core/bundleDocs.js";
@@ -175,8 +176,12 @@ export function registerRestRoutes(server: YapServer): void {
         // context, so capability resolution deep in core sees the clamp.
         const auth = await resolveCredential(db, config, bearerFrom(c));
         const scoped = scopeOf(auth);
-        if (scoped) return await runWithScope(scoped, () => fn(c, auth));
-        return await fn(c, auth);
+        // Changes this request makes are logged as REST's, by its user (none
+        // for the sysadmin key or an anonymous page).
+        const actorUserId = auth.kind === "user" || auth.kind === "token" ? auth.userId : null;
+        return await runWithOrigin({ source: "rest", actorUserId }, () =>
+          scoped ? runWithScope(scoped, () => fn(c, auth)) : fn(c, auth),
+        );
       } catch (err) {
         if (err instanceof YapError) {
           if (err.httpStatus === 404) {

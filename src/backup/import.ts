@@ -34,6 +34,7 @@ const INSERT_ORDER = [
   "oauth_grants",
   "oauth_tokens",
   "oidc_transactions",
+  "events",
 ];
 
 const BYTES_TAG = "$bytes";

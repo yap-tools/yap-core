@@ -257,5 +257,6 @@ A failure leaves stdout empty. With `--json` it prints one line on stderr, `{"er
 | `YAP_RUN_WAIT_CAP_MS` | 25000 | ceiling on a caller's `wait_ms` when starting a run |
 | `YAP_RUN_TIMEOUT_CAP_MS` | unset (uncapped) | operator ceiling on any driver action's own timeout |
 | `YAP_RUN_RETENTION_DAYS` | 7 | terminal runs older than this are pruned |
+| `YAP_EVENT_RETENTION_DAYS` | 7 | change-log events older than this are pruned; `0` keeps them forever |
 | `YAP_DRIVERS_DIR` | `./drivers` | installed service drivers, one package folder each; loaded at startup |
 | `YAP_ENV_FILE` | — | explicit env-file path (real env vars always win) |

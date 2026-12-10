@@ -9,6 +9,7 @@ import { and, asc, eq, inArray, or } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { getBundleContext, requireBundleCapability, requireBundleReadAccess } from "./bundles.js";
 import { invalid, notFound } from "./errors.js";
+import { logged } from "./events.js";
 import { applyEdits } from "./textEdits.js";
 import { newId, nowIso } from "./util.js";
 
@@ -120,7 +121,7 @@ export async function createDoc(
     updatedAt: now,
   };
   const { bundleDocs } = db.tables;
-  await db.client.insert(bundleDocs).values(row);
+  await logged(db, (tx) => tx.insert(bundleDocs).values(row), { kind: "doc", op: "create", entityId: row.id, bundleId });
   return toDoc(row);
 }
 
@@ -140,15 +141,21 @@ export async function updateDoc(
     await requireNameFree(db, bundleId, name, doc.id);
   }
   const { bundleDocs } = db.tables;
-  await db.client
-    .update(bundleDocs)
-    .set({
-      ...(patch.name !== undefined ? { name } : {}),
-      ...(patch.content !== undefined ? { content: patch.content } : {}),
-      ...(patch.autoload !== undefined ? { autoload: patch.autoload ? 1 : 0 } : {}),
-      updatedAt: nowIso(),
-    })
-    .where(eq(bundleDocs.id, doc.id));
+  const fields = (["name", "content", "autoload"] as const).filter((f) => patch[f] !== undefined);
+  await logged(
+    db,
+    (tx) =>
+      tx
+        .update(bundleDocs)
+        .set({
+          ...(patch.name !== undefined ? { name } : {}),
+          ...(patch.content !== undefined ? { content: patch.content } : {}),
+          ...(patch.autoload !== undefined ? { autoload: patch.autoload ? 1 : 0 } : {}),
+          updatedAt: nowIso(),
+        })
+        .where(eq(bundleDocs.id, doc.id)),
+    { kind: "doc", op: "update", entityId: doc.id, bundleId, fields },
+  );
   return toDoc(await resolveDoc(db, bundleId, doc.id));
 }
 
@@ -164,7 +171,13 @@ export async function patchDoc(
   const doc = await resolveDoc(db, bundleId, ref);
   const content = applyEdits(doc.content, ops);
   const { bundleDocs } = db.tables;
-  await db.client.update(bundleDocs).set({ content, updatedAt: nowIso() }).where(eq(bundleDocs.id, doc.id));
+  await logged(db, (tx) => tx.update(bundleDocs).set({ content, updatedAt: nowIso() }).where(eq(bundleDocs.id, doc.id)), {
+    kind: "doc",
+    op: "update",
+    entityId: doc.id,
+    bundleId,
+    fields: ["content"],
+  });
   return toDoc(await resolveDoc(db, bundleId, doc.id));
 }
 
@@ -173,5 +186,10 @@ export async function deleteDoc(db: Db, userId: string, bundleId: string, ref: s
   await requireBundleCapability(db, userId, "edit_docs", ctx);
   const doc = await resolveDoc(db, bundleId, ref);
   const { bundleDocs } = db.tables;
-  await db.client.delete(bundleDocs).where(eq(bundleDocs.id, doc.id));
+  await logged(db, (tx) => tx.delete(bundleDocs).where(eq(bundleDocs.id, doc.id)), {
+    kind: "doc",
+    op: "delete",
+    entityId: doc.id,
+    bundleId,
+  });
 }
