@@ -46,7 +46,8 @@ function applyCors(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader("access-control-allow-methods", ALLOW_METHODS);
   const requested = req.headers["access-control-request-headers"];
   res.setHeader("access-control-allow-headers", (Array.isArray(requested) ? requested.join(", ") : requested) || DEFAULT_ALLOW_HEADERS);
-  res.setHeader("access-control-expose-headers", "Mcp-Session-Id");
+  // Accept-Ranges and friends let a player on another origin seek in a download.
+  res.setHeader("access-control-expose-headers", "Mcp-Session-Id, Accept-Ranges, Content-Range, Content-Length, ETag");
   res.setHeader("access-control-max-age", "600");
 }
 

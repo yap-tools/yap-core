@@ -90,7 +90,7 @@ Filters AND-combine: `{"property", "op", "value", "quantifier"?}`.
 
 Or in one call, from a URL: `POST /v1/bundles/:id/files/sideload` `{"url", "name"?, "mime_type"?}` → 201 with the finalized file. The server downloads it (plain GET, http(s) only, no credentials or headers; private addresses refused). Pass a direct link to the file, not a share or preview page, and check the returned `mimeType` and `size`. 502 = the URL failed or answered non-2xx, 504 = timed out, 403 "sideloading is disabled on this instance" = switched off by the operator.
 
-Then: `GET /v1/bundles/:id/files` (list), `GET /v1/files/:id/link` (mint expiring download link — always resolve `file://` refs this way before showing a user), `DELETE /v1/files/:id` (blob deleted immediately).
+Then: `GET /v1/bundles/:id/files` (list), `GET /v1/files/:id/link` (mint expiring download link — always resolve `file://` refs this way before showing a user; the link answers `Range` requests with `206`, so audio and video can stream and seek), `DELETE /v1/files/:id` (blob deleted immediately).
 
 ### Services & runs
 | Method & path | Notes |

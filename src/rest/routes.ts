@@ -39,6 +39,7 @@ import type { YapServer } from "../server.js";
 import { buildOriginPage } from "../widgets/pages.js";
 import { resolveCredential, scopeOf, type CredentialOutcome } from "../core/credential.js";
 import { bearerFrom, requireSysadmin, requireUser } from "./auth.js";
+import { contentRange, decideRange } from "./range.js";
 
 type Handler = (c: Context, auth: CredentialOutcome) => Promise<Response>;
 
@@ -915,11 +916,13 @@ export function registerRestRoutes(server: YapServer): void {
   // ---- Local-disk signed-token endpoints (the fs adapter's "presigning") ----------
   // Public routes gated solely by HMAC tokens minted after permission checks.
 
-  function requireFileToken(c: Context, scope: string, fileId: string): void {
+  /** Returns the token's expiry, in seconds since the epoch. */
+  function requireFileToken(c: Context, scope: string, fileId: string): number {
     const payload = verifyToken(c.req.query("token") ?? "", config.masterKey);
     if (!payload || payload.scope !== scope || payload.fileId !== fileId) {
       throw new YapError("unauthorized", `invalid or expired ${scope} token`);
     }
+    return payload.exp;
   }
 
   app.put(
@@ -934,19 +937,57 @@ export function registerRestRoutes(server: YapServer): void {
     }),
   );
 
+  // Serves whole files and single byte ranges, so browsers can stream and seek
+  // audio and video (see rest/range.ts). Hono answers HEAD through this GET
+  // handler and drops the body; the HEAD branch below makes sure no stream is
+  // opened for it.
   app.get(
     "/v1/files/:id/download",
     handle(async (c) => {
       const fileId = param(c, "id");
-      requireFileToken(c, "download", fileId);
-      const { stream, name, mimeType, size } = await filesCore.openDownloadStream(fileEnv, fileId);
-      c.header("content-type", mimeType || "application/octet-stream");
-      c.header("content-length", String(size));
+      const expires = requireFileToken(c, "download", fileId);
+      const info = await filesCore.describeDownload(fileEnv, fileId);
+      const decision = decideRange({
+        // Range is defined for GET only (RFC 9110, 14.2): HEAD describes the whole file.
+        range: c.req.method === "HEAD" ? undefined : c.req.header("range"),
+        ifRange: c.req.header("if-range"),
+        size: info.size,
+        etag: info.etag,
+        lastModified: info.lastModified,
+      });
+
+      c.header("accept-ranges", "bytes");
+      c.header("etag", info.etag);
+      c.header("last-modified", info.lastModified.toUTCString());
+      const range = contentRange(decision, info.size);
+      if (range) c.header("content-range", range);
+      if (decision.kind === "unsatisfiable") {
+        c.header("content-length", "0");
+        return c.body(null, 416);
+      }
+
+      // A browser may reuse bytes it already holds while the link is valid,
+      // and never past it.
+      const maxAge = Math.max(0, expires - Math.floor(Date.now() / 1000));
+      c.header("cache-control", `private, max-age=${maxAge}`);
+
+      c.header("content-type", info.mimeType || "application/octet-stream");
       // Default to inline so images/audio/video preview in place; ?download=1
       // forces an attachment so a Download action saves the file instead.
       const disposition = c.req.query("download") ? "attachment" : "inline";
-      c.header("content-disposition", `${disposition}; filename="${headerSafeFilename(name)}"`);
-      return c.body(Readable.toWeb(stream) as ReadableStream);
+      c.header("content-disposition", `${disposition}; filename="${headerSafeFilename(info.name)}"`);
+      const partial = decision.kind === "partial";
+      const length = partial ? decision.end - decision.start + 1 : info.size;
+      c.header("content-length", String(length));
+      const status = partial ? 206 : 200;
+      if (c.req.method === "HEAD") return c.body(null, status);
+
+      const { stream } = await filesCore.openDownloadStream(
+        fileEnv,
+        fileId,
+        partial ? { start: decision.start, end: decision.end } : undefined,
+      );
+      return c.body(Readable.toWeb(stream) as ReadableStream, status);
     }),
   );
 
