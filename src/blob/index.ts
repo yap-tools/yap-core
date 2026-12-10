@@ -9,8 +9,11 @@
  *   mints HMAC tokens for its own app-served upload/download endpoints —
  *   bytes do pass through the app layer, the accepted local-disk tradeoff.
  */
+import { createReadStream } from "node:fs";
+import { join } from "node:path";
 import type { Readable } from "node:stream";
 
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { Disk } from "flydrive";
 
 import type { YapConfig } from "../config.js";
@@ -30,12 +33,23 @@ export interface DownloadUrlOpts {
   download?: boolean;
 }
 
+/** An inclusive byte range, as HTTP's `bytes=start-end` counts it. */
+export interface ByteRange {
+  start: number;
+  end: number;
+}
+
 export interface BlobStore {
   driver: "fs" | "s3";
   put(key: string, bytes: Uint8Array): Promise<void>;
   /** Store a stream without holding it in memory; the caller bounds its size. */
   putStream(key: string, stream: Readable): Promise<void>;
   getStream(key: string): Promise<Readable>;
+  /**
+   * Stream only bytes start..end (inclusive) of the blob. FlyDrive has no
+   * ranged read, so each adapter implements this beside it, not through it.
+   */
+  getRangeStream(key: string, range: ByteRange): Promise<Readable>;
   delete(key: string): Promise<void>;
   /** null when no bytes exist at the key. */
   stat(key: string): Promise<BlobStat | null>;
@@ -93,9 +107,12 @@ export async function createBlobStore(config: YapConfig): Promise<BlobStore> {
   if (config.blob.driver === "fs") {
     const { FSDriver } = await import("flydrive/drivers/fs");
     const disk = new Disk(new FSDriver({ location: config.blob.root, visibility: "private" }));
+    const root = config.blob.root;
     return {
       driver: "fs",
       ...diskBacked(disk),
+      // Same path FlyDrive's fs driver reads (join(location, key)).
+      getRangeStream: async (key, { start, end }) => createReadStream(join(root, key), { start, end }),
       // App-served signed-token endpoints (see rest/routes.ts).
       uploadUrl: async (_key, fileId, ttlSeconds) => {
         const token = signToken({ scope: "upload", fileId }, config.masterKey, ttlSeconds);
@@ -112,18 +129,22 @@ export async function createBlobStore(config: YapConfig): Promise<BlobStore> {
 
   const { S3Driver } = await import("flydrive/drivers/s3");
   const s3 = config.blob;
-  const disk = new Disk(
-    new S3Driver({
-      credentials: { accessKeyId: s3.accessKeyId, secretAccessKey: s3.secretAccessKey },
-      region: s3.region,
-      ...(s3.endpoint ? { endpoint: s3.endpoint, forcePathStyle: s3.forcePathStyle } : {}),
-      bucket: s3.bucket,
-      visibility: "private",
-    }),
-  );
+  // One client shared by FlyDrive and the ranged read below.
+  const client = new S3Client({
+    credentials: { accessKeyId: s3.accessKeyId, secretAccessKey: s3.secretAccessKey },
+    region: s3.region,
+    ...(s3.endpoint ? { endpoint: s3.endpoint, forcePathStyle: s3.forcePathStyle } : {}),
+  });
+  const disk = new Disk(new S3Driver({ client, bucket: s3.bucket, visibility: "private" }));
   return {
     driver: "s3",
     ...diskBacked(disk),
+    // Download links on S3 are presigned URLs, which answer Range requests
+    // themselves; Yap only reads a range here when it serves the bytes.
+    getRangeStream: async (key, { start, end }) => {
+      const res = await client.send(new GetObjectCommand({ Bucket: s3.bucket, Key: key, Range: `bytes=${start}-${end}` }));
+      return res.Body as Readable;
+    },
     // FlyDrive parses numeric expiresIn as seconds.
     uploadUrl: async (key, _fileId, ttlSeconds) =>
       disk.getSignedUploadUrl(key, { expiresIn: ttlSeconds }),

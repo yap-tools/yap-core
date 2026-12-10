@@ -947,6 +947,19 @@ be the instance's externally reachable origin (https except on loopback).
   Yap serves them behind its own signed-token endpoints. Deleting a file
   deletes the blob immediately.
 
+  **Byte ranges.** A download link answers HTTP `Range` requests, so a browser
+  can stream and seek audio and video from it. S3 presigned links do this
+  themselves; on local disk the `/download` route sends `Accept-Ranges: bytes`,
+  an `ETag` and `Last-Modified` on every response, `206` with `Content-Range`
+  for a single range (reading only those bytes), and `416` with
+  `Content-Range: bytes */<size>` for a range that starts past the end. A
+  malformed `Range`, a request for several ranges, or an `If-Range` that no
+  longer matches the `ETag` or date gets `200` and the whole file. `HEAD`
+  returns the same headers without the body. `Cache-Control: private` lets
+  the browser keep the bytes until the link expires, and the edge exposes
+  `Accept-Ranges`, `Content-Range`, `Content-Length` and `ETag` to scripts on
+  other origins.
+
   **Renaming** (`update_file` with `{ id, name }`, or `PATCH /v1/files/:id`
   with `{ name }`, both gated by `edit_files`) changes only the record, on a
   reserved or a finalized file: the bytes stay put and `file://` references

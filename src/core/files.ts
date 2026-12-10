@@ -21,7 +21,7 @@ import { PassThrough, Readable } from "node:stream";
 import { and, asc, eq, lt } from "drizzle-orm";
 import libmime from "libmime";
 
-import type { BlobStore } from "../blob/index.js";
+import type { BlobStore, ByteRange } from "../blob/index.js";
 import type { YapConfig } from "../config.js";
 import { signToken } from "../crypto.js";
 import type { Db } from "../db/index.js";
@@ -527,6 +527,8 @@ export async function sideloadFile(
   }
 }
 
+type FileRow = Awaited<ReturnType<typeof getFileRow>>;
+
 async function getFileRow(db: Db, fileId: string) {
   const { files } = db.tables;
   const rows = await db.client.select().from(files).where(eq(files.id, fileId));
@@ -814,19 +816,57 @@ export async function storeUploadedBytes(
   return { size: bytes.byteLength };
 }
 
-export async function openDownloadStream(
-  env: FileEnv,
-  fileId: string,
-): Promise<{ stream: Awaited<ReturnType<BlobStore["getStream"]>>; name: string; mimeType: string; size: number }> {
-  const { db, blob } = env;
-  const file = await getFileRow(db, fileId);
-  if (file.status !== "finalized") throw notFound("file", fileId);
+/** What a download response says about a file, before any bytes are read. */
+export interface DownloadInfo {
+  name: string;
+  mimeType: string;
+  size: number;
+  /**
+   * Strong validator: id, size and finalize time together change whenever the
+   * bytes behind the id could have changed, so a client may resume a range
+   * against it (If-Range).
+   */
+  etag: string;
+  lastModified: Date;
+}
+
+function downloadInfo(file: FileRow): DownloadInfo {
+  // finalizedAt is set on every finalize; createdAt covers any row without it.
+  const modified = new Date(file.finalizedAt ?? file.createdAt);
   return {
-    stream: await blob.getStream(file.storageKey),
     name: file.name,
     mimeType: file.mimeType,
     size: file.size,
+    etag: `"${file.id}-${file.size}-${modified.getTime()}"`,
+    lastModified: modified,
   };
+}
+
+async function finalizedFile(db: Db, fileId: string) {
+  const file = await getFileRow(db, fileId);
+  if (file.status !== "finalized") throw notFound("file", fileId);
+  return file;
+}
+
+/** The headers' worth of a download (HEAD, and deciding a Range) without opening the bytes. */
+export async function describeDownload(env: FileEnv, fileId: string): Promise<DownloadInfo> {
+  return downloadInfo(await finalizedFile(env.db, fileId));
+}
+
+/**
+ * Open a finalized file's bytes for the download route: the whole file, or
+ * only the inclusive `range` when given (the caller has already checked it
+ * against the size).
+ */
+export async function openDownloadStream(
+  env: FileEnv,
+  fileId: string,
+  range?: ByteRange,
+): Promise<DownloadInfo & { stream: Readable }> {
+  const { blob } = env;
+  const file = await finalizedFile(env.db, fileId);
+  const stream = range ? await blob.getRangeStream(file.storageKey, range) : await blob.getStream(file.storageKey);
+  return { ...downloadInfo(file), stream };
 }
 
 /**
