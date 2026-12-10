@@ -122,7 +122,8 @@ anything: just below the first event whose writer is not yet past the horizon
 described below, or the newest id.
 
 Over HTTP the log is served live, filtered per caller, at `GET /v1/events`:
-see [events-feed.md](events-feed.md).
+see [events-feed.md](events-feed.md). Agents read it over MCP with
+`list_events` and `wait_events`, described there too.
 
 ### Ordering when several processes share Postgres
 

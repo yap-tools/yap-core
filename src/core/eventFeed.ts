@@ -43,8 +43,9 @@ import type { YapLogger } from "../logger.js";
 import { runOutsideScope, runWithScope, type ScopedAuth } from "./authScope.js";
 import { bundleCapabilityCtx, getBundleContext } from "./bundles.js";
 import { effectiveCapabilities } from "./capabilities.js";
-import { notFound, YapError } from "./errors.js";
+import { invalid, notFound, YapError } from "./errors.js";
 import {
+  EVENT_KINDS,
   EVENTS_CHANNEL,
   headEventId,
   MAX_EVENT_LIMIT,
@@ -87,6 +88,35 @@ export interface FeedRequest {
   bundleIds: string[];
   /** null: every kind. */
   kinds: EventKind[] | null;
+  /** Only events about this one entity (an item, a run, a doc: its id). Left out: all. */
+  entityId?: string | null;
+}
+
+/** How many pages of the log (1000 events each) one `pollFeed` answer scans at most. */
+export const MAX_POLL_PAGES = 10;
+
+const CURSOR = /^(0|[1-9]\d{0,15})$/;
+
+/**
+ * A cursor as a client sends it: a non-negative integer, as a number or a
+ * string. Null when absent or blank; anything else is a 400.
+ */
+export function parseCursor(raw: unknown, what: string): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const value = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (!CURSOR.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw invalid(`${what} must be an event id (a non-negative integer), got ${JSON.stringify(raw)}`);
+  }
+  return Number(value);
+}
+
+/** A list of event kinds as a client sends it; a 400 naming the ones that do not exist. */
+export function parseKinds(raw: string[]): EventKind[] {
+  const kinds = [...new Set(raw.map((k) => k.trim()))] as EventKind[];
+  const unknown = kinds.filter((k) => !(EVENT_KINDS as readonly string[]).includes(k));
+  if (unknown.length > 0) throw invalid(`unknown event kind(s): ${unknown.join(", ")}`, { allowed: EVENT_KINDS });
+  return kinds;
 }
 
 export interface EventHubOptions {
@@ -134,8 +164,9 @@ export class Subscription {
 
   /** Whether an event is in what this connection asked for (before permissions). */
   wants(event: ChangeEvent): boolean {
-    const { spaceIds, bundleIds, kinds } = this.request;
+    const { spaceIds, bundleIds, kinds, entityId } = this.request;
     if (kinds && !kinds.includes(event.kind)) return false;
+    if (entityId && event.entityId !== entityId) return false;
     if (spaceIds.includes(event.spaceId)) return true;
     return event.bundleId !== null && bundleIds.includes(event.bundleId);
   }
@@ -719,11 +750,11 @@ export class FeedSession {
       this.live = true;
       return null;
     }
-    const { spaceIds, bundleIds, kinds } = this.sub.request;
+    const { spaceIds, bundleIds, kinds, entityId } = this.sub.request;
     const page = await readEvents(this.db, {
       after: this.cursor,
       limit: MAX_EVENT_LIMIT,
-      filter: { spaceIds, bundleIds, ...(kinds ? { kinds } : {}) },
+      filter: { spaceIds, bundleIds, ...(kinds ? { kinds } : {}), ...(entityId ? { entityId } : {}) },
     });
     const out: ChangeEvent[] = [];
     let reachedHead = false;
@@ -765,4 +796,53 @@ export class FeedSession {
     }
     return out;
   }
+}
+
+// ---- Long-poll --------------------------------------------------------------------
+
+/** One long-poll answer: events and the cursor for the next request, or a cursor that has fallen behind retention. */
+export type PollAnswer =
+  | { reset: false; events: ChangeEvent[]; next: number }
+  | { reset: true; oldestId: number };
+
+/**
+ * One request-response read of the feed, the same for every transport that
+ * cannot stream (the HTTP long-poll, the MCP tools). Replays what came after
+ * `after` (none: starts at the head, so only newer events), then, with
+ * `waitMs`, waits for the next live one. Returns as soon as at least one
+ * event can be returned, or when `waitMs` runs out.
+ *
+ * At most MAX_POLL_PAGES pages of the log are scanned per answer: a caller who
+ * may see little of a busy space gets an empty answer and a `next` further
+ * on, rather than one request scanning everything kept. With `limit`, an
+ * answer holds at most that many events and `next` is the last one's id, so
+ * the rest comes with the next request.
+ */
+export async function pollFeed(
+  session: FeedSession,
+  opts: { after: number | null; waitMs: number; limit?: number },
+): Promise<PollAnswer> {
+  const { limit } = opts;
+  const deadline = Date.now() + opts.waitMs;
+  if (opts.after !== null) {
+    const oldestId = await session.missedPruned();
+    if (oldestId !== null) return { reset: true, oldestId };
+  }
+  const answer = (events: ChangeEvent[]): PollAnswer => {
+    if (limit !== undefined && events.length > limit) {
+      return { reset: false, events: events.slice(0, limit), next: events[limit - 1]!.id };
+    }
+    return { reset: false, events, next: session.cursor };
+  };
+  const events: ChangeEvent[] = [];
+  let pages = 0;
+  for (let page = await session.replayPage(); page !== null; page = await session.replayPage()) {
+    events.push(...page);
+    if (events.length > 0 || ++pages >= MAX_POLL_PAGES) return answer(events);
+  }
+  if (opts.waitMs > 0) {
+    const first = await session.nextLive(deadline);
+    if (first) events.push(first, ...(await session.drainLive()));
+  }
+  return answer(events);
 }

@@ -126,11 +126,11 @@ function widgetCspDomains(config: YapConfig): string[] {
 }
 
 export function registerMcpTools(server: YapServer): void {
-  const { mcp, db, config, blob, logger, registry, scheduler, build } = server;
+  const { mcp, db, config, blob, logger, registry, scheduler, build, events } = server;
   // `logger` rides along for the runs layer: a failed run's detail belongs in
   // the server log, since the row an agent reads keeps only the flat message.
   // `scheduler` for schedule edits, which re-arm it.
-  const env = { db, config, blob, logger, registry, scheduler, baseUrl: config.baseUrl };
+  const env = { db, config, blob, logger, registry, scheduler, events, baseUrl: config.baseUrl };
 
   // Every tool executes inside the session's scope context (if the session
   // authenticated with an OAuth token or a scoped access key) so capability

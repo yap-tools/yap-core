@@ -277,6 +277,8 @@ export interface EventFilter {
   /** Events in these bundles. With `spaceIds`, an event matching either passes. */
   bundleIds?: string[];
   kinds?: EventKind[];
+  /** Events about this one entity (an item, a run, a doc: its id). */
+  entityId?: string;
 }
 
 export const DEFAULT_EVENT_LIMIT = 100;
@@ -296,7 +298,8 @@ export async function readEvents(
   const after = Math.max(0, Math.floor(opts.after ?? 0));
   const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? DEFAULT_EVENT_LIMIT)), MAX_EVENT_LIMIT);
   const conditions: SQL[] = [sql`${events.id} > ${after}`];
-  const { spaceIds, bundleIds, kinds } = opts.filter ?? {};
+  const { spaceIds, bundleIds, kinds, entityId } = opts.filter ?? {};
+  if (entityId !== undefined) conditions.push(sql`${events.entityId} = ${entityId}`);
   if (spaceIds || bundleIds) {
     const scopes: SQL[] = [];
     if (spaceIds && spaceIds.length > 0) scopes.push(inArray(events.spaceId, spaceIds));

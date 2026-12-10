@@ -6,6 +6,9 @@ that it is allowed to read, as it is committed. It is one-way and plain HTTP:
 Server-Sent Events for clients that can hold a stream open, and a long-poll
 answer on the same endpoint for those that cannot.
 
+Agents that work over MCP read the same log through two tools instead (see
+[Over MCP](#over-mcp)).
+
 Events carry no values, only what changed (see [the event](change-log.md#the-event)).
 A client that needs the new state fetches it through the normal API, which
 applies its permissions again.
@@ -117,6 +120,48 @@ answer with `next` moved on, and simply asks again. Without a cursor and without
 the answer is immediate and `next` is the current head: a way to get a
 starting cursor. A pruned cursor answers
 `{ "events": [], "next": null, "reset": { "oldestId": …, "cursor": … } }`.
+
+## Over MCP
+
+Over MCP the transport is stateless here: a client cannot hold a stream, and
+there is no event store to resume one. The log is therefore offered as two
+second-tier tools, answered through the same long-poll as above. The code is
+`pollFeed` in `src/core/eventFeed.ts`, which the HTTP route and the tools
+both call, with the same `FeedSession`, so a caller sees exactly what
+`GET /v1/events` shows them, per kind and per capability, and a token's or
+scoped key's limits narrow it the same way.
+
+Both tools take a bundle (`bundle_id` on the call: that bundle's events) or
+none (every bundle of the call's space the caller can read, and the space's
+own events).
+
+| Param | |
+|---|---|
+| `after` | The cursor, the `next` of the last answer. Left out: starts from now, so the answer has no events and `next` is the current head. |
+| `kinds` | Array of kinds to keep, or a comma list. All when left out. |
+| `entity` | Only events about this id (an item, a doc, a run). Not offered on `GET /v1/events`. |
+| `limit` | Events per answer, 1 to 500 (default 100). `next` is then the last event returned, so the rest follows. |
+| `wait_ms` | `wait_events` only: how long to wait for an event. Capped at `YAP_RUN_WAIT_CAP_MS` (default 25000), which is also the default. |
+
+`list_events` answers at once; `wait_events` answers when at least one matching
+event exists after the cursor, or when `wait_ms` runs out with no events. The
+answer is `{ events, next }`, and `next` is what to send as `after` next time
+(it can move past events the caller may not see). A cursor older than the
+oldest event kept answers `{ reset: true, oldest }`: the caller has missed
+events, reloads what it tracks with the normal tools and starts again from
+`after: oldest - 1`. A bundle or space the caller cannot read is `not_found`.
+
+A call counts against `YAP_EVENTS_MAX_CONNECTIONS` and `YAP_EVENTS_MAX_PER_USER`
+while it runs, as a waiting long-poll does (the error is `too_many_requests`).
+
+**Waiting for a run.** Take a cursor (`list_events` with no params), start the
+run, then call `wait_events` with `kinds: ["run"]`, `entity` set to the run's
+id and that cursor as `after`. Each answer carries the run's status events
+(`queued`, `running`, `succeeded` or `failed` in `status`); send `next` back
+and call again until the status is terminal. That is a call per status change
+rather than a `get_run` poll, and `get_run` then reads the result. Taking the
+cursor before starting the run is what keeps a fast run from finishing between
+the start and the wait.
 
 ## Example client
 

@@ -21,29 +21,16 @@ import type { Context } from "hono";
 
 import { currentScope } from "../core/authScope.js";
 import { resolveCredential, type CredentialOutcome } from "../core/credential.js";
-import { FeedSession, type FeedRequest } from "../core/eventFeed.js";
-import { EVENT_KINDS, type ChangeEvent, type EventKind } from "../core/events.js";
+import { FeedSession, parseCursor, parseKinds, pollFeed, type FeedRequest } from "../core/eventFeed.js";
+import type { ChangeEvent, EventKind } from "../core/events.js";
 import { invalid, YapError } from "../core/errors.js";
 import type { YapServer } from "../server.js";
 import { bearerFrom, requireUser } from "./auth.js";
 
 /** The longest a long-poll waits, as for `wait_ms` on a run. */
 export const MAX_EVENTS_WAIT_MS = 25_000;
-/** How many pages of the log (1000 events each) one long-poll answer scans at most. */
-export const MAX_POLL_PAGES = 10;
 /** How many spaces and bundles one connection may ask for. */
 export const MAX_FEED_TARGETS = 100;
-
-const CURSOR = /^(0|[1-9]\d{0,15})$/;
-
-function parseCursor(raw: string | undefined, what: string): number | null {
-  if (raw === undefined || raw.trim() === "") return null;
-  const value = raw.trim();
-  if (!CURSOR.test(value) || !Number.isSafeInteger(Number(value))) {
-    throw invalid(`${what} must be an event id (a non-negative integer), got ${JSON.stringify(raw)}`);
-  }
-  return Number(value);
-}
 
 function parseRequest(c: Context): FeedRequest {
   const ids = (name: string): string[] => {
@@ -60,9 +47,7 @@ function parseRequest(c: Context): FeedRequest {
   const rawKinds = c.req.query("kinds");
   let kinds: EventKind[] | null = null;
   if (rawKinds !== undefined) {
-    kinds = [...new Set(rawKinds.split(",").map((k) => k.trim()))] as EventKind[];
-    const unknown = kinds.filter((k) => !(EVENT_KINDS as readonly string[]).includes(k));
-    if (unknown.length > 0) throw invalid(`unknown event kind(s): ${unknown.join(", ")}`, { allowed: EVENT_KINDS });
+    kinds = parseKinds(rawKinds.split(","));
   }
   return { spaceIds, bundleIds, kinds };
 }
@@ -104,25 +89,11 @@ export async function serveEventFeed(c: Context, auth: CredentialOutcome, server
 }
 
 async function longPoll(c: Context, session: FeedSession, after: number | null, wait: number): Promise<Response> {
-  const deadline = Date.now() + wait;
-  if (after !== null) {
-    const oldestId = await session.missedPruned();
-    if (oldestId !== null) return c.json({ events: [], next: null, reset: { oldestId, cursor: oldestId - 1 } });
+  const answer = await pollFeed(session, { after, waitMs: wait });
+  if (answer.reset) {
+    return c.json({ events: [], next: null, reset: { oldestId: answer.oldestId, cursor: answer.oldestId - 1 } });
   }
-  const events: ChangeEvent[] = [];
-  // At most MAX_POLL_PAGES pages of the log per answer: a caller who may see
-  // little of a busy space gets an empty answer and a `next` further on,
-  // rather than one request scanning everything kept.
-  let pages = 0;
-  for (let page = await session.replayPage(); page !== null; page = await session.replayPage()) {
-    events.push(...page);
-    if (events.length > 0 || ++pages >= MAX_POLL_PAGES) return c.json({ events, next: session.cursor });
-  }
-  if (events.length === 0 && wait > 0) {
-    const first = await session.nextLive(deadline);
-    if (first) events.push(first, ...(await session.drainLive()));
-  }
-  return c.json({ events, next: session.cursor });
+  return c.json({ events: answer.events, next: answer.next });
 }
 
 async function stream(

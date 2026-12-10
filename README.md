@@ -706,6 +706,9 @@ events `run_services`, the rest any capability on the bundle. The stream, the
 long-poll, a client example and how it works across several processes are in
 [docs/events-feed.md](docs/events-feed.md).
 
+Agents, which cannot hold a stream open over MCP, read the same log with the
+`list_events` and `wait_events` tools (see [The MCP surface](#the-mcp-surface)).
+
 ## The MCP surface
 
 Progressive disclosure — a small fixed tool set that reveals the tree one
@@ -730,7 +733,13 @@ metadata and descending only into the relevant branch:
   `update_file`, `delete_file`,
   `run_service`, `get_run`, `list_runs`, `create_schedule`, `update_schedule`,
   `delete_schedule`, `list_schedules`, and the deprecated `fire_hook` alias
-  (kept until 1.0). Service authoring (`edit_services`): `get_service`,
+  (kept until 1.0). The change log: `list_events` reads it after a cursor and
+  `wait_events` waits (up to `wait_ms`, capped like a run's) for the next
+  matching event, on a bundle or, without `bundle_id`, on the whole space;
+  `wait_events` with `kinds: ["run"]` and `entity` set to a run id returns on
+  each status change of that run, so waiting for a run is one call in a loop
+  rather than `get_run` polling. Same filtering as `GET /v1/events`
+  ([docs/events-feed.md](docs/events-feed.md#over-mcp)). Service authoring (`edit_services`): `get_service`,
   `create_service`, `update_service`, `delete_service`, `secret_request` and
   `approval_request`.
   Management (gated by the matching capability): `update_space` /

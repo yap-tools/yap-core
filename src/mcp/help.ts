@@ -120,6 +120,18 @@ A bundle holds docs, item-types (schemas with items), static files, and services
   update_schedule, delete_schedule and list_schedules (load_bundle shows them
   too). Only the owner may change what or when a schedule runs, or turn it
   back on; anyone else with run_services may disable or delete it.
+- **Change log** — what changed, never the new values. list_events reads it
+  after a cursor, wait_events waits for the next matching event instead of
+  polling; both take a bundle (bundle_id) or, without bundle_id, the whole
+  space. An event names the kind (item, file, doc, item_type, service,
+  schedule, run, bundle, space), the op, the entity id, the changed field
+  names and, for a run, its new status; refetch the data with the normal
+  tools. You only get events you could read there. Always pass the answer's
+  next back as after; {reset: true, oldest} means the cursor is older than
+  what is kept (7 days by default), so reload what you track and start from
+  oldest - 1. To wait for a run: take a cursor with list_events, start the
+  run, then wait_events with kinds ["run"], entity the run id and that
+  cursor, until its status is succeeded or failed.
 - **User doc** — account-level guidance attached to you, available across all
   your spaces. Docs flagged autoload are returned by load at session start.
 - **Widget** — an interactive panel some results render inline (file cards,
@@ -156,7 +168,8 @@ A bundle holds docs, item-types (schemas with items), static files, and services
    update_service, delete_service, secret_request and approval_request for
    authors),
    schedules (create_schedule,
-   update_schedule, delete_schedule, list_schedules), and management — gated by the matching capability:
+   update_schedule, delete_schedule, list_schedules), the change log
+   (list_events, wait_events), and management — gated by the matching capability:
    spaces (update_space/delete_space, manage_space), roles
    (list_grants/grant_role/revoke_grant, manage_roles: rows name the grantee
    with userName and userEmail; grant_role takes user_id or email), bundles & schemas
