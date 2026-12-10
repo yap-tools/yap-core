@@ -15,7 +15,9 @@
  *   the normal API, which applies that reader's permissions.
  * - **Notify after commit.** Once the transaction has committed, the new ids
  *   go to the in-process listeners (`onEvents`). Never before: a listener that
- *   reads back must find the rows.
+ *   reads back must find the rows. On Postgres the transaction also sends
+ *   `NOTIFY yap_events`, which Postgres delivers to other processes only on
+ *   commit (the live feed, eventFeed.ts, listens for it).
  *
  * Who made a change rides AsyncLocalStorage (`runWithOrigin`), set where a
  * change enters the process: the MCP tool wrapper, the REST handler wrapper,
@@ -191,8 +193,19 @@ export function* insertEvents(db: Db, tx: DbClient, changes: Change[], origin: C
     const inserted: { id: number }[] = yield tx.insert(events).values(rows).returning({ id: events.id });
     ids.push(...inserted.map((r) => Number(r.id)));
   }
+  if (db.dialect === "pg") {
+    // Wakes the live feed in every process sharing the database. Postgres
+    // holds a NOTIFY until its transaction commits and drops it on rollback,
+    // so listeners hear only of committed events.
+    yield (tx as unknown as { execute(q: SQL): Promise<unknown> }).execute(
+      sql`SELECT pg_notify(${EVENTS_CHANNEL}, ${String(Math.max(...ids))})`,
+    );
+  }
   return ids;
 }
+
+/** The Postgres channel that announces committed events to every process (payload: the highest new id). */
+export const EVENTS_CHANNEL = "yap_events";
 
 // ---- Listening --------------------------------------------------------------
 
@@ -323,6 +336,28 @@ export async function readEvents(
     actorUserId: r.actorUserId,
     source: r.source as EventSource,
   }));
+}
+
+/**
+ * The highest id a reader can take as its cursor right now without missing
+ * anything: on Postgres, just below the first event whose writer is not yet
+ * past the horizon (see readEvents), else the newest id. 0 when the log is
+ * empty. A live reader that starts here misses nothing written after it.
+ */
+export async function headEventId(db: Db): Promise<number> {
+  const { events } = db.tables;
+  if (db.dialect === "pg") {
+    const [row] = await db.client
+      .select({
+        newest: max(events.id),
+        unsettled: min(sql`CASE WHEN "xid" >= pg_snapshot_xmin(pg_current_snapshot()) THEN ${events.id} END`),
+      })
+      .from(events);
+    if (row?.unsettled != null) return Number(row.unsettled) - 1;
+    return row?.newest == null ? 0 : Number(row.newest);
+  }
+  const [row] = await db.client.select({ newest: max(events.id) }).from(events);
+  return row?.newest == null ? 0 : Number(row.newest);
 }
 
 /** The oldest id still in the log, or null when it is empty. A cursor below it has missed pruned events. */

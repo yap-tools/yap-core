@@ -40,6 +40,7 @@ import type { YapServer } from "../server.js";
 import { buildOriginPage } from "../widgets/pages.js";
 import { resolveCredential, scopeOf, type CredentialOutcome } from "../core/credential.js";
 import { bearerFrom, requireSysadmin, requireUser } from "./auth.js";
+import { serveEventFeed } from "./events.js";
 import { contentRange, decideRange } from "./range.js";
 
 type Handler = (c: Context, auth: CredentialOutcome) => Promise<Response>;
@@ -1441,6 +1442,15 @@ export function registerRestRoutes(server: YapServer): void {
       );
       return c.html(html);
     }),
+  );
+
+  // ---- Event feed ---------------------------------------------------------------
+
+  // The change log, live: Server-Sent Events, or a long-poll for clients that
+  // cannot stream. See rest/events.ts and docs/events-feed.md.
+  app.get(
+    "/v1/events",
+    handle((c, auth) => serveEventFeed(c, auth, server)),
   );
 
   // ---- User docs ----------------------------------------------------------------

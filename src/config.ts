@@ -213,6 +213,10 @@ export interface YapConfig {
   runRetentionDays: number;
   /** Change-log events older than this are pruned by the same sweep; 0 keeps them forever. */
   eventRetentionDays: number;
+  /** Open event-feed connections (GET /v1/events) this process serves at once; beyond it, 429. */
+  eventsMaxConnections: number;
+  /** Open event-feed connections one user may hold on this process; beyond it, 429. */
+  eventsMaxPerUser: number;
   orphanSweepIntervalMs: number;
   /** Reserved file records older than this are swept. */
   orphanMaxAgeMs: number;
@@ -595,6 +599,8 @@ export function loadConfig(env: Env = process.env): YapConfig {
     runRetentionDays: intEnv(env, "YAP_RUN_RETENTION_DAYS", 7),
     // Bounded so the cutoff date stays a date: 100 years is "forever" in practice, and 0 says so outright.
     eventRetentionDays: nonNegativeIntEnv(env, "YAP_EVENT_RETENTION_DAYS", 7, 36_500),
+    eventsMaxConnections: intEnv(env, "YAP_EVENTS_MAX_CONNECTIONS", 500, 100_000),
+    eventsMaxPerUser: intEnv(env, "YAP_EVENTS_MAX_PER_USER", 20, 100_000),
     orphanSweepIntervalMs: intEnv(env, "YAP_ORPHAN_SWEEP_INTERVAL_MS", 10 * 60 * 1000, MAX_TIMER_MS),
     orphanMaxAgeMs: intEnv(env, "YAP_ORPHAN_MAX_AGE_MS", 60 * 60 * 1000),
     driversDir: env.YAP_DRIVERS_DIR || "./drivers",

@@ -112,8 +112,17 @@ pruned events and has to start over from a fresh read.
 In the same process, `onEvents(db, listener)` calls the listener with the new
 ids once a write has committed, never before, so a listener that reads back
 finds the rows. Writes made by another process sharing the database are not
-heard this way: read the log for those. A listener that throws is ignored:
-the write it reports has already committed and is not undone.
+heard this way. On Postgres every write also sends `NOTIFY yap_events` (the new
+highest id) inside its transaction, which Postgres delivers only on commit, so
+a process can `LISTEN` for the others' writes. A listener that throws is
+ignored: the write it reports has already committed and is not undone.
+
+`headEventId(db)` is the highest id a reader can start from without missing
+anything: just below the first event whose writer is not yet past the horizon
+described below, or the newest id.
+
+Over HTTP the log is served live, filtered per caller, at `GET /v1/events`:
+see [events-feed.md](events-feed.md).
 
 ### Ordering when several processes share Postgres
 

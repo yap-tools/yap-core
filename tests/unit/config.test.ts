@@ -115,6 +115,22 @@ describe("change log config", () => {
   });
 });
 
+describe("event feed config", () => {
+  it("allows 500 connections, 20 per user, by default; takes positive whole numbers", () => {
+    const config = loadConfig(base);
+    expect([config.eventsMaxConnections, config.eventsMaxPerUser]).toEqual([500, 20]);
+    const set = loadConfig({ ...base, YAP_EVENTS_MAX_CONNECTIONS: "50", YAP_EVENTS_MAX_PER_USER: "2" });
+    expect([set.eventsMaxConnections, set.eventsMaxPerUser]).toEqual([50, 2]);
+  });
+
+  it("refuses zero, negative or non-numeric limits", () => {
+    for (const value of ["0", "-1", "many"]) {
+      expect(() => loadConfig({ ...base, YAP_EVENTS_MAX_CONNECTIONS: value }), value).toThrow(ConfigError);
+      expect(() => loadConfig({ ...base, YAP_EVENTS_MAX_PER_USER: value }), value).toThrow(ConfigError);
+    }
+  });
+});
+
 describe("run config", () => {
   it("defaults: 25s wait cap, no timeout cap, 7-day retention", () => {
     const config = loadConfig(base);

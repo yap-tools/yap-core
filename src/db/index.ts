@@ -65,6 +65,8 @@ export interface Db {
   snapshotRead<T>(fn: (read: (table: string) => Promise<Record<string, unknown>[]>) => Promise<T>): Promise<T>;
   /** Drop every data table plus migration bookkeeping (restore --force). */
   dropAllTables(): Promise<void>;
+  /** Postgres: the connection string, for a connection of the caller's own (the event feed's LISTEN). */
+  url?: string;
   close(): Promise<void>;
 }
 
@@ -299,6 +301,7 @@ export async function createDb(
 
   return guarded({
     dialect: "pg",
+    url: config.url,
     client: client as unknown as DbClient,
     tables: pgSchema as unknown as Tables,
     transaction: (fn) =>

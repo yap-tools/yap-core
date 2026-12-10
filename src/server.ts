@@ -18,6 +18,7 @@ import { bearerToken, resolveCredential, scopeOf } from "./core/credential.js";
 import { createHttpDriver } from "./core/drivers/http.js";
 import { createMailDriver } from "./core/drivers/mail/index.js";
 import { DriverRegistry } from "./core/drivers/registry.js";
+import { EventHub } from "./core/eventFeed.js";
 import { createScheduler, type Scheduler } from "./core/scheduler.js";
 import type { Db } from "./db/index.js";
 import { displayVersion, ownBuildInfo, type BuildInfo } from "./instance/version.js";
@@ -51,6 +52,8 @@ export interface YapServer {
   scheduler: Scheduler;
   /** The running server's build, as both surfaces report it. */
   build: BuildInfo;
+  /** The live event feed's shared reader (GET /v1/events). */
+  events: EventHub;
   start(): Promise<void>;
   stop(): Promise<void>;
 }
@@ -173,6 +176,7 @@ Stored references are opaque — resolve before showing them to a user: file://{
     logger,
     scheduler: createScheduler({ db, blob, config, registry, logger }),
     build,
+    events: new EventHub(db, logger, { maxConnections: config.eventsMaxConnections, maxPerUser: config.eventsMaxPerUser }, db.url),
     start: async () => {
       // fastmcp on loopback; the edge proxy owns the public port.
       const internalPort = await startOnLoopbackPort((port) =>
@@ -196,6 +200,9 @@ Stored references are opaque — resolve before showing them to a user: file://{
     },
     stop: async () => {
       server.scheduler.stop();
+      // Open feeds are responses that never end on their own: end them, or
+      // closing the listeners below would wait for them forever.
+      server.events.close();
       if (edge) {
         await new Promise<void>((resolve) => edge!.close(() => resolve()));
         edge = undefined;

@@ -12,6 +12,7 @@ export type ErrorCode =
   | "conflict"
   | "payload_too_large"
   | "unsupported_media_type"
+  | "too_many_requests"
   | "internal"
   | "bad_gateway"
   | "gateway_timeout";
@@ -24,6 +25,7 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   conflict: 409,
   payload_too_large: 413,
   unsupported_media_type: 415,
+  too_many_requests: 429,
   internal: 500,
   bad_gateway: 502,
   gateway_timeout: 504,

@@ -1,0 +1,203 @@
+# Event feed
+
+`GET /v1/events` serves the [change log](change-log.md) as a live feed. A
+client says which spaces and bundles it follows and gets every change in them
+that it is allowed to read, as it is committed. It is one-way and plain HTTP:
+Server-Sent Events for clients that can hold a stream open, and a long-poll
+answer on the same endpoint for those that cannot.
+
+Events carry no values, only what changed (see [the event](change-log.md#the-event)).
+A client that needs the new state fetches it through the normal API, which
+applies its permissions again.
+
+The code lives in `src/rest/events.ts` (HTTP) and `src/core/eventFeed.ts`
+(reading, fan-out and filtering).
+
+## Request
+
+```
+GET /v1/events?space=<id>&bundle=<id>&kinds=item,doc&after=<cursor>
+Authorization: Bearer <access key or OAuth access token>
+Accept: text/event-stream
+Last-Event-ID: <cursor>
+```
+
+| Parameter | |
+|---|---|
+| `space` | A space to follow: every event in it, its own and each of its bundles'. Repeat it for several. |
+| `bundle` | A bundle to follow. Repeat it for several. At least one `space` or `bundle`, at most 100 together. |
+| `kinds` | Comma list of event kinds to keep (`item`, `file`, `doc`, `item_type`, `service`, `schedule`, `run`, `bundle`, `space`). All kinds when left out. |
+| `after` | The cursor: the id of the last event the client has. Events after it are replayed first. |
+| `Last-Event-ID` header | The same cursor; wins over `after`. A reconnecting SSE client sends it. |
+| `wait` | Long-poll only: how long to wait for an event, in ms (at most 25000; default 0). |
+
+Credentials are the usual ones: a user's access key or an OAuth access token.
+The sysadmin key is refused, as on every content route. Asking for a space or
+bundle the caller cannot read is a 404, exactly as the rest of the API answers,
+so the feed tells no one more about what exists than REST does.
+
+## Server-Sent Events
+
+With `Accept: text/event-stream` the answer is a stream:
+
+```
+id: 1042
+event: change
+data: {"id":1042,"at":"2026-12-10T09:14:03.120Z","spaceId":"…","bundleId":"…","kind":"item","op":"update","entityId":"…","itemTypeId":"…","fields":["status"],"status":null,"actorUserId":"…","source":"mcp"}
+
+: ping
+```
+
+- **`change`**: one event of the log. `id:` is its id, so a client that keeps
+  the last `id:` it saw has its cursor.
+- **`ready`**: sent first when the request has no cursor. `id:` and
+  `data: {"cursor": <id>}` give the current head: the stream goes live from
+  there, and the client should store it as its cursor.
+- **`reset`**: the cursor is older than anything still kept (events are pruned
+  after `YAP_EVENT_RETENTION_DAYS`), so the client has missed events.
+  `data: {"oldestId": <id>, "cursor": <id - 1>}`; the stream then closes. The
+  client reloads its state in full and reconnects with `after` set to `cursor`.
+- **`reauth`**: the credential stopped working (revoked, or the OAuth token
+  expired). The stream then closes. The client gets a fresh token and
+  reconnects with its cursor.
+- **`: ping`**: a comment every 25 s, so proxies and clients see the
+  connection is alive.
+
+On connect the feed first replays everything after the cursor (paged, in id
+order), then switches to live events without a gap or a repeat. Events reach
+the client in id order.
+
+A client that reads too slowly is cut off: each connection may have 1000
+events waiting, and one that fills that is closed without a `reset`. It
+reconnects with its cursor and carries on.
+
+### Who sees what
+
+An event is sent only when the caller can read where it happened, with the
+capability its kind needs:
+
+| `kind` | Needs, on the event's bundle |
+|---|---|
+| `item` | `read_items` |
+| `file` | `read_files` |
+| `run` | `run_services` (what `get_run` needs) |
+| `doc`, `item_type`, `service`, `schedule`, `bundle` | any capability on the bundle |
+| `space` | any capability on the space itself |
+
+The capabilities are the caller's effective ones, so an OAuth token's role and
+its space/bundle limit, and a scoped key's role, narrow them exactly as they
+narrow every other request. Following a space means following each of its
+bundles the caller can read; a caller who reaches a space through a grant on
+one bundle gets that bundle's events and none of the space's own.
+
+They are worked out when the stream opens and again whenever a grant changes
+(in any process sharing the database) and at least every 60 s. Until that is
+done no event goes out, so a revoked grant stops events at once. The
+credential itself is checked again every 60 s; a revoked or expired one gets
+`reauth`.
+
+A bundle or space that is deleted lets one more event through to those who
+could read it: its own `delete`.
+
+## Long-poll
+
+Without `Accept: text/event-stream` the answer is one JSON object, with the
+same filtering:
+
+```json
+{ "events": [ … ], "next": 1042 }
+```
+
+It comes as soon as at least one event can be returned, or when `wait` runs
+out (then `events` is empty). `next` is the cursor for the next request. It
+can move past events the caller may not see, so always send the `next` you
+got back, not the id of the last event. One answer looks through at most
+10 000 events of the log; a client far behind on a busy space may get an empty
+answer with `next` moved on, and simply asks again. Without a cursor and without `wait`,
+the answer is immediate and `next` is the current head: a way to get a
+starting cursor. A pruned cursor answers
+`{ "events": [], "next": null, "reset": { "oldestId": …, "cursor": … } }`.
+
+## Example client
+
+A browser's `EventSource` cannot send an `Authorization` header, so read the
+stream with `fetch`. This one keeps its cursor, reconnects after a `reauth` or
+a dropped connection, and reloads in full after a `reset`:
+
+```js
+async function follow({ baseUrl, getToken, query, cursor, onEvent, reload }) {
+  for (;;) {
+    const res = await fetch(`${baseUrl}/v1/events?${query}`, {
+      headers: {
+        authorization: `Bearer ${await getToken()}`,
+        accept: "text/event-stream",
+        ...(cursor != null ? { "last-event-id": String(cursor) } : {}),
+      },
+    });
+    if (res.status === 429) { await sleep(5000); continue; }
+    if (!res.ok) throw new Error(`event feed: ${res.status}`);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += value;
+        let end;
+        while ((end = buffer.indexOf("\n\n")) !== -1) {
+          const frame = Object.fromEntries(
+            buffer.slice(0, end).split("\n")
+              .filter((line) => !line.startsWith(":"))
+              .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 2)]),
+          );
+          buffer = buffer.slice(end + 2);
+          if (frame.event === "change") { await onEvent(JSON.parse(frame.data)); cursor = Number(frame.id); }
+          else if (frame.event === "ready") cursor = Number(frame.id);
+          else if (frame.event === "reset") { await reload(); cursor = JSON.parse(frame.data).cursor; }
+          // "reauth": the stream ends next; the loop reconnects with a fresh token.
+        }
+      }
+    } catch {
+      // connection dropped: reconnect from the cursor
+    }
+    await sleep(1000);
+  }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+```
+
+**Keep Yap credentials out of browsers.** A web app should read the feed on
+its own server, with its own credential, and pass events on to its pages
+(over its own SSE or WebSocket, with its own sessions). A token in a page can
+be read by any script on it.
+
+## Several processes and Postgres
+
+Each server process runs one shared reader. It wakes when the process itself
+commits events and reads the new ones once, through `readEvents`, then hands
+them to every open connection, which filters them in memory. There is never a
+query per connection per event.
+
+On Postgres, several processes can share one database. Every writer sends
+`NOTIFY yap_events` (payload: the new highest id) inside its transaction, which
+Postgres delivers only once it commits. Every process that has feeds open
+`LISTEN`s on that channel, and also reads every 2 s, so a notification lost
+with a dropped connection only delays events. A grant change is passed on the
+same way, on `yap_grants`, so permissions are recomputed in every process.
+SQLite has one process and uses the in-process signal alone.
+
+## Limits
+
+`YAP_EVENTS_MAX_CONNECTIONS` (default 500) and `YAP_EVENTS_MAX_PER_USER`
+(default 20) cap the open feed connections, streams and waiting long-polls
+alike. A connection beyond either is refused with 429. Both count per
+process: several processes sharing a database each allow that many.
+
+## Proxies
+
+The response carries `Cache-Control: no-cache` and `X-Accel-Buffering: no`
+(which tells nginx not to buffer it). Caddy's `reverse_proxy` flushes
+`text/event-stream` responses as they come and needs no change. Any proxy in
+front must not time out an open response: Yap's own listener has no request
+timeout for this reason, and the 25 s ping keeps idle-connection timeouts from
+firing.
