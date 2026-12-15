@@ -30,6 +30,15 @@ import { currentScope } from "../core/authScope.js";
 import { FeedSession, parseCursor, parseKinds, pollFeed, type EventHub, type FeedRequest } from "../core/eventFeed.js";
 import { DEFAULT_EVENT_LIMIT } from "../core/events.js";
 import { createLogger } from "../logger.js";
+import {
+  createdReceipt,
+  docReceipt,
+  docReturns,
+  ITEMS_CREATED_RETURNS,
+  ITEMS_UPDATED_RETURNS,
+  parseReturnMode,
+  updatedReceipt,
+} from "./receipts.js";
 
 /** A second-tier call targets either a bundle (the default) or its space. */
 export type TargetKind = "bundle" | "space";
@@ -283,29 +292,33 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   create_items: {
     description:
-      'Batch-create items of an item-type with write-time validation. Params: item_type, items (array of {propertyName: value} objects; for a multi-valued property pass an array of values) — e.g. items: [{title: "Book travel", status: "open", tags: ["work", "urgent"]}]. A date value is YYYY-MM-DD or a timestamp with Z or an offset; on a day-precision date property (config {precision: "day"}) only YYYY-MM-DD, returned as sent. Anything else is refused. All-or-nothing per call: if any item is invalid or a write fails, none of them is created.',
+      'Batch-create items of an item-type with write-time validation. Params: item_type, items (array of {propertyName: value} objects; for a multi-valued property pass an array of values), return? — e.g. items: [{title: "Book travel", status: "open", tags: ["work", "urgent"]}]. A date value is YYYY-MM-DD or a timestamp with Z or an offset; on a day-precision date property (config {precision: "day"}) only YYYY-MM-DD, stored as sent. Anything else is refused. All-or-nothing per call: if any item is invalid or a write fails, none of them is created. ' + ITEMS_CREATED_RETURNS,
     capability: "edit_items",
-    params: { item_type: { required: true }, items: { required: true } },
-    handler: async (env, params) => ({
-      result: await itemsCore.createItems(env.db, env.userId, env.bundleId, {
+    params: { item_type: { required: true }, items: { required: true }, return: {} },
+    handler: async (env, params) => {
+      const mode = parseReturnMode(params.return);
+      const items = await itemsCore.createItems(env.db, env.userId, env.bundleId, {
         itemType: String(params.item_type),
         items: params.items as Record<string, unknown>[],
-      }),
-    }),
+      });
+      return { result: mode === "full" ? items : createdReceipt(items) };
+    },
   },
   update_items: {
     description:
-      `Batch-update item values with set or edits (text ops take content). Params: updates — array of {id, set?, edits?}. set: {propertyName: value | null} does a full property replacement (null clears an optional property). A date value is YYYY-MM-DD or a timestamp with Z or an offset; on a day-precision date property (config {precision: "day"}) only YYYY-MM-DD, returned as sent. Anything else is refused. edits: {propertyName: [op, ...]} applies surgical ops, in order, to a text property without replacing the whole value. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: {log: [{op: "prepend", content: "2026-11-05 note\\n"}]}. insert_before/insert_after/delete splice at the raw character offset — newlines are your responsibility; replace_lines/delete_lines are line-aware. A property must not appear in both set and edits for the same item. All-or-nothing per call: if any update is invalid or a write fails, none of them is applied.`,
+      `Batch-update item values with set or edits (text ops take content). Params: updates — array of {id, set?, edits?}; return?. set: {propertyName: value | null} does a full property replacement (null clears an optional property). A date value is YYYY-MM-DD or a timestamp with Z or an offset; on a day-precision date property (config {precision: "day"}) only YYYY-MM-DD, stored as sent. Anything else is refused. edits: {propertyName: [op, ...]} applies surgical ops, in order, to a text property without replacing the whole value. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: {log: [{op: "prepend", content: "2026-11-05 note\\n"}]}. insert_before/insert_after/delete splice at the raw character offset — newlines are your responsibility; replace_lines/delete_lines are line-aware. A property must not appear in both set and edits for the same item. All-or-nothing per call: if any update is invalid or a write fails, none of them is applied. ${ITEMS_UPDATED_RETURNS}`,
     capability: "edit_items",
-    params: { updates: { required: true } },
-    handler: async (env, params) => ({
-      result: await itemsCore.updateItems(
+    params: { updates: { required: true }, return: {} },
+    handler: async (env, params) => {
+      const mode = parseReturnMode(params.return);
+      const items = await itemsCore.updateItems(
         env.db,
         env.userId,
         env.bundleId,
         params.updates as itemsCore.ItemUpdateInput[],
-      ),
-    }),
+      );
+      return { result: mode === "full" ? items : updatedReceipt(items) };
+    },
   },
   delete_items: {
     description: "Delete items by id. Params: ids (array of item ids).",
@@ -334,39 +347,43 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   create_doc: {
     description:
-      "Create a named doc in the bundle. Set autoload: true for binding operating instructions that load_bundle should always return in full. Params: name, content?, autoload?.",
+      "Create a named doc in the bundle. Set autoload: true for binding operating instructions that load_bundle should always return in full. Params: name, content?, autoload?, return?. " + docReturns("get_doc"),
     capability: "edit_docs",
-    params: { name: { required: true }, content: {}, autoload: {} },
-    handler: async (env, params) => ({
-      result: docView(await bundleDocsCore.createDoc(env.db, env.userId, env.bundleId, {
+    params: { name: { required: true }, content: {}, autoload: {}, return: {} },
+    handler: async (env, params) => {
+      const mode = parseReturnMode(params.return);
+      const doc = await bundleDocsCore.createDoc(env.db, env.userId, env.bundleId, {
         name: String(params.name),
         content: params.content as string | undefined,
         autoload: params.autoload as boolean | undefined,
-      })),
-    }),
+      });
+      return { result: mode === "full" ? docView(doc) : docReceipt(doc) };
+    },
   },
   update_doc: {
-    description: "Update a doc. Params: id (the doc's name or id), name?, content?, autoload?.",
+    description: "Update a doc. Params: id (the doc's name or id), name?, content?, autoload?, return?. " + docReturns("get_doc"),
     capability: "edit_docs",
-    params: { ...idParam, name: {}, content: {}, autoload: {} },
-    handler: async (env, params) => ({
-      result: docView(await bundleDocsCore.updateDoc(env.db, env.userId, env.bundleId, String(params.id), {
+    params: { ...idParam, name: {}, content: {}, autoload: {}, return: {} },
+    handler: async (env, params) => {
+      const mode = parseReturnMode(params.return);
+      const doc = await bundleDocsCore.updateDoc(env.db, env.userId, env.bundleId, String(params.id), {
         name: params.name as string | undefined,
         content: params.content as string | undefined,
         autoload: params.autoload as boolean | undefined,
-      })),
-    }),
+      });
+      return { result: mode === "full" ? docView(doc) : docReceipt(doc) };
+    },
   },
   patch_doc: {
     description:
-      `Surgically edit a bundle doc with text ops ({op: "append", content} and the like). Params: id (the doc's name or id), edits — array of ops, applied in order, all-or-nothing. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "append", content: "\\n## Notes\\n"}]. search_replace errors unless there is exactly one match; all: true replaces every occurrence. insert_before/insert_after/delete splice at the raw character offset — newlines are your responsibility (to insert_before a line, include its trailing \\n in content). replace_lines/delete_lines are line-aware and handle newlines automatically.`,
+      `Surgically edit a bundle doc with text ops ({op: "append", content} and the like). Params: id (the doc's name or id), edits (array of ops, applied in order, all-or-nothing), return?. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "append", content: "\\n## Notes\\n"}]. search_replace errors unless there is exactly one match; all: true replaces every occurrence. insert_before/insert_after/delete splice at the raw character offset — newlines are your responsibility (to insert_before a line, include its trailing \\n in content). replace_lines/delete_lines are line-aware and handle newlines automatically. ${docReturns("get_doc")}`,
     capability: "edit_docs",
-    params: { ...idParam, edits: { required: true } },
-    handler: async (env, params) => ({
-      result: docView(
-        await bundleDocsCore.patchDoc(env.db, env.userId, env.bundleId, String(params.id), params.edits),
-      ),
-    }),
+    params: { ...idParam, edits: { required: true }, return: {} },
+    handler: async (env, params) => {
+      const mode = parseReturnMode(params.return);
+      const doc = await bundleDocsCore.patchDoc(env.db, env.userId, env.bundleId, String(params.id), params.edits);
+      return { result: mode === "full" ? docView(doc) : docReceipt(doc) };
+    },
   },
   delete_doc: {
     description: "Delete a doc. Params: id (the doc's name or id).",
