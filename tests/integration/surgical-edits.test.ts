@@ -214,7 +214,7 @@ describeEachAdapter("surgical text edits", (adapter) => {
           {
             bundle_id: bundleId,
             tool: "patch_doc",
-            params: { id: docId, edits: [{ op: "search_replace", search: "old", replace: "new" }] },
+            params: { id: docId, edits: [{ op: "search_replace", search: "old", replace: "new" }], return: "full" },
           },
         ],
       });
@@ -301,6 +301,7 @@ describeEachAdapter("surgical text edits", (adapter) => {
       const result = await aliceMcp.call("patch_user_doc", {
         id: userDocId,
         edits: [{ op: "append", content: " world" }],
+        return: "full",
       });
       expect(result.content).toBe("hello world");
     });
@@ -310,6 +311,7 @@ describeEachAdapter("surgical text edits", (adapter) => {
       const result = await aliceMcp.call("patch_user_doc", {
         id: userDocId,
         edits: [{ op: "search_replace", search: "old", replace: "new" }],
+        return: "full",
       });
       expect(result.content).toBe("new value");
     });
@@ -389,6 +391,7 @@ describeEachAdapter("surgical text edits", (adapter) => {
             tool: "update_items",
             params: {
               updates: [{ id: itemId, edits: { notes: [{ op: "append", content: " via MCP" }] } }],
+              return: "full",
             },
           },
         ],
@@ -430,8 +433,7 @@ describeEachAdapter("surgical text edits", (adapter) => {
         ],
       });
       expect(r.ok).toBe(true);
-      expect(r.result[0].values.notes).toBe(`head ${replacement} tail`);
-      expect(r.result[0].values.status).toBe("2026-01-01 — new entry\nold status");
+      expect(r.result).toEqual({ updated: [{ id: itemId, updatedAt: expect.any(String) }] });
       const stored = (await alice.get(`/v1/bundles/${itemBundleId}/items?ids=${itemId}`)).body.data[0];
       expect(stored.values.notes).toBe(`head ${replacement} tail`);
       expect(stored.values.status).toBe("2026-01-01 — new entry\nold status");

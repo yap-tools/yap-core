@@ -71,6 +71,8 @@ Each op takes exactly the fields in its row (plus `op`). The whole array is chec
 
 **MCP-only doc tools** (via `call`): `get_doc {id}` — read a single bundle doc by name or id. `patch_doc {id, edits}` — surgical edits on a bundle doc. First-tier: `get_user_doc {id}`, `patch_user_doc {id, edits}`.
 
+**MCP write receipts.** Over MCP a successful write answers with a short receipt, not the stored record: `create_items` → `{created: [{id, createdAt}]}` (input order), `update_items` → `{updated: [{id, updatedAt}]}`, and `create_doc` / `update_doc` / `patch_doc` / `create_user_doc` / `update_user_doc` / `patch_user_doc` → `{id, name, updatedAt, length}` (`length` is the content's character count). Pass `return: "full"` to get the stored record instead, exactly as REST returns it (`return: "ref"` is the default; any other value is a refused `invalid_request` and writes nothing), or read it afterwards with `get_items` / `get_doc` / `get_user_doc`. REST writes always return the full record.
+
 Query parameters: `itemType` (required unless `ids=`; use the exact name from the item-types listing), `filters` (URL-encoded JSON array), `sort=<property>`, `direction=asc|desc`, `cursor`, `limit`.
 
 Response envelopes: list endpoints return `{"data": [...]}`; paginated queries return `{"data": [...], "nextCursor": "..."}` — pass `nextCursor` back as `cursor=` until it's absent. An item materializes as `{"id", "itemType", "createdAt", "updatedAt", "values": {"<property>": <value>, ...}}`.

@@ -322,7 +322,7 @@ describeEachAdapter("MCP surface", (adapter) => {
       const update = await alice.call("call", {
         space_id: spaceId,
         calls: [
-          { bundle_id: todosBundleId, tool: "update_doc", params: { id: "triage", autoload: true } },
+          { bundle_id: todosBundleId, tool: "update_doc", params: { id: "triage", autoload: true, return: "full" } },
         ],
       });
       expect(update.results[0].result.autoload).toBe(true);
@@ -492,7 +492,7 @@ describeEachAdapter("MCP surface", (adapter) => {
           {
             bundle_id: bundle.id,
             tool: "create_items",
-            params: { item_type: "recipe", items: [{ title: "Pasta", servings: 4 }] },
+            params: { item_type: "recipe", items: [{ title: "Pasta", servings: 4 }], return: "full" },
           },
         ],
       });
@@ -529,6 +529,7 @@ describeEachAdapter("MCP surface", (adapter) => {
         name: "preferences",
         content: "Reply in Danish when addressing Troels.",
         autoload: true,
+        return: "full",
       });
       expect(created.autoload).toBe(1);
 
@@ -541,7 +542,7 @@ describeEachAdapter("MCP surface", (adapter) => {
       const session = await alice.call("load");
       expect(session.user_docs.autoloaded.some((d: any) => d.name === "preferences")).toBe(true);
 
-      const updated = await alice.call("update_user_doc", { id: created.id, autoload: false });
+      const updated = await alice.call("update_user_doc", { id: created.id, autoload: false, return: "full" });
       expect(updated.autoload).toBe(0);
       const session2 = await alice.call("load");
       expect(session2.user_docs.autoloaded.some((d: any) => d.name === "preferences")).toBe(false);

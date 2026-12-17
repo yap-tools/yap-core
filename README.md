@@ -754,6 +754,14 @@ metadata and descending only into the relevant branch:
 - **`help`**, **`show_widget`**, **`space_create`**, **`bundle_create`**, and
   seven user-doc tools (`list/load/get/create/update/patch/delete_user_doc`)
 
+Writes over MCP answer with a short receipt rather than the stored record: the
+caller just sent the values, so echoing them back would only cost tokens.
+`create_items` returns `{created: [{id, createdAt}]}`, `update_items`
+`{updated: [{id, updatedAt}]}`, and the bundle- and user-doc writes
+`{id, name, updatedAt, length}`. Pass `return: "full"` for the stored record,
+or read it back with `get_items` / `get_doc`. REST writes return the full
+record.
+
 **Surface parity:** every per-resource role capability — content and container
 (`manage_space`, `manage_roles`, `edit_bundles`, …) — is exercisable from
 either surface; REST and MCP are two transports over one capability-checked

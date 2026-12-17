@@ -37,6 +37,14 @@ import type { SessionAuth, YapServer } from "../server.js";
 import { UI_SCHEME_PREFIX, WIDGET_PERMISSIONS, WIDGETS, widgetHtml } from "../widgets/registry.js";
 import { executeCall, INTERNAL_ERROR_MESSAGE, offeredSecondTier, type PerCallResult } from "./call.js";
 import { helpText } from "./help.js";
+import { docReceipt, docReturns, parseReturnMode } from "./receipts.js";
+
+/**
+ * The user-doc write tools' `return` param. Left untyped here so that every bad
+ * value reaches parseReturnMode and earns the same invalid_request as a `call`
+ * write, rather than a schema error worded differently.
+ */
+const returnParam = z.unknown().optional().describe('"ref" (default) returns a short receipt; "full" returns the stored doc.');
 
 function asJson(value: unknown): string {
   return JSON.stringify(value, null, 2);
@@ -727,16 +735,21 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
   addTool({
     name: "create_user_doc",
     description:
-      "Create a user doc. Set autoload: true to have it surface at the start of every session (via load). Params: name, content?, autoload?.",
+      "Create a user doc. Set autoload: true to have it surface at the start of every session (via load). Params: name, content?, autoload?, return?. " +
+      docReturns("get_user_doc"),
     parameters: z.object({
       name: z.string(),
       content: z.string().optional(),
       autoload: z.boolean().optional(),
+      return: returnParam,
     }),
     execute: async (args, ctx) => {
       try {
         const userId = sessionUser(ctx.session);
-        return asJson(await userDocsCore.createUserDoc(db, userId, args));
+        const { return: rawMode, ...input } = args;
+        const mode = parseReturnMode(rawMode);
+        const doc = await userDocsCore.createUserDoc(db, userId, input);
+        return asJson(mode === "full" ? doc : docReceipt(doc));
       } catch (err) {
         rethrow(err);
       }
@@ -745,18 +758,23 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
 
   addTool({
     name: "update_user_doc",
-    description: "Update a user doc's name, content, or autoload flag. Params: id, name?, content?, autoload?.",
+    description:
+      "Update a user doc's name, content, or autoload flag. Params: id, name?, content?, autoload?, return?. " +
+      docReturns("get_user_doc"),
     parameters: z.object({
       id: z.string(),
       name: z.string().optional(),
       content: z.string().optional(),
       autoload: z.boolean().optional(),
+      return: returnParam,
     }),
     execute: async (args, ctx) => {
       try {
         const userId = sessionUser(ctx.session);
-        const { id, ...patch } = args;
-        return asJson(await userDocsCore.updateUserDoc(db, userId, id, patch));
+        const { id, return: rawMode, ...patch } = args;
+        const mode = parseReturnMode(rawMode);
+        const doc = await userDocsCore.updateUserDoc(db, userId, id, patch);
+        return asJson(mode === "full" ? doc : docReceipt(doc));
       } catch (err) {
         rethrow(err);
       }
@@ -766,15 +784,18 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
   addTool({
     name: "patch_user_doc",
     description:
-      `Surgically edit a user doc with text ops ({op: "append", content} and the like). Params: id, edits — array of ops, applied in order, all-or-nothing. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "append", content: "\\n## Notes\\n"}]. search_replace errors unless there is exactly one match; all: true replaces every occurrence. insert_before/insert_after/delete splice at the raw character offset — newlines are your responsibility (to insert_before a line, include its trailing \\n in content). replace_lines/delete_lines are line-aware and handle newlines automatically.`,
+      `Surgically edit a user doc with text ops ({op: "append", content} and the like). Params: id, edits (array of ops, applied in order, all-or-nothing), return?. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "append", content: "\\n## Notes\\n"}]. search_replace errors unless there is exactly one match; all: true replaces every occurrence. insert_before/insert_after/delete splice at the raw character offset — newlines are your responsibility (to insert_before a line, include its trailing \\n in content). replace_lines/delete_lines are line-aware and handle newlines automatically. ${docReturns("get_user_doc")}`,
     parameters: z.object({
       id: z.string(),
       edits: z.array(z.unknown()),
+      return: returnParam,
     }),
     execute: async (args, ctx) => {
       try {
         const userId = sessionUser(ctx.session);
-        return asJson(await userDocsCore.patchUserDoc(db, userId, args.id, args.edits));
+        const mode = parseReturnMode(args.return);
+        const doc = await userDocsCore.patchUserDoc(db, userId, args.id, args.edits);
+        return asJson(mode === "full" ? doc : docReceipt(doc));
       } catch (err) {
         rethrow(err);
       }

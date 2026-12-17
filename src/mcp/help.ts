@@ -188,6 +188,14 @@ A bundle holds docs, item-types (schemas with items), static files, and services
    missing, null or misnamed key is refused with invalid_request, nothing
    written. The tool descriptions (get_tools) list every op's shape.
 
+   **Writes return a receipt.** create_items answers {created: [{id,
+   createdAt}]}, update_items {updated: [{id, updatedAt}]}, and the doc writes
+   (create/update/patch_doc and create/update/patch_user_doc) {id, name,
+   updatedAt, length}, length being the content's character count: you sent
+   the values, so they are not echoed back. Pass return: "full" on the write
+   for the stored record instead, or read it with get_items / get_doc /
+   get_user_doc.
+
 Run the discovery chain silently — do not narrate loading steps.
 
 ## Permissions

@@ -328,7 +328,7 @@ describeEachAdapter("MCP management parity", (adapter) => {
       const write = await one(alice, spaceId, {
         bundle_id: bundleId,
         tool: "create_items",
-        params: { item_type: "task", items: [{ title: "Ship", tags: ["urgent", "v1"] }] },
+        params: { item_type: "task", items: [{ title: "Ship", tags: ["urgent", "v1"] }], return: "full" },
       });
       expect(write.ok).toBe(true);
       expect(write.result[0].values.tags).toEqual(["urgent", "v1"]);

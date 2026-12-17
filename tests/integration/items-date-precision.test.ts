@@ -403,7 +403,7 @@ describeEachAdapter("day-precision dates (REST and MCP)", (adapter) => {
   });
 
   it("MCP takes a day and refuses a timestamp; the schema shows the precision", async () => {
-    const ok = await one("create_items", { item_type: "task", items: [{ due: "2027-01-01" }] });
+    const ok = await one("create_items", { item_type: "task", items: [{ due: "2027-01-01" }], return: "full" });
     expect(ok.ok, JSON.stringify(ok)).toBe(true);
     expect(ok.result[0].values.due).toBe("2027-01-01");
     const bad = await one("query_items", { item_type: "task", filters: [{ property: "due", op: "lt", value: "2027-01-01T00:00:00Z" }] });

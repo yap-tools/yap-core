@@ -159,7 +159,7 @@ describeEachAdapter("strict date input (REST and MCP)", (adapter) => {
   });
 
   it("MCP stores the accepted forms and refuses the rest", async () => {
-    const ok = await one("update_items", { updates: [{ id: itemId, set: { due: "2026-11-16T08:00:00Z" } }] });
+    const ok = await one("update_items", { updates: [{ id: itemId, set: { due: "2026-11-16T08:00:00Z" } }], return: "full" });
     expect(ok.ok, JSON.stringify(ok)).toBe(true);
     expect(ok.result[0].values.due).toBe("2026-11-16T08:00:00.000Z");
     for (const input of REFUSED) {
