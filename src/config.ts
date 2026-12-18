@@ -115,7 +115,7 @@ export interface OidcClaimMapping {
   domainClaim: string | null;
 }
 
-export type OidcPreset = "generic" | "google" | "entra";
+export type OidcPreset = "generic" | "google" | "entra" | "yap";
 
 /**
  * The claim-reading defaults per preset. `generic` is plain OIDC. `google`
@@ -124,12 +124,14 @@ export type OidcPreset = "generic" | "google" | "entra";
  * Entra ID, v2.0 tokens) sends no `email_verified` and often no `email`, so
  * it falls back to `preferred_username` and trusts the address; and its `sub`
  * is pairwise per app registration, so a returning person is recognised by
- * `oid`, which is stable across app registrations in the tenant.
+ * `oid`, which is stable across app registrations in the tenant. `yap` (Yap
+ * Login) is trusted for `email`; its `sub` is pairwise per redirect host.
  */
 export const OIDC_PRESETS: Readonly<Record<OidcPreset, Readonly<OidcClaimMapping>>> = {
   generic: { emailClaims: ["email"], trustEmail: false, subjectClaim: "sub", domainClaim: null },
   google: { emailClaims: ["email"], trustEmail: false, subjectClaim: "sub", domainClaim: "hd" },
   entra: { emailClaims: ["email", "preferred_username"], trustEmail: true, subjectClaim: "oid", domainClaim: null },
+  yap: { emailClaims: ["email"], trustEmail: true, subjectClaim: "sub", domainClaim: null },
 };
 
 /**
@@ -138,6 +140,12 @@ export const OIDC_PRESETS: Readonly<Record<OidcPreset, Readonly<OidcClaimMapping
  * hosted-domain check.
  */
 export const GOOGLE_ISSUER = "https://accounts.google.com";
+
+/**
+ * Yap Login's issuer: a provider with it and no `_PRESET` gets the `yap`
+ * preset, and one with that preset and no `_ISSUER` gets this issuer.
+ */
+export const YAP_LOGIN_ISSUER = "https://login.yap.tools";
 
 export interface OidcConfig {
   /** Empty: key login only, exactly as before providers existed. */
@@ -315,7 +323,8 @@ const CLAIM_NAME = /^[^\s,]{1,128}$/;
 
 /** A provider's claim mapping: its preset (default by issuer) with `_EMAIL_CLAIM`, `_TRUST_EMAIL` and `_SUBJECT_CLAIM` on top. */
 function loadClaims(env: Env, prefix: string, issuer: string): { preset: OidcPreset; claims: OidcClaimMapping } {
-  const presetRaw = env[`${prefix}PRESET`] || (issuer === GOOGLE_ISSUER ? "google" : "generic");
+  const byIssuer = issuer === GOOGLE_ISSUER ? "google" : issuer === YAP_LOGIN_ISSUER ? "yap" : "generic";
+  const presetRaw = env[`${prefix}PRESET`] || byIssuer;
   if (!Object.hasOwn(OIDC_PRESETS, presetRaw)) {
     throw new ConfigError(`${prefix}PRESET must be one of ${Object.keys(OIDC_PRESETS).join(", ")}, got ${JSON.stringify(presetRaw)}`);
   }
@@ -364,7 +373,8 @@ function isSecureOrLoopback(raw: string): boolean {
 
 /**
  * YAP_OIDC_PROVIDERS=google,okta, then per name YAP_OIDC_<NAME>_ISSUER,
- * _CLIENT_ID, _CLIENT_SECRET, optional _LABEL and _GRANT_MAX_DAYS, and the
+ * _CLIENT_ID, _CLIENT_SECRET (the `yap` preset supplies the issuer), optional
+ * _LABEL and _GRANT_MAX_DAYS, and the
  * claim mapping: _PRESET, _EMAIL_CLAIM, _TRUST_EMAIL, _SUBJECT_CLAIM. Every
  * mistake fails startup: a login method that half works is worse than none.
  */
@@ -385,11 +395,13 @@ function loadOidc(env: Env, baseUrlSet: boolean): OidcConfig {
     const prefix = `YAP_OIDC_${name.toUpperCase()}_`;
     // Kept exactly as given: it must equal the issuer the provider states in
     // its discovery document and its ID tokens (some end with a slash).
-    const issuer = env[`${prefix}ISSUER`] ?? "";
+    const defaultIssuer = env[`${prefix}PRESET`] === "yap" ? YAP_LOGIN_ISSUER : "";
+    const issuer = env[`${prefix}ISSUER`] || defaultIssuer;
     const clientId = env[`${prefix}CLIENT_ID`] ?? "";
     const clientSecret = env[`${prefix}CLIENT_SECRET`] ?? "";
     if (!issuer || !clientId || !clientSecret) {
-      throw new ConfigError(`provider ${name} needs ${prefix}ISSUER, ${prefix}CLIENT_ID and ${prefix}CLIENT_SECRET`);
+      const needs = defaultIssuer ? "" : `${prefix}ISSUER, `;
+      throw new ConfigError(`provider ${name} needs ${needs}${prefix}CLIENT_ID and ${prefix}CLIENT_SECRET`);
     }
     if (!isSecureOrLoopback(issuer)) {
       throw new ConfigError(`${prefix}ISSUER must be an https URL (http only on a loopback host), got ${JSON.stringify(issuer)}`);

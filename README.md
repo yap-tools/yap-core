@@ -579,7 +579,7 @@ not found, and comes up on the new code at its next restart.
 | `YAP_OAUTH_ACCESS_TOKEN_TTL_SECONDS` / `YAP_OAUTH_REFRESH_TOKEN_TTL_SECONDS` / `YAP_OAUTH_CODE_TTL_SECONDS` | 3600 / 30 days / 60 | OAuth token and authorization-code lifetimes |
 | `YAP_OAUTH_MAX_ROLE` | *(unset = admin)* | Highest role the consent screen offers and grants (`admin`, `member`, `read-only`), whatever the login method |
 | `YAP_OIDC_PROVIDERS` / `YAP_OIDC_<NAME>_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_LABEL` / `_GRANT_MAX_DAYS` | *(none)* | OpenID Connect login providers for Core's own pages; needs `YAP_BASE_URL` ([docs/oidc-login.md](docs/oidc-login.md)) |
-| `YAP_OIDC_<NAME>_PRESET` / `_EMAIL_CLAIM` / `_TRUST_EMAIL` / `_SUBJECT_CLAIM` | `generic` (`google` for Google's issuer) | How a provider's ID token is read: a preset (`generic`, `google`, `entra`) and per-claim overrides ([docs/oidc-login.md](docs/oidc-login.md#provider-presets)) |
+| `YAP_OIDC_<NAME>_PRESET` / `_EMAIL_CLAIM` / `_TRUST_EMAIL` / `_SUBJECT_CLAIM` | `generic` (`google` for Google's issuer, `yap` for Yap Login's) | How a provider's ID token is read: a preset (`generic`, `google`, `entra`, `yap`; `yap` also supplies the issuer) and per-claim overrides ([docs/oidc-login.md](docs/oidc-login.md#provider-presets)) |
 | `YAP_OIDC_GRANT_MAX_DAYS` / `YAP_OIDC_SIGNUP` / `YAP_OIDC_ALLOW` | 30 / `false` / *(empty)* | Lifetime of a grant made after a provider login; sign-up on a first login; the sign-up allowlist (addresses and `@domain`) |
 | `YAP_KEY_LOGIN` | `true` | `false` switches access-key login off for the whole instance: pages offer only the providers, no user key can be made, and user keys are refused on `/v1` and `/mcp`. Needs a provider, or startup fails ([docs/key-login.md](docs/key-login.md)) |
 | `YAP_SIDELOAD_ENABLED` | `true` | `false` turns off sideloading (the server fetching a caller-supplied URL into a bundle) for the whole instance |
@@ -975,7 +975,7 @@ revokes every delegation made with it. Tokens are opaque, hashed at rest,
 short-lived, and renewed by rotating refresh tokens (reuse kills the grant).
 
 The operator can also configure **login providers** (OpenID Connect: Google,
-Microsoft, Okta, Keycloak, Auth0 or their own). Then the consent screen, the
+Microsoft, Okta, Keycloak, Auth0, Yap Login or their own). Then the consent screen, the
 connected-apps page, a service's approve page and its secret form lead with
 "Continue with {provider}", with the access key as the second option. A
 provider login only identifies the person: the decision is always made on the

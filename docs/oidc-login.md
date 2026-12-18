@@ -11,7 +11,7 @@ Without configuration the person logs in on these pages by pasting a full
 user access key, as before. With a provider configured, the operator can also
 switch key login off ([key-login.md](key-login.md)). The operator can also configure one or more
 **OpenID Connect providers** (Google, Microsoft Entra ID, Okta, Keycloak,
-Auth0, or an operator's own). Core is then a plain OIDC client of each one.
+Auth0, [Yap Login](#yap), or an operator's own). Core is then a plain OIDC client of each one.
 It holds no passwords, sends no email and keeps no browser session. Each page
 offers "Continue with {label}" first and the access key second.
 
@@ -26,11 +26,11 @@ to true.
 | Variable | Default | Purpose |
 |---|---|---|
 | `YAP_OIDC_PROVIDERS` | *(empty)* | Comma list of provider names (`a-z`, `0-9`, `_`, starting with a letter), e.g. `google,okta` |
-| `YAP_OIDC_<NAME>_ISSUER` | *(required)* | The provider's issuer URL, exactly as its discovery document states it (https; http only on loopback) |
+| `YAP_OIDC_<NAME>_ISSUER` | *(required; `https://login.yap.tools` under the `yap` preset)* | The provider's issuer URL, exactly as its discovery document states it (https; http only on loopback) |
 | `YAP_OIDC_<NAME>_CLIENT_ID` / `_CLIENT_SECRET` | *(required)* | The client Core is registered as at the provider |
 | `YAP_OIDC_<NAME>_LABEL` | the name, capitalised | Button text: "Continue with {label}" |
 | `YAP_OIDC_<NAME>_GRANT_MAX_DAYS` | `YAP_OIDC_GRANT_MAX_DAYS` | This provider's grant lifetime (see below) |
-| `YAP_OIDC_<NAME>_PRESET` | `generic` (`google` for `https://accounts.google.com`) | How the provider's ID token is read: `generic`, `google` or `entra` ([Provider presets](#provider-presets)) |
+| `YAP_OIDC_<NAME>_PRESET` | `generic` (`google` for `https://accounts.google.com`, `yap` for `https://login.yap.tools`) | How the provider's ID token is read: `generic`, `google`, `entra` or `yap` ([Provider presets](#provider-presets)) |
 | `YAP_OIDC_<NAME>_EMAIL_CLAIM` | the preset's | The claim holding the email, or a comma list tried in order: the first that holds an address is used. Any claim but `email` needs `_TRUST_EMAIL=true` |
 | `YAP_OIDC_<NAME>_TRUST_EMAIL` | the preset's | `true`: accept that email without `email_verified: true` |
 | `YAP_OIDC_<NAME>_SUBJECT_CLAIM` | the preset's | The claim that identifies a returning person |
@@ -43,7 +43,8 @@ At the provider, register Core as a confidential web client with the redirect
 URI `<YAP_BASE_URL>/oidc/<name>/callback`, the scopes `openid email profile`,
 and PKCE allowed. The callback URL is always built from `YAP_BASE_URL` and
 never from the request, so configuring a provider without `YAP_BASE_URL`
-fails at startup. So does a provider without an issuer, client id or secret,
+fails at startup. So does a provider without an issuer (the `yap` preset
+supplies its own), client id or secret,
 or an http issuer that is not on loopback.
 
 Core fetches the provider's discovery document
@@ -72,10 +73,11 @@ claim is unverified by definition.
 | `generic` | `email` | yes | `sub` | admit any address in the domain |
 | `google` | `email` | yes | `sub` | also need `hd` to name the domain |
 | `entra` | `email`, else `preferred_username` | no (trusted) | `oid` | admit any address in the domain |
+| `yap` | `email` | no (trusted) | `sub` | admit any address in the domain |
 
 Without `_PRESET`, a provider gets `generic`, except one whose issuer is
-`https://accounts.google.com`, which gets `google`. That is how providers
-behaved before presets existed.
+`https://accounts.google.com`, which gets `google`, or
+`https://login.yap.tools`, which gets `yap`. The issuer is compared exactly.
 
 ### generic
 
@@ -157,6 +159,50 @@ else before the login reaches Core. Per Microsoft's documentation
   switch key login off, for the instance (`YAP_KEY_LOGIN=false`) or per user
   ([key-login.md](key-login.md)).
 
+### yap
+
+[Yap Login](https://login.yap.tools), an OpenID Connect provider. The preset
+supplies the issuer and trusts the email, so the client's id and secret are
+all there is to set, besides `YAP_BASE_URL`:
+
+```sh
+YAP_OIDC_PROVIDERS=yap
+YAP_OIDC_YAP_PRESET=yap
+YAP_OIDC_YAP_CLIENT_ID=…
+YAP_OIDC_YAP_CLIENT_SECRET=…
+```
+
+There is no console to register in. Yap Login has open Dynamic Client
+Registration (RFC 7591): post the client's metadata to
+`https://login.yap.tools/reg`.
+
+```sh
+curl https://login.yap.tools/reg -H 'content-type: application/json' -d '{
+  "client_name": "Yap at yap.example.com",
+  "redirect_uris": ["https://yap.example.com/oidc/yap/callback"],
+  "token_endpoint_auth_method": "client_secret_basic",
+  "required_claims": ["email", "email_verified"]
+}'
+```
+
+The answer holds the `client_id` and `client_secret`. Keep its
+`registration_access_token` and `registration_client_uri` too: they are how the
+registration is read, changed or deleted later.
+
+- **The redirect URI** is `<YAP_BASE_URL>/oidc/yap/callback` (the middle part
+  is the provider's name here). It is matched exactly and must be https; http
+  is accepted on localhost only.
+- **`required_claims`** stops a person from unticking their email on the
+  consent screen. Without an email a first login can claim no invite and sign
+  nobody up.
+- **Returning people** are recognised by `sub`, which is pairwise: it depends
+  on the host of the redirect URI. Registering again for the same host keeps
+  everyone's identity; moving `YAP_BASE_URL` to another host makes every
+  existing user a stranger, unless the client was registered with a
+  `sector_identifier_uri`, which keeps `sub` across hosts.
+- **An unused registration is deleted** by Yap Login if no sign-in has
+  completed through it within 30 days.
+
 ## The round trip
 
 1. **Start.** The person clicks "Continue with {label}". The consent screen
@@ -222,7 +268,8 @@ again. The provider's own session makes that a quick redirect.
   existing user) and no linked identity yet. The first login whose
   email matches claims it. The email must be one the provider vouches for:
   `email_verified: true` (a boolean), or any address from a provider set to
-  trust it (the `entra` preset, or `_TRUST_EMAIL=true`). the identity is linked, and from then on the email no longer matters.
+  trust it (the `entra` or `yap` preset, or `_TRUST_EMAIL=true`). The identity is linked, and from then on the email no
+  longer matters.
   The claim checks the user still carries that email, so clearing or changing
   it withdraws the invite.
   Two logins claiming the same invite at once are serialised: the second finds

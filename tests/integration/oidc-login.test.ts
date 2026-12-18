@@ -13,7 +13,7 @@
  *   invite (a user with an email and no identity) is claimed once; sign-up is
  *   off by default and, when on, admits only verified allowlisted addresses,
  *   creating a user with a personal space and no key;
- * - a provider's preset (generic, google, entra) and its env overrides decide
+ * - a provider's preset (generic, google, entra, yap) and its env overrides decide
  *   which claims give the subject and the email and whether the email needs
  *   email_verified; the google preset's hd check applies on any issuer;
  * - consent after a provider login yields a keyless grant that works on /mcp,
@@ -106,6 +106,35 @@ describe("provider presets", () => {
     });
   });
 
+  it("gives Yap Login's issuer the yap preset, and the yap preset that issuer", () => {
+    const claims = { emailClaims: ["email"], trustEmail: true, subjectClaim: "sub", domainClaim: null };
+    expect(load({ YAP_OIDC_CORP_ISSUER: "https://login.yap.tools" })).toMatchObject({ preset: "yap", claims });
+    expect(load({ YAP_OIDC_CORP_ISSUER: "https://login.yap.tools", YAP_OIDC_CORP_PRESET: "generic" }).claims.trustEmail).toBe(false);
+    expect(load({ YAP_OIDC_CORP_PRESET: "yap" })).toMatchObject({ preset: "yap", issuer: "https://id.example.com", claims });
+    for (const unset of [{}, { YAP_OIDC_YAP_ISSUER: "" }] as Record<string, string>[]) {
+      const config = loadConfig(
+        testEnv({
+          YAP_BASE_URL: "https://y.example",
+          YAP_OIDC_PROVIDERS: "yap",
+          YAP_OIDC_YAP_PRESET: "yap",
+          YAP_OIDC_YAP_CLIENT_ID: "client",
+          YAP_OIDC_YAP_CLIENT_SECRET: "secret",
+          ...unset,
+        }),
+      );
+      expect(config.oidc.providers[0]).toMatchObject({ issuer: "https://login.yap.tools", label: "Yap", preset: "yap", claims });
+    }
+  });
+
+  it("names only the settings that have no default when a provider is half-configured", () => {
+    expect(() => load({ YAP_OIDC_CORP_PRESET: "yap", YAP_OIDC_CORP_ISSUER: "", YAP_OIDC_CORP_CLIENT_ID: "" })).toThrow(
+      "provider corp needs YAP_OIDC_CORP_CLIENT_ID and YAP_OIDC_CORP_CLIENT_SECRET",
+    );
+    expect(() => load({ YAP_OIDC_CORP_ISSUER: "" })).toThrow(
+      "provider corp needs YAP_OIDC_CORP_ISSUER, YAP_OIDC_CORP_CLIENT_ID and YAP_OIDC_CORP_CLIENT_SECRET",
+    );
+  });
+
   it("applies the env overrides on top of the preset", () => {
     expect(
       load({ YAP_OIDC_CORP_EMAIL_CLAIM: "mail, upn", YAP_OIDC_CORP_TRUST_EMAIL: "true", YAP_OIDC_CORP_SUBJECT_CLAIM: "uid" }).claims,
@@ -124,7 +153,7 @@ describe("provider presets", () => {
   });
 
   it("refuses an unknown preset, a bad trust value and a bad claim name at startup", () => {
-    expect(() => load({ YAP_OIDC_CORP_PRESET: "okta" })).toThrow(/PRESET must be one of generic, google, entra/);
+    expect(() => load({ YAP_OIDC_CORP_PRESET: "okta" })).toThrow(/PRESET must be one of generic, google, entra, yap/);
     expect(() => load({ YAP_OIDC_CORP_PRESET: "toString" })).toThrow(/PRESET/);
     expect(() => load({ YAP_OIDC_CORP_TRUST_EMAIL: "yes" })).toThrow(/TRUST_EMAIL/);
     expect(() => load({ YAP_OIDC_CORP_EMAIL_CLAIM: "e mail", YAP_OIDC_CORP_TRUST_EMAIL: "true" })).toThrow(/EMAIL_CLAIM/);
