@@ -37,6 +37,7 @@ import { headerSafeFilename } from "../core/util.js";
 import * as usersCore from "../core/users.js";
 import { verifyToken } from "../crypto.js";
 import type { YapServer } from "../server.js";
+import { FRAME_PROBE_HEADER_CSP, FRAME_PROBE_PAGE, FRAME_PROBE_PATH } from "../widgets/frame-probes.js";
 import { buildOriginPage } from "../widgets/pages.js";
 import { resolveCredential, scopeOf, type CredentialOutcome } from "../core/credential.js";
 import { bearerFrom, requireSysadmin, requireUser } from "./auth.js";
@@ -1442,6 +1443,11 @@ export function registerRestRoutes(server: YapServer): void {
       );
       return c.html(html);
     }),
+  );
+
+  // The frame experiment's test page: fixed HTML, no data, no credentials.
+  app.get(FRAME_PROBE_PATH, (c) =>
+    c.html(FRAME_PROBE_PAGE, 200, { "content-security-policy": FRAME_PROBE_HEADER_CSP, "referrer-policy": "no-referrer" }),
   );
 
   // ---- Event feed ---------------------------------------------------------------

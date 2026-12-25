@@ -12,6 +12,8 @@
  * the agent observes the state change.
  */
 
+import { FRAME_PROBE_WIDGETS } from "./frame-probes.js";
+
 export const UI_SCHEME_PREFIX = "ui://yap/";
 
 /**
@@ -1098,6 +1100,16 @@ export const WIDGETS: Record<string, WidgetDef> = {
       }
     `,
   },
+};
+
+// The frame experiment (see frame-probes.ts), plus a second shell that differs
+// only in the CSP its resource declares: frameDomains names this server.
+Object.assign(WIDGETS, FRAME_PROBE_WIDGETS);
+WIDGETS["shell-framed"] = {
+  ...WIDGETS.shell!,
+  name: "shell-framed",
+  uri: `${UI_SCHEME_PREFIX}shell-framed`,
+  description: "Experiment: the widget shell, with frameDomains declared in its CSP.",
 };
 
 function escapeForInlineJson(json: string): string {
