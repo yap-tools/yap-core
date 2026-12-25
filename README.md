@@ -755,6 +755,8 @@ metadata and descending only into the relevant branch:
 - **`list_drivers`** → the installed service drivers, their actions, and each
   one's config schema with its secret paths (read-only; never a service's
   config — see [docs/driver-config-schema.md](docs/driver-config-schema.md))
+- **`artifact_data`** → what an artifact's page works through, declared for the
+  host's app and not for agents (see [Artifacts](#artifacts))
 - **`help`**, **`show_widget`**, **`space_create`**, **`bundle_create`**, and
   seven user-doc tools (`list/load/get/create/update/patch/delete_user_doc`)
 
@@ -799,6 +801,32 @@ A page runs with the rights of whoever opens it, so creating, changing and
 deleting an artifact needs `edit_bundles`, the same capability as changing the
 schema. Reading one needs any capability on the bundle, as docs do. The HTML is
 therefore not secret: data belongs in the bundle's items, never in the page.
+
+A page is meant to work through one MCP tool, `artifact_data`, and none of
+Core's others. Whatever shows a page must hold it to that by forwarding calls to
+this tool alone, for the one artifact it shows: the server cannot tell a page's
+call from its user's. The tool takes `{artifact_id, op, params?}` and works only
+on the bundle the artifact belongs to; the bundle is looked up from the
+artifact, never taken from the caller. The ops:
+
+| Op | Does |
+|---|---|
+| `open` | the page and what it works on: `{name, description, html, bundle: {name}, item_types, role}`. `role` is the user's capabilities on the bundle, so a page can hide what they may not do |
+| `query_items`, `get_items`, `create_items`, `update_items`, `delete_items` | the bundle's items |
+| `get_doc`, `read_docs` | the bundle's docs |
+| `list_files`, `show_file` | the bundle's files; `show_file` takes only a `file://` reference to a file in this bundle, never a web address |
+
+Each op after `open` is the `call` tool of the same name, with its params,
+results and errors. The answer is `{op, ok, durationMs, result}`, or
+`{op, ok: false, durationMs, error: {code, message, details?}}`. Anything else
+(services, schema, roles, doc and file writes) is refused as an unknown op, and
+an artifact the user cannot reach is `not_found`.
+
+It runs as the connected user, checked on every call: their current role,
+narrowed by the scope of their key or connection. The artifact has no rights of
+its own. The tool is declared with `_meta.ui.visibility: ["app"]`, which asks
+the host to keep it from the model. That is a hint, not protection, and nothing
+in the tool rests on it: it never gives more than the user already has.
 
 ## Items & schemas
 

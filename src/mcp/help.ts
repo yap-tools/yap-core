@@ -33,7 +33,12 @@ items), static files, and services.
   without the html; get_artifact reads one. A page runs with the rights of
   whoever opens it, so creating, changing and deleting one takes edit_bundles,
   as changing the schema does; reading takes any capability on the bundle. The
-  html is therefore not secret: data belongs in items, never in the page.
+  html is therefore not secret: data belongs in items, never in the page. A
+  page is meant to work through the artifact_data tool alone: open (the page,
+  the schema and the viewer's role), the item tools, get_doc, read_docs,
+  list_files and show_file, on that bundle only and with the viewer's rights.
+  It has nothing for running services or changing docs, files, schemas or
+  roles. That tool is for the page; you use call.
 - **Item / item-type** — structured records conforming to per-bundle schemas.
   Properties are typed (text, number, boolean, date, plus item — a reference to
   another item in the same bundle, item://<id> — and file — a reference to a

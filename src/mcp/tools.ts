@@ -26,7 +26,7 @@ import { listFilesUnchecked } from "../core/files.js";
 import { listItemTypesUnchecked } from "../core/itemTypes.js";
 import { LEGACY_DRIVER, toLegacyHookView } from "../core/legacyHooks.js";
 import type { Page } from "../core/pagination.js";
-import { parseConfig, propertyConfigSchema } from "../core/propertyConfig.js";
+import { propertyConfigSchema } from "../core/propertyConfig.js";
 import { listSchedulesUnchecked } from "../core/schedules.js";
 import { listServicesUnchecked } from "../core/services.js";
 import { canReachSpace, createSpace, getSpaceRow, listSpacesWithRole, spaceRole } from "../core/spaces.js";
@@ -37,8 +37,10 @@ import { nowIso } from "../core/util.js";
 import type { SessionAuth, YapServer } from "../server.js";
 import { UI_SCHEME_PREFIX, WIDGET_PERMISSIONS, WIDGETS, widgetHtml } from "../widgets/registry.js";
 import { executeCall, INTERNAL_ERROR_MESSAGE, offeredSecondTier, type PerCallResult } from "./call.js";
+import { ARTIFACT_OPS, runArtifactOp } from "./artifactData.js";
 import { helpText } from "./help.js";
 import { docReceipt, docReturns, parseReturnMode } from "./receipts.js";
+import { itemTypeSummary } from "./views.js";
 
 /**
  * The user-doc write tools' `return` param. Left untyped here so that every bad
@@ -401,21 +403,7 @@ export function registerMcpTools(server: YapServer): void {
               },
               artifacts: (await listArtifactsUnchecked(db, bundleId)).map(({ id, name, description }) => ({ id, name, description })),
               role,
-              item_types: (await listItemTypesUnchecked(db, bundleId)).map((t) => ({
-                id: t.id,
-                name: t.name,
-                properties: t.properties.map((p) => {
-                  const cfg = parseConfig(p.config);
-                  return {
-                    id: p.id,
-                    name: p.name,
-                    datatype: p.datatype,
-                    required: p.required === 1,
-                    multi: p.multi === 1,
-                    ...(Object.keys(cfg).length > 0 ? { config: cfg } : {}),
-                  };
-                }),
-              })),
+              item_types: (await listItemTypesUnchecked(db, bundleId)).map(itemTypeSummary),
               files: await listFilesUnchecked(db, bundleId),
               services,
               // Gated like the runs they start: a schedule carries its runs'
@@ -556,6 +544,27 @@ export function registerMcpTools(server: YapServer): void {
         rethrow(err);
       }
     },
+  });
+
+  // Asks the host to keep the tool from the model and leave it to the app. A
+  // hint, not a guard: the server cannot tell the two apart, and need not, as
+  // the tool gives a caller nothing they could not do through `call`. Typed like
+  // callMeta above, since fastmcp's ui names only resourceUri.
+  const appOnlyMeta: { ui: { resourceUri?: string; visibility: string[] } } = { ui: { visibility: ["app"] } };
+
+  addTool({
+    name: "artifact_data",
+    description:
+      `For an artifact's page, not for agents (use call): runs one operation on the bundle the artifact belongs to, with the connected user's own rights. Params: artifact_id (the id, not the name), op, params?. open returns the page and what it works on: {name, description, html, bundle: {name}, item_types, role}, role being the user's capabilities on the bundle. Every other op is the call tool of that name, with its params, result and errors, except that show_file takes only a file://{uuid} reference to a file in the bundle. Returns {op, ok, durationMs, result} or {op, ok: false, durationMs, error: {code, message, details?}}. Ops: ${ARTIFACT_OPS.join(", ")}.`,
+    parameters: z.object({
+      artifact_id: z.string(),
+      // Not an enum: an unknown op is answered like any other refusal.
+      op: z.string(),
+      params: z.record(z.string(), z.unknown()).optional(),
+    }),
+    annotations: { title: "Artifact data" },
+    _meta: appOnlyMeta,
+    execute: async (args, ctx) => asJson(await runArtifactOp({ ...env, userId: sessionUser(ctx.session) }, args)),
   });
 
   // ---- Display -------------------------------------------------------------------

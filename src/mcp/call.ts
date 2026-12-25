@@ -144,7 +144,7 @@ function suggestParam(key: string, expected: string[]): string | undefined {
  * an actionable error, not silent coercion, so the caller learns the real name
  * rather than entrenching a private dialect.
  */
-function validateParams(toolName: string, tool: SecondTierTool, rawParams: Record<string, unknown>): void {
+export function validateParams(toolName: string, tool: Pick<SecondTierTool, "params">, rawParams: Record<string, unknown>): void {
   const specs = tool.params ?? noParams;
   const expected = Object.keys(specs);
   const allowed = new Set(expected);
@@ -1007,14 +1007,44 @@ export function offeredSecondTier(config: YapConfig): Record<string, SecondTierT
   );
 }
 
-export interface PerCallResult {
-  bundle_id: string | null;
-  tool: string;
+/** How one operation ended: its result, or the error it was refused with. */
+export interface CallOutcome {
   ok: boolean;
   durationMs: number;
   result?: unknown;
   error?: { code: string; message: string; details?: unknown };
   _meta?: { widget: string; data: Record<string, unknown> };
+}
+
+export interface PerCallResult extends CallOutcome {
+  bundle_id: string | null;
+  tool: string;
+}
+
+/** Times one operation and turns whatever it throws into an error outcome. */
+export async function settle(
+  logger: YapLogger | undefined,
+  run: () => Promise<SecondTierResult>,
+): Promise<CallOutcome> {
+  const t0 = performance.now();
+  const durationMs = () => Math.round(performance.now() - t0);
+  try {
+    const { result, _meta } = await run();
+    return { ok: true, durationMs: durationMs(), result, ...(_meta ? { _meta } : {}) };
+  } catch (err) {
+    if (err instanceof YapError) {
+      return {
+        ok: false,
+        durationMs: durationMs(),
+        error: { code: err.code, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) },
+      };
+    }
+    // Not a domain error: a storage error, say, whose raw message names
+    // tables, indexes and values. The operator gets it in the log; the
+    // caller gets a bare internal error.
+    logger?.error("unhandled MCP call error", err);
+    return { ok: false, durationMs: durationMs(), error: { code: "internal", message: INTERNAL_ERROR_MESSAGE } };
+  }
 }
 
 /**
@@ -1028,9 +1058,7 @@ export async function executeCall(
   call: { bundle_id?: string; tool: string; params?: Record<string, unknown> },
   bundleSpaceLookup: (bundleId: string) => Promise<string | null>,
 ): Promise<PerCallResult> {
-  const base = { bundle_id: call.bundle_id ?? null, tool: call.tool };
-  const t0 = performance.now();
-  try {
+  const outcome = await settle(env.logger, async () => {
     const tool = secondTier[call.tool];
     if (!tool) {
       throw new YapError(
@@ -1055,22 +1083,7 @@ export async function executeCall(
     const callEnv: CallEnv = { ...env, spaceId, bundleId: targetsBundle ? call.bundle_id! : "" };
     const params = call.params ?? {};
     validateParams(call.tool, tool, params);
-    const { result, _meta } = await tool.handler(callEnv, params);
-    return { ...base, ok: true, durationMs: Math.round(performance.now() - t0), result, ...(_meta ? { _meta } : {}) };
-  } catch (err) {
-    const durationMs = Math.round(performance.now() - t0);
-    if (err instanceof YapError) {
-      return {
-        ...base,
-        ok: false,
-        durationMs,
-        error: { code: err.code, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) },
-      };
-    }
-    // Not a domain error: a storage error, say, whose raw message names
-    // tables, indexes and values. The operator gets it in the log; the
-    // caller gets a bare internal error.
-    env.logger?.error("unhandled MCP call error", err);
-    return { ...base, ok: false, durationMs, error: { code: "internal", message: INTERNAL_ERROR_MESSAGE } };
-  }
+    return tool.handler(callEnv, params);
+  });
+  return { bundle_id: call.bundle_id ?? null, tool: call.tool, ...outcome };
 }

@@ -11,8 +11,8 @@
 import { and, asc, eq } from "drizzle-orm";
 
 import type { Db } from "../db/index.js";
-import { getBundleContext, requireBundleCapability, requireBundleReadAccess } from "./bundles.js";
-import { invalid, notFound, tooLarge } from "./errors.js";
+import { getBundleContext, requireBundleCapability, requireBundleReadAccess, requireBundleRole, type Bundle } from "./bundles.js";
+import { invalid, notFound, tooLarge, YapError } from "./errors.js";
 import { logged } from "./events.js";
 import { applyEdits } from "./textEdits.js";
 import { newId, nowIso } from "./util.js";
@@ -80,6 +80,30 @@ export async function getArtifact(db: Db, userId: string, bundleId: string, ref:
   const ctx = await getBundleContext(db, bundleId);
   await requireBundleReadAccess(db, userId, ctx);
   return toArtifact(await resolveArtifact(db, bundleId, ref));
+}
+
+/**
+ * An artifact by id alone, with its bundle and the caller's capabilities there,
+ * for a caller that knows only the artifact. One the caller cannot reach is not
+ * found in the same words as one that does not exist: naming its bundle, as the
+ * bundle-scoped reads do, would tell the two apart.
+ */
+export async function openArtifact(
+  db: Db,
+  userId: string,
+  id: string,
+): Promise<{ artifact: Artifact; bundle: Bundle; role: string[] }> {
+  const { artifacts } = db.tables;
+  const rows = await db.client.select().from(artifacts).where(eq(artifacts.id, id));
+  if (rows.length === 0) throw notFound("artifact", id);
+  try {
+    const ctx = await getBundleContext(db, rows[0]!.bundleId);
+    const role = await requireBundleRole(db, userId, ctx);
+    return { artifact: toArtifact(rows[0]!), bundle: ctx.bundle, role };
+  } catch (err) {
+    if (err instanceof YapError && err.code === "not_found") throw notFound("artifact", id);
+    throw err;
+  }
 }
 
 async function requireNameFree(db: Db, bundleId: string, name: string, exceptId?: string): Promise<void> {
