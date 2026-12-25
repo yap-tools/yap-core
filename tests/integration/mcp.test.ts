@@ -87,6 +87,7 @@ describeEachAdapter("MCP surface", (adapter) => {
     expect(names).toContain("help");
     expect(names).toContain("call");
     expect(names).toContain("artifact_data");
+    expect(names).toContain("show_artifact");
     expect(names).toContain("space_create");
     expect(names).toContain("bundle_create");
     expect(names).toContain("list_user_docs");

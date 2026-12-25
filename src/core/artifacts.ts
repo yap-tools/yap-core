@@ -8,7 +8,7 @@
  * The HTML is stored as given: nothing here parses, cleans or judges it. Only
  * its size is limited, on every write path, patches included.
  */
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, or } from "drizzle-orm";
 
 import type { Db } from "../db/index.js";
 import { getBundleContext, requireBundleCapability, requireBundleReadAccess, requireBundleRole, type Bundle } from "./bundles.js";
@@ -36,19 +36,22 @@ type ArtifactRow = Artifact & { bundleId: string };
 
 const toArtifact = ({ bundleId: _omit, ...artifact }: ArtifactRow): Artifact => artifact;
 
+/** Everything but the HTML, which may be 1 MB. */
+const infoColumns = ({ tables: { artifacts } }: Db) => ({
+  id: artifacts.id,
+  name: artifacts.name,
+  description: artifacts.description,
+  createdAt: artifacts.createdAt,
+  updatedAt: artifacts.updatedAt,
+});
+
 /** All artifacts in a bundle without their HTML, no capability check — for
  * callers that have already established bundle read access (load_bundle,
  * bundle GET). */
 export async function listArtifactsUnchecked(db: Db, bundleId: string): Promise<ArtifactInfo[]> {
   const { artifacts } = db.tables;
   return db.client
-    .select({
-      id: artifacts.id,
-      name: artifacts.name,
-      description: artifacts.description,
-      createdAt: artifacts.createdAt,
-      updatedAt: artifacts.updatedAt,
-    })
+    .select(infoColumns(db))
     .from(artifacts)
     .where(eq(artifacts.bundleId, bundleId))
     .orderBy(asc(artifacts.createdAt), asc(artifacts.id));
@@ -84,26 +87,42 @@ export async function getArtifact(db: Db, userId: string, bundleId: string, ref:
 
 /**
  * An artifact by id alone, with its bundle and the caller's capabilities there,
- * for a caller that knows only the artifact. One the caller cannot reach is not
- * found in the same words as one that does not exist: naming its bundle, as the
- * bundle-scoped reads do, would tell the two apart.
+ * for a caller that knows only the artifact; its HTML is artifactHtmlUnchecked's
+ * to read. Given a bundle, a name will do, and the artifact must be in it. One
+ * the caller cannot reach is not found in the same words as one that does not
+ * exist: naming its bundle, as the bundle-scoped reads do, would tell the two
+ * apart.
  */
 export async function openArtifact(
   db: Db,
   userId: string,
-  id: string,
-): Promise<{ artifact: Artifact; bundle: Bundle; role: string[] }> {
+  ref: string,
+  bundleId?: string,
+): Promise<{ artifact: ArtifactInfo; bundle: Bundle; role: string[] }> {
   const { artifacts } = db.tables;
-  const rows = await db.client.select().from(artifacts).where(eq(artifacts.id, id));
-  if (rows.length === 0) throw notFound("artifact", id);
+  const rows = await db.client
+    .select({ ...infoColumns(db), bundleId: artifacts.bundleId })
+    .from(artifacts)
+    .where(bundleId ? and(eq(artifacts.bundleId, bundleId), or(eq(artifacts.id, ref), eq(artifacts.name, ref))) : eq(artifacts.id, ref));
+  // An id wins over another artifact's name, as in resolveArtifact.
+  const row = rows.find((r) => r.id === ref) ?? rows[0];
+  if (!row) throw notFound("artifact", ref);
+  const { bundleId: owner, ...artifact } = row;
   try {
-    const ctx = await getBundleContext(db, rows[0]!.bundleId);
-    const role = await requireBundleRole(db, userId, ctx);
-    return { artifact: toArtifact(rows[0]!), bundle: ctx.bundle, role };
+    const ctx = await getBundleContext(db, owner);
+    return { artifact, bundle: ctx.bundle, role: await requireBundleRole(db, userId, ctx) };
   } catch (err) {
-    if (err instanceof YapError && err.code === "not_found") throw notFound("artifact", id);
+    if (err instanceof YapError && err.code === "not_found") throw notFound("artifact", ref);
     throw err;
   }
+}
+
+/** One artifact's HTML, no capability check: for a caller that has opened it. */
+export async function artifactHtmlUnchecked(db: Db, id: string): Promise<string> {
+  const { artifacts } = db.tables;
+  const rows = await db.client.select({ html: artifacts.html }).from(artifacts).where(eq(artifacts.id, id));
+  if (rows.length === 0) throw notFound("artifact", id);
+  return rows[0]!.html;
 }
 
 async function requireNameFree(db: Db, bundleId: string, name: string, exceptId?: string): Promise<void> {

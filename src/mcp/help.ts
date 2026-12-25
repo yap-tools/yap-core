@@ -5,6 +5,7 @@
  * about access keys.
  */
 import type { YapConfig } from "../config.js";
+import { ARTIFACT_LIMITS } from "../widgets/artifact.js";
 
 export function helpText(config: Pick<YapConfig, "keyLogin">): string {
   const keys = config.keyLogin;
@@ -33,12 +34,25 @@ items), static files, and services.
   without the html; get_artifact reads one. A page runs with the rights of
   whoever opens it, so creating, changing and deleting one takes edit_bundles,
   as changing the schema does; reading takes any capability on the bundle. The
-  html is therefore not secret: data belongs in items, never in the page. A
-  page is meant to work through the artifact_data tool alone: open (the page,
-  the schema and the viewer's role), the item tools, get_doc, read_docs,
-  list_files and show_file, on that bundle only and with the viewer's rights.
-  It has nothing for running services or changing docs, files, schemas or
-  roles. That tool is for the page; you use call.
+  html is therefore not secret: data belongs in items, never in the page.
+  show_artifact opens one for the user, as a widget in the chat.
+- **Writing an artifact's page** — it gets one object, yap:
+  - await yap.call(op, params) runs one op on the bundle, as the viewer:
+    query_items, get_items, create_items, update_items, delete_items, get_doc,
+    read_docs, list_files or show_file, with the params and result of the call
+    tool of that name. It rejects with an error carrying code and message
+    ("forbidden" when the viewer may not do it). Nothing runs services or
+    changes docs, files, schemas or roles.
+  - await yap.file(id) gives a file of the bundle as a Blob, by its id or the
+    file://{uuid} an item holds; show it with URL.createObjectURL.
+  - yap.context holds {name, description, bundle: {name}, item_types, role,
+    theme}: role is the viewer's capabilities, theme is "light" or "dark".
+  Script and style must be inline, images and fonts data: or blob:. The page
+  has no network, browser storage, form submits (handle the click instead),
+  alert or confirm. The frame follows the page's height. At most ${ARTIFACT_LIMITS.atOnce} calls may
+  run at once and ${ARTIFACT_LIMITS.perMinute} start in a minute, files included; over that a call rejects
+  with too_many_requests. The page works through the artifact_data tool, which
+  is for the page; you use call.
 - **Item / item-type** — structured records conforming to per-bundle schemas.
   Properties are typed (text, number, boolean, date, plus item — a reference to
   another item in the same bundle, item://<id> — and file — a reference to a
@@ -153,6 +167,7 @@ items), static files, and services.
   render with show_widget, which carries the CSP the widget needs to reach the
   server (load file bytes, PUT an upload); the in-band result metadata and
   origin-hosted links are the fallback for hosts that don't render widgets.
+  An artifact has a widget of its own, opened with show_artifact.
 
 ## How to work
 

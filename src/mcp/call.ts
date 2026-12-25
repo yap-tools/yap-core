@@ -264,6 +264,8 @@ const EDIT_OP_NOTES =
 /** Said by every tool that writes an artifact's html. */
 const ARTIFACT_DATA_RULE =
   "Data belongs in the bundle's items, never in the page: anyone who can read the bundle can read the html.";
+const ARTIFACT_PAGE_RULE =
+  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), gets a file as a Blob with await yap.file(id), and finds the item types, the viewer's role and the theme in yap.context; help has the details. show_artifact opens it for the user.";
 
 /** The single canonical `capabilities` param accepts a scalar or an array — normalized here; core rejects an empty list. */
 function toCapabilityList(value: unknown): string[] {
@@ -416,7 +418,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   create_artifact: {
     description:
-      `Create an artifact in the bundle: a small HTML tool that works on the bundle's own items, such as a day sheet, a board or a chart. Params: name (unique in the bundle), description (what it shows or does; agents choose an artifact by it), html (one self-contained page, at most 1 MB), return?. ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+      `Create an artifact in the bundle: a small HTML tool that works on the bundle's own items, such as a day sheet, a board or a chart. Params: name (unique in the bundle), description (what it shows or does; agents choose an artifact by it), html (one self-contained page, at most 1 MB), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
     capability: "edit_bundles",
     params: { name: { required: true }, description: { required: true }, html: { required: true }, return: {} },
     handler: async (env, params) => {
@@ -431,7 +433,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   update_artifact: {
     description:
-      `Update an artifact. Params: id (the artifact's name or id), name?, description?, html? (replaces the whole page, at most 1 MB; patch_artifact changes parts of it), return?. ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+      `Update an artifact. Params: id (the artifact's name or id), name?, description?, html? (replaces the whole page, at most 1 MB; patch_artifact changes parts of it), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
     capability: "edit_bundles",
     params: { ...idParam, name: {}, description: {}, html: {}, return: {} },
     handler: async (env, params) => {

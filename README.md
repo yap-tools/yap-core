@@ -755,6 +755,8 @@ metadata and descending only into the relevant branch:
 - **`list_drivers`** → the installed service drivers, their actions, and each
   one's config schema with its secret paths (read-only; never a service's
   config — see [docs/driver-config-schema.md](docs/driver-config-schema.md))
+- **`show_artifact`** → opens one of a bundle's artifacts for the user, as a
+  widget in the chat (see [Artifacts](#artifacts))
 - **`artifact_data`** → what an artifact's page works through, declared for the
   host's app and not for agents (see [Artifacts](#artifacts))
 - **`help`**, **`show_widget`**, **`space_create`**, **`bundle_create`**, and
@@ -802,16 +804,24 @@ deleting an artifact needs `edit_bundles`, the same capability as changing the
 schema. Reading one needs any capability on the bundle, as docs do. The HTML is
 therefore not secret: data belongs in the bundle's items, never in the page.
 
-A page is meant to work through one MCP tool, `artifact_data`, and none of
-Core's others. Whatever shows a page must hold it to that by forwarding calls to
-this tool alone, for the one artifact it shows: the server cannot tell a page's
-call from its user's. The tool takes `{artifact_id, op, params?}` and works only
-on the bundle the artifact belongs to; the bundle is looked up from the
-artifact, never taken from the caller. The ops:
+`show_artifact {space_id, bundle_id, artifact}` opens one in the chat, on a host
+that renders widgets. The page runs in a locked frame without network and gets
+one object, `yap`: `yap.call(op, params)` to read and write the bundle,
+`yap.file(id)` for a file's bytes and `yap.context` for the schema, the viewer's
+capabilities and the theme. Writing a page, how it is held and the known limits
+are in [docs/artifacts.md](docs/artifacts.md). One of those limits matters for
+who may write one: a page has ways to send data out that browsers do not close,
+so keep artifacts to bundles where you trust everyone who holds `edit_bundles`.
+
+Behind `yap` is one MCP tool, `artifact_data`, and the widget forwards calls to
+no other, always for the one artifact it shows. The server itself cannot tell a
+page's call from its user's. The tool takes `{artifact_id, op, params?}` and works only
+on the bundle the artifact belongs to; for every op but `open` the bundle is
+looked up from the artifact, never taken from the caller. The ops:
 
 | Op | Does |
 |---|---|
-| `open` | the page and what it works on: `{name, description, html, bundle: {name}, item_types, role}`. `role` is the user's capabilities on the bundle, so a page can hide what they may not do |
+| `open` | the page and what it works on: `{id, name, description, html, bundle: {name}, item_types, role}`. `role` is the user's capabilities on the bundle. With params `{bundle_id}`, `artifact_id` may be the artifact's name in that bundle. For the widget: a page cannot call it |
 | `query_items`, `get_items`, `create_items`, `update_items`, `delete_items` | the bundle's items |
 | `get_doc`, `read_docs` | the bundle's docs |
 | `list_files`, `show_file` | the bundle's files; `show_file` takes only a `file://` reference to a file in this bundle, never a web address |
@@ -826,7 +836,8 @@ It runs as the connected user, checked on every call: their current role,
 narrowed by the scope of their key or connection. The artifact has no rights of
 its own. The tool is declared with `_meta.ui.visibility: ["app"]`, which asks
 the host to keep it from the model. That is a hint, not protection, and nothing
-in the tool rests on it: it never gives more than the user already has.
+in the tool rests on it: it never gives more than the user already has. Every
+other tool is declared `["model"]`, asking the host to refuse it to a widget.
 
 ## Items & schemas
 

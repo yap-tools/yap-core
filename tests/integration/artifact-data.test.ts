@@ -118,6 +118,7 @@ describeEachAdapter("artifact_data", (adapter) => {
         ok: true,
         durationMs: expect.any(Number),
         result: {
+          id: artifactId,
           name: "Day sheet",
           description: "Today",
           html: HTML,
@@ -128,6 +129,20 @@ describeEachAdapter("artifact_data", (adapter) => {
       });
       expect(opened.result.item_types[0].properties.map((p: any) => p.name)).toEqual(["title", "status", "scan"]);
       expect((await data(aliceMcp, "open", { html: true })).error.code).toBe("invalid_request");
+    });
+
+    it("open takes the artifact's name when told the bundle, and finds it nowhere else", async () => {
+      expect((await data(aliceMcp, "open", { bundle_id: own.bundleId }, "Day sheet")).result.id).toBe(artifactId);
+      expect((await data(aliceMcp, "open", undefined, "Day sheet")).error.code).toBe("not_found");
+      for (const ref of ["Day sheet", artifactId]) {
+        expect((await data(aliceMcp, "open", { bundle_id: other.bundleId }, ref)).error, ref).toEqual({ code: "not_found", message: `artifact ${ref} not found` });
+      }
+      expect((await data(aliceMcp, "open", { bundle_id: 7 }, "Day sheet")).error.code).toBe("invalid_request");
+      // Without access, a name that exists and one that does not read the same.
+      const outsider = await connect((await sysadmin.post("/v1/users", { name: "Outsider by name" })).body.initialKey.key);
+      for (const ref of ["Day sheet", "No such sheet"]) {
+        expect((await data(outsider, "open", { bundle_id: own.bundleId }, ref)).error, ref).toEqual({ code: "not_found", message: `artifact ${ref} not found` });
+      }
     });
 
     it("reads give what the second-tier tool of that name gives", async () => {

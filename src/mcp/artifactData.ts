@@ -5,7 +5,7 @@
  * tool's. The core checks the caller's role and scope as on any call; the
  * artifact adds no rights and carries none.
  */
-import { openArtifact } from "../core/artifacts.js";
+import { artifactHtmlUnchecked, openArtifact } from "../core/artifacts.js";
 import { YapError } from "../core/errors.js";
 import { showBundleFile } from "../core/files.js";
 import { listItemTypesUnchecked } from "../core/itemTypes.js";
@@ -42,20 +42,26 @@ export async function runArtifactOp(
     if (!ARTIFACT_OPS.includes(op)) {
       throw new YapError("invalid_request", `unknown op "${op}" (available: ${ARTIFACT_OPS.join(", ")})`);
     }
-    const { artifact, bundle, role } = await openArtifact(env.db, env.userId, artifact_id);
     if (op === "open") {
-      validateParams(op, {}, params);
+      // The one op that may name the bundle: whoever opens an artifact may know
+      // it by name only. The id in the answer is what every later op goes by.
+      validateParams(op, { params: { bundle_id: {} } }, params);
+      const bundleId = params.bundle_id;
+      if (bundleId !== undefined && typeof bundleId !== "string") throw new YapError("invalid_request", "bundle_id must be a string");
+      const { artifact, bundle, role } = await openArtifact(env.db, env.userId, artifact_id, bundleId);
       return {
         result: {
+          id: artifact.id,
           name: artifact.name,
           description: artifact.description,
-          html: artifact.html,
+          html: await artifactHtmlUnchecked(env.db, artifact.id),
           bundle: { name: bundle.name },
           item_types: (await listItemTypesUnchecked(env.db, bundle.id)).map(itemTypeSummary),
           role,
         },
       };
     }
+    const { bundle } = await openArtifact(env.db, env.userId, artifact_id);
     const tool = secondTier[op]!;
     validateParams(op, tool, params);
     // The one op whose tool looks past the bundle it is called on.
