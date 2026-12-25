@@ -7,9 +7,10 @@
  *
  * The host bridge abstracts the render target: in-client, data arrives via
  * postMessage JSON-RPC after the iframe loads and events flow back the same
- * way; origin-hosted, data is embedded at serve time (window.__YAP_DATA__)
- * and there is no event channel — effects land directly in the system and
- * the agent observes the state change.
+ * way; messages from any window but the parent are ignored. Origin-hosted,
+ * data is embedded at serve time (window.__YAP_DATA__) and there is no event
+ * channel — effects land directly in the system and the agent observes the
+ * state change.
  */
 
 export const UI_SCHEME_PREFIX = "ui://yap/";
@@ -318,6 +319,10 @@ const BRIDGE_JS = `
     });
   }
   window.addEventListener("message", function (e) {
+    // Only the host speaks to the bridge. Any other window (a frame inside the
+    // widget, say) could forge a reply, since request ids are sequential, or a
+    // tool result. A standalone page is its own parent.
+    if (e.source !== window.parent) return;
     var m = e.data;
     if (!m || m.jsonrpc !== "2.0") return;
     if (m.id !== undefined && pending[m.id]) {
