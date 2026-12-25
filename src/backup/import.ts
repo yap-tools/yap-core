@@ -18,6 +18,7 @@ const INSERT_ORDER = [
   "grants",
   "bundles",
   "bundle_docs",
+  "artifacts",
   "item_types",
   "properties",
   "items",

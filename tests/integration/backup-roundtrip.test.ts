@@ -62,7 +62,17 @@ const SCHEDULE_ROW = {
   updated_at: "x",
 };
 
-/** users + space + bundle + doc + one finalized file row (blob bytes "hello" at k/f1)
+const ARTIFACT_ROW = {
+  id: "a1",
+  bundle_id: "b1",
+  name: "Board",
+  description: "Items by status",
+  html: "<!doctype html>\n<h1>Board 😀</h1>",
+  created_at: "x",
+  updated_at: "x",
+};
+
+/** users + space + bundle + doc + artifact + one finalized file row (blob bytes "hello" at k/f1)
  *  + a service with a schedule and the run it started. */
 async function seed(db: Db, blobRoot: string): Promise<void> {
   const blob = await createBlobStore(blobConfig(blobRoot));
@@ -86,6 +96,7 @@ async function seed(db: Db, blobRoot: string): Promise<void> {
   await db.insertRows("bundle_docs", [
     { id: "d1", bundle_id: "b1", name: "instructions", content: "Follow these.", autoload: 1, created_at: "x", updated_at: "x" },
   ]);
+  await db.insertRows("artifacts", [ARTIFACT_ROW]);
   await db.insertRows("files", [
     {
       id: "f1",
@@ -226,6 +237,7 @@ describeEachAdapter("backup import", (adapter: Adapter) => {
     expect(docs).toEqual([
       { id: "d1", bundle_id: "b1", name: "instructions", content: "Follow these.", autoload: 1, created_at: "x", updated_at: "x" },
     ]);
+    expect(await db2.snapshotRead(async (read) => read("artifacts"))).toEqual([ARTIFACT_ROW]);
     expect(await blob2.stat("k/f1")).toMatchObject({ size: 5 });
     expect(await db2.snapshotRead(async (read) => read("schedules"))).toEqual([SCHEDULE_ROW]);
     const runs = await db2.snapshotRead(async (read) => read("runs"));

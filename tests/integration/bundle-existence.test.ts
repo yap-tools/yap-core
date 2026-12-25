@@ -70,6 +70,11 @@ describeEachAdapter("bundle existence hiding", (adapter) => {
       expect((await bob.post(`/v1/bundles/${bundleId}/docs`, { name: "hostile" })).status).toBe(404);
     });
 
+    it("artifact reads and writes are 404, not 403", async () => {
+      expect((await bob.get(`/v1/bundles/${bundleId}/artifacts`)).status).toBe(404);
+      expect((await bob.post(`/v1/bundles/${bundleId}/artifacts`, { name: "a", description: "d", html: "h" })).status).toBe(404);
+    });
+
     it("file listing and uploads are 404, not 403", async () => {
       expect((await bob.get(`/v1/bundles/${bundleId}/files`)).status).toBe(404);
       expect((await bob.post(`/v1/bundles/${bundleId}/files/upload-request`, { name: "f.txt" })).status).toBe(404);
@@ -98,6 +103,9 @@ describeEachAdapter("bundle existence hiding", (adapter) => {
       const deniedDoc = await bob.post(`/v1/bundles/${bundleId}/docs`, { name: "hostile" });
       expect(deniedDoc.status).toBe(403);
       expect(deniedDoc.body.error.details.capability).toBe("edit_docs");
+      const deniedArtifact = await bob.post(`/v1/bundles/${bundleId}/artifacts`, { name: "a", description: "d", html: "h" });
+      expect(deniedArtifact.status).toBe(403);
+      expect(deniedArtifact.body.error.details.capability).toBe("edit_bundles");
     });
 
     it("an explicit deny is a 403 with the deciding row, never a 404", async () => {

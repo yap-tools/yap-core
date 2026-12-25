@@ -140,6 +140,23 @@ export const bundleDocs = pgTable(
   (t) => [uniqueIndex("bundle_docs_bundle_name_idx").on(t.bundleId, t.name)],
 );
 
+export const artifacts = pgTable(
+  "artifacts",
+  {
+    id: text("id").primaryKey(),
+    bundleId: text("bundle_id")
+      .notNull()
+      .references(() => bundles.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    // Last: SQLite reads through a long value to reach the columns after it, and listings skip the html.
+    html: text("html").notNull(),
+  },
+  (t) => [uniqueIndex("artifacts_bundle_name_idx").on(t.bundleId, t.name)],
+);
+
 export const itemTypes = pgTable(
   "item_types",
   {
@@ -537,7 +554,7 @@ export const events = pgTable(
     at: text("at").notNull(),
     spaceId: text("space_id").notNull(),
     bundleId: text("bundle_id"), // null for space-level events
-    kind: text("kind").notNull(), // 'item' | 'file' | 'doc' | 'item_type' | 'service' | 'schedule' | 'run' | 'bundle' | 'space'
+    kind: text("kind").notNull(), // 'item' | 'file' | 'doc' | 'artifact' | 'item_type' | 'service' | 'schedule' | 'run' | 'bundle' | 'space'
     op: text("op").notNull(), // 'create' | 'update' | 'delete' | 'status'
     entityId: text("entity_id").notNull(),
     itemTypeId: text("item_type_id"), // items only

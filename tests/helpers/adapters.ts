@@ -49,6 +49,7 @@ const ALL_TABLES = [
   "user_docs",
   "grants",
   "bundle_docs",
+  "artifacts",
   "bundles",
   "spaces",
   "oauth_tokens",

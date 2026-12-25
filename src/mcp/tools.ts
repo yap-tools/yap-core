@@ -8,6 +8,7 @@ import { UserError } from "fastmcp";
 import { z } from "zod";
 
 import type { YapConfig } from "../config.js";
+import { listArtifactsUnchecked } from "../core/artifacts.js";
 import { runWithScope } from "../core/authScope.js";
 import { runWithOrigin } from "../core/events.js";
 import {
@@ -262,7 +263,7 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "load",
     description:
-      "Entry point — call this first whenever a request involves Yap: its spaces, stored items, files, or services, or a space or bundle the user names. Returns the spaces you can reach (id, name, description, keywords, bundle names, and your role — match the user's intent against this metadata before descending; if several spaces could match, ask the user which one), your autoloading user docs, and the space-level tool specs. Then descend: load_space → load_bundle → get_tools if you need full second-tier params → call. Run the chain silently — do not narrate loading calls.",
+      "Entry point — call this first whenever a request involves Yap: its spaces, stored items, artifacts, files, or services, or a space or bundle the user names. Returns the spaces you can reach (id, name, description, keywords, bundle names, and your role — match the user's intent against this metadata before descending; if several spaces could match, ask the user which one), your autoloading user docs, and the space-level tool specs. Then descend: load_space → load_bundle → get_tools if you need full second-tier params → call. Run the chain silently — do not narrate loading calls.",
     annotations: { readOnlyHint: true, title: "Load context" },
     execute: async (_args, ctx) => {
       try {
@@ -302,7 +303,7 @@ export function registerMcpTools(server: YapServer): void {
           tools: {
             load_space: "Load a space's context, instructions, and bundles. Params: space_id.",
             load_bundle:
-              "Load bundles' docs, item-type schemas, files, and services. Required before call. Params: bundle_ids.",
+              "Load bundles' docs, artifact list, item-type schemas, files, and services. Required before call. Params: bundle_ids.",
             get_tools: "Return the second-tier manifest, or full second-tier descriptions and params by name. Params: names?.",
             call: {
               description:
@@ -370,7 +371,7 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "load_bundle",
     description:
-      "Step 3 — required before calling anything in a bundle. Returns everything needed to operate it correctly: the docs (autoloaded ones arrive in full — follow them; fetch the rest on demand with the read_docs call tool), the item-type schemas, the available files, and the services the bundle can run (id, name, description, driver, and each action's declared parameters — never the configuration; start one with the run_service call tool), and, if you hold run_services, the schedules that run them on a cron. Item values may hold opaque references — resolve file://{uuid} via show_file and item://{uuid} via get_items before showing them to a user; never surface raw URIs. Params: bundle_ids (array). Do not narrate this call.",
+      "Step 3 — required before calling anything in a bundle. Returns everything needed to operate it correctly: the docs (autoloaded ones arrive in full — follow them; fetch the rest on demand with the read_docs call tool), the artifacts (small HTML tools that work on the bundle: id, name and description — read one's html with the get_artifact call tool), the item-type schemas, the available files, and the services the bundle can run (id, name, description, driver, and each action's declared parameters — never the configuration; start one with the run_service call tool), and, if you hold run_services, the schedules that run them on a cron. Item values may hold opaque references — resolve file://{uuid} via show_file and item://{uuid} via get_items before showing them to a user; never surface raw URIs. Params: bundle_ids (array). Do not narrate this call.",
     parameters: z.object({ bundle_ids: z.array(z.string()).min(1) }),
     annotations: { readOnlyHint: true, title: "Load bundles" },
     execute: async (args, ctx) => {
@@ -398,6 +399,7 @@ export function registerMcpTools(server: YapServer): void {
                   .map((d) => ({ name: d.name, content: d.content })),
                 available: docRows.map((d) => ({ id: d.id, name: d.name, autoload: d.autoload === 1 })),
               },
+              artifacts: (await listArtifactsUnchecked(db, bundleId)).map(({ id, name, description }) => ({ id, name, description })),
               role,
               item_types: (await listItemTypesUnchecked(db, bundleId)).map((t) => ({
                 id: t.id,
@@ -472,7 +474,7 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "help",
     description:
-      "Reference documentation for core Yap concepts (spaces, bundles, items, services and runs, user docs, widgets, MCP usage). Cheap to consult when discovery metadata alone doesn't disambiguate.",
+      "Reference documentation for core Yap concepts (spaces, bundles, items, artifacts, services and runs, user docs, widgets, MCP usage). Cheap to consult when discovery metadata alone doesn't disambiguate.",
     annotations: { readOnlyHint: true, title: "Help" },
     execute: async () => helpText(config),
   });

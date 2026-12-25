@@ -25,6 +25,15 @@ Space and bundle reads (`GET /v1/spaces`, `GET /v1/spaces/:id`, `GET /v1/spaces/
 | `GET/POST /v1/user-docs` | create: `{"name", "content"?, "autoload"?}` |
 | `GET/PATCH/DELETE /v1/user-docs/:id` | PATCH: `{"name"?, "content"?, "autoload"?}` or `{"edits": [EditOp, ...]}` |
 
+### Artifacts
+| Method & path | Body |
+|---|---|
+| `GET /v1/bundles/:id/artifacts` | list, without the HTML: `{id, name, description, createdAt, updatedAt}`; `GET /v1/bundles/:id` carries the same list as `artifacts` |
+| `POST /v1/bundles/:id/artifacts` | create: `{"name", "description", "html"}`, all required |
+| `GET/PATCH/DELETE /v1/bundles/:id/artifacts/:artifactRef` | read (HTML included), update (`{"name"?, "description"?, "html"?}`), or delete by id or name; PATCH takes `{"edits": [EditOp, ...]}` alone instead, for surgical edits to the HTML |
+
+An artifact is a small HTML tool that works on its bundle: one self-contained page, stored as given. `name` is unique in the bundle; `description` may not be empty. Reading needs any capability on the bundle; creating, changing and deleting need `edit_bundles`. The HTML may be 1 MB (1,048,576 bytes as UTF-8) at most, after a patch too; over it is `413` `payload_too_large` and nothing changes. It is not secret: data belongs in items, never in the page. MCP (via `call`): `get_artifact {id}`, `create_artifact {name, description, html}`, `update_artifact {id, name?, description?, html?}`, `patch_artifact {id, edits}`, `delete_artifact {id}`, where `id` is the name or id; `load_bundle` lists each artifact's id, name and description.
+
 ### Item-types & properties
 | Method & path | Body |
 |---|---|
@@ -56,7 +65,7 @@ Schemas are freely mutable (EAV): renames touch no values, removals drop values,
 | `PATCH /v1/items/:id` | `{"set"?: {"prop": value}, "edits"?: {"textProp": [EditOp, ...]}}` — at least one required; `set` replaces values, `edits` applies surgical ops to text properties |
 | `DELETE /v1/items/:id` | |
 
-**EditOp** — surgical edit operations (used in `edits` on doc and item PATCH endpoints, and in the MCP `patch_doc` / `patch_user_doc` / `update_items` tools):
+**EditOp** — surgical edit operations (used in `edits` on doc, artifact and item PATCH endpoints, and in the MCP `patch_doc` / `patch_artifact` / `patch_user_doc` / `update_items` tools):
 
 | `op` | Required fields | Notes |
 |---|---|---|
@@ -71,7 +80,7 @@ Each op takes exactly the fields in its row (plus `op`). The whole array is chec
 
 **MCP-only doc tools** (via `call`): `get_doc {id}` — read a single bundle doc by name or id. `patch_doc {id, edits}` — surgical edits on a bundle doc. First-tier: `get_user_doc {id}`, `patch_user_doc {id, edits}`.
 
-**MCP write receipts.** Over MCP a successful write answers with a short receipt, not the stored record: `create_items` → `{created: [{id, createdAt}]}` (input order), `update_items` → `{updated: [{id, updatedAt}]}`, and `create_doc` / `update_doc` / `patch_doc` / `create_user_doc` / `update_user_doc` / `patch_user_doc` → `{id, name, updatedAt, length}` (`length` is the content's character count). Pass `return: "full"` to get the stored record instead, exactly as REST returns it (`return: "ref"` is the default; any other value is a refused `invalid_request` and writes nothing), or read it afterwards with `get_items` / `get_doc` / `get_user_doc`. REST writes always return the full record.
+**MCP write receipts.** Over MCP a successful write answers with a short receipt, not the stored record: `create_items` → `{created: [{id, createdAt}]}` (input order), `update_items` → `{updated: [{id, updatedAt}]}`, and `create_doc` / `update_doc` / `patch_doc` / `create_user_doc` / `update_user_doc` / `patch_user_doc` / `create_artifact` / `update_artifact` / `patch_artifact` → `{id, name, updatedAt, length}` (`length` is the character count of the content or HTML). Pass `return: "full"` to get the stored record instead, exactly as REST returns it (`return: "ref"` is the default; any other value is a refused `invalid_request` and writes nothing), or read it afterwards with `get_items` / `get_doc` / `get_artifact` / `get_user_doc`. REST writes always return the full record.
 
 Query parameters: `itemType` (required unless `ids=`; use the exact name from the item-types listing), `filters` (URL-encoded JSON array), `sort=<property>`, `direction=asc|desc`, `cursor`, `limit`.
 

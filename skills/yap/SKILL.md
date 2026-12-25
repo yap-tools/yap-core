@@ -1,6 +1,6 @@
 ---
 name: yap
-description: Use when working with a Yap (yap-core) instance — connecting an agent or MCP client, storing or querying context (spaces, bundles, item-types, items, docs, files, services — the driver-backed capabilities that generalized hooks) over REST or MCP, or installing, running, upgrading, and administering an instance with the yap CLI. Triggers include "store this in Yap", "my Yap instance", yap init/start/serve, port 8787, or yap-tools/yap-core.
+description: Use when working with a Yap (yap-core) instance — connecting an agent or MCP client, storing or querying context (spaces, bundles, item-types, items, docs, artifacts, files, services — the driver-backed capabilities that generalized hooks) over REST or MCP, or installing, running, upgrading, and administering an instance with the yap CLI. Triggers include "store this in Yap", "my Yap instance", yap init/start/serve, port 8787, or yap-tools/yap-core.
 ---
 
 # Yap
@@ -15,12 +15,13 @@ Do not invent resources like `/notes` or `/todos` — they don't exist. Everythi
 space                (top level; spaces do not nest)
 └── bundle
     ├── docs         (named bundle docs; autoloaded binding instructions and read-on-demand docs)
+    ├── artifacts    (small HTML tools that work on the bundle: a day sheet, a board, a chart)
     ├── item-types   (schemas; each holds many items — this is where "todos" live)
     ├── files
     └── services     (named, driver-backed capabilities; agents run them, and author them with settings only)
 ```
 
-Autoloaded bundle docs are where binding operating instructions belong; non-autoloaded bundle docs stay available to read on demand. Outside the tree: **user docs** — account-level notes that travel with the user (optionally autoloaded). A free-form note with no bundle context → user doc. Structured data → items of an item-type inside a bundle. If several spaces or bundles could match the user's intent, ask the user rather than guessing.
+Autoloaded bundle docs are where binding operating instructions belong; non-autoloaded bundle docs stay available to read on demand. Outside the tree: **user docs** — account-level notes that travel with the user (optionally autoloaded). A free-form note with no bundle context → user doc. Structured data → items of an item-type inside a bundle. A page that shows or works on those items → an artifact in the same bundle (needs `edit_bundles`); keep the data in the items, never in its HTML, which anyone who can read the bundle can read. If several spaces or bundles could match the user's intent, ask the user rather than guessing.
 
 ## Connect
 

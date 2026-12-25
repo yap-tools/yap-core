@@ -30,6 +30,7 @@ context (root)
 └── space            (many per system)
     └── bundle       (many per space)
         ├── docs        (one or more; autoloaded binding instructions and read-on-demand docs)
+        ├── artifacts   (small HTML tools that work on the bundle)
         ├── item-types  (one or more schemas; each holds many items)
         ├── files       (many static files)
         └── services    (many named, driver-backed capabilities agents can run)
@@ -669,7 +670,7 @@ Backups include the change log (see below), and a restore keeps its ids.
 
 ## Change log
 
-Every change to bundle content (items, files, docs, item-types and their
+Every change to bundle content (items, files, docs, artifacts, item-types and their
 properties, services, schedules, runs) and to bundles and spaces is written as
 one row of an append-only `events` table, in the same transaction as the
 change. An event names what changed and never its values: its `kind`, `op`
@@ -718,7 +719,8 @@ metadata and descending only into the relevant branch:
 - **`load`** → reachable spaces (id, name, description, keywords, role) +
   autoloading user docs + a lightweight second-tier tool manifest
 - **`load_space`** → the space's instructions and bundles
-- **`load_bundle`** → binding docs, item-type schemas, files, services (plus a
+- **`load_bundle`** → binding docs, the artifacts by name and description,
+  item-type schemas, files, services (plus a
   legacy `hooks` projection — see [Files, services, widgets](#files-services-widgets))
   (required before calling into a bundle)
 - **`get_tools`** → expand the second-tier manifest when full descriptions or
@@ -729,6 +731,8 @@ metadata and descending only into the relevant branch:
   succeeding/failing independently. Data & content: `query_items`, `get_items`,
   `create_items`, `update_items`, `delete_items`, `get_doc`, `read_docs`,
   `create_doc`, `update_doc`, `patch_doc`, `delete_doc`,
+  `get_artifact`, `create_artifact`, `update_artifact`, `patch_artifact`,
+  `delete_artifact`,
   `list_files`, `show_file`, `upload_request`, `upload_complete`, `sideload_file`,
   `update_file`, `delete_file`,
   `run_service`, `get_run`, `list_runs`, `create_schedule`, `update_schedule`,
@@ -757,9 +761,9 @@ metadata and descending only into the relevant branch:
 Writes over MCP answer with a short receipt rather than the stored record: the
 caller just sent the values, so echoing them back would only cost tokens.
 `create_items` returns `{created: [{id, createdAt}]}`, `update_items`
-`{updated: [{id, updatedAt}]}`, and the bundle- and user-doc writes
-`{id, name, updatedAt, length}`. Pass `return: "full"` for the stored record,
-or read it back with `get_items` / `get_doc`. REST writes return the full
+`{updated: [{id, updatedAt}]}`, and the bundle-doc, user-doc and artifact
+writes `{id, name, updatedAt, length}`. Pass `return: "full"` for the stored record,
+or read it back with `get_items` / `get_doc` / `get_artifact`. REST writes return the full
 record.
 
 **Surface parity:** every per-resource role capability — content and container
@@ -775,6 +779,26 @@ REST-only is the **operator/account actions** that aren't role capabilities
 (user provisioning via the sysadmin key, and access-key management), and
 authoring a service on a driver without a config schema. The REST API under
 `/v1` also remains the full management plane.
+
+## Artifacts
+
+An **artifact** is a small HTML tool that belongs to a bundle and works on it:
+a day sheet, a board, a chart over its items. It has a `name` (unique in the
+bundle), a `description` (required: it is what an agent chooses an artifact by)
+and its `html`, one self-contained page. Core stores the HTML as given; it does
+not parse, clean or judge it. The one limit is its size, 1 MB (1,048,576 bytes
+as UTF-8), checked on every write and after a patch is applied: over it, the
+write is refused with `413 payload_too_large` and changes nothing.
+
+`load_bundle` and `GET /v1/bundles/:id` list a bundle's artifacts without their
+HTML; `get_artifact` and `GET /v1/bundles/:id/artifacts/:ref` read one, by name
+or id. `patch_artifact` (over REST, `edits` on the `PATCH`) edits the HTML in
+place with the same text ops as `patch_doc`.
+
+A page runs with the rights of whoever opens it, so creating, changing and
+deleting an artifact needs `edit_bundles`, the same capability as changing the
+schema. Reading one needs any capability on the bundle, as docs do. The HTML is
+therefore not secret: data belongs in the bundle's items, never in the page.
 
 ## Items & schemas
 

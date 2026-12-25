@@ -144,14 +144,16 @@ export function buildServer(
     name: "yap",
     // fastmcp types version as a semver template literal; ours is a plain string.
     version: displayVersion(build) as `${number}.${number}.${number}`,
-    instructions: `Yap serves navigable context: spaces hold bundles; a bundle holds docs, item-types (schemas with items), files, and services.
+    instructions: `Yap serves navigable context: spaces hold bundles; a bundle holds docs, artifacts (small HTML tools), item-types (schemas with items), files, and services.
 
-Engage Yap whenever a request involves its spaces, stored items, files, or services, or names a space or bundle. Discovery is progressive — follow this order:
+Engage Yap whenever a request involves its spaces, stored items, artifacts, files, or services, or names a space or bundle. Discovery is progressive — follow this order:
 1. load — the spaces you can reach (with bundle names), your autoloading user docs, and a lightweight second-tier tool manifest.
 2. load_space(space_id) — the space's operator instructions and bundle descriptions.
-3. load_bundle(bundle_ids) — REQUIRED before call: binding docs, item-type schemas, files, services.
+3. load_bundle(bundle_ids) — REQUIRED before call: binding docs, artifact list, item-type schemas, files, services.
 4. get_tools(names?) — when full second-tier descriptions or parameter specs are needed, expand the manifest by name; omit names to fetch the manifest directly.
 5. call(space_id, calls) — execute second-tier tools against bundles (or the space itself).
+
+An artifact is a self-contained HTML page that works on its bundle's items (a day sheet, a board, a chart). Data belongs in the items, never in the page. Writing one needs edit_bundles.
 
 A service is a named capability the bundle can run; you supply its declared parameters and never see its configuration. Running is async: run_service starts a run and get_run polls it until status is succeeded or failed (list_runs is the log). A schedule runs a service on a cron, as the user who created it (create_schedule, update_schedule, delete_schedule, list_schedules; needs run_services only). Authors (edit_services) write services with create_service/update_service, settings only: a secret is never sent through you; secret_request gives the user a one-off form that sends it straight to the server. A service written over MCP stays off until a person approves it: approval_request gives them a page where they log in and decide; you cannot approve it yourself.
 
