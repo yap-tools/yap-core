@@ -305,7 +305,10 @@ const BRIDGE_JS = `
   var pending = {};
   var reqId = 1;
   ${TOOL_RESULT_UNWRAP_JS}
-  function send(msg) { try { parent.postMessage(msg, "*"); } catch (e) {} }
+  // Kept from the start, so a script that later shadows window.parent cannot
+  // redirect what the bridge sends or whom it listens to.
+  var HOST = window.parent;
+  function send(msg) { try { HOST.postMessage(msg, "*"); } catch (e) {} }
   function announceHeight() {
     send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight } });
   }
@@ -320,6 +323,10 @@ const BRIDGE_JS = `
     });
   }
   window.addEventListener("message", function (e) {
+    // Only the host speaks to the bridge: anything else (a frame inside the
+    // widget, say) could forge a reply, since request ids are sequential. The
+    // frame experiment can switch this off to show the difference.
+    if (e.source !== HOST && window.__yapSenderCheck !== false) return;
     var m = e.data;
     if (!m || m.jsonrpc !== "2.0") return;
     if (m.id !== undefined && pending[m.id]) {
