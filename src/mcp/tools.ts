@@ -39,7 +39,7 @@ import { ARTIFACT_WIDGET } from "../widgets/artifact.js";
 import { renderWidget, UI_SCHEME_PREFIX, WIDGET_PERMISSIONS, WIDGETS, type WidgetDef } from "../widgets/registry.js";
 import { executeCall, INTERNAL_ERROR_MESSAGE, offeredSecondTier, type PerCallResult } from "./call.js";
 import { ARTIFACT_OPS, runArtifactOp } from "./artifactData.js";
-import { helpText } from "./help.js";
+import { HELP_TOPICS, helpText, helpTopic } from "./help.js";
 import { docReceipt, docReturns, parseReturnMode } from "./receipts.js";
 import { itemTypeSummary } from "./views.js";
 
@@ -481,9 +481,10 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "help",
     description:
-      "Reference documentation for core Yap concepts (spaces, bundles, items, artifacts, services and runs, user docs, widgets, MCP usage). Cheap to consult when discovery metadata alone doesn't disambiguate.",
+      "Reference documentation for core Yap concepts (spaces, bundles, items, artifacts, services and runs, user docs, widgets, MCP usage). Cheap to consult when discovery metadata alone doesn't disambiguate. With topic \"artifacts\" it returns the guide to writing an artifact's page instead: what the page can use, the rules, the limits and two examples. Read that before you write one. Params: topic?.",
+    parameters: z.object({ topic: z.enum(HELP_TOPICS).optional() }),
     annotations: { readOnlyHint: true, title: "Help" },
-    execute: async () => helpText(config),
+    execute: async ({ topic }) => (topic ? helpTopic(topic) : helpText(config)),
   });
 
   addTool({

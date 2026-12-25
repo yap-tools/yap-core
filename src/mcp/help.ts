@@ -1,11 +1,25 @@
 /**
- * Reference documentation returned by the `help` tool. Mostly static; the
+ * Reference documentation returned by the `help` tool: the overview below, or
+ * with a topic one guide from docs/, as it is. The overview is mostly static; the
  * passages about how a person logs in follow the instance's configuration, so
  * where key login is switched off (core/keyLogin.ts) agents are never told
  * about access keys.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import type { YapConfig } from "../config.js";
+import { ownPackageRoot } from "../instance/version.js";
 import { ARTIFACT_LIMITS } from "../widgets/artifact.js";
+
+/** What `help` can go into further, and the file in the package that holds it. */
+const TOPICS = { artifacts: "docs/artifacts.md" } as const;
+
+export const HELP_TOPICS = Object.keys(TOPICS) as (keyof typeof TOPICS)[];
+
+export function helpTopic(topic: keyof typeof TOPICS): string {
+  return readFileSync(join(ownPackageRoot(), TOPICS[topic]), "utf8");
+}
 
 export function helpText(config: Pick<YapConfig, "keyLogin">): string {
   const keys = config.keyLogin;
@@ -36,23 +50,21 @@ items), static files, and services.
   as changing the schema does; reading takes any capability on the bundle. The
   html is therefore not secret: data belongs in items, never in the page.
   show_artifact opens one for the user, as a widget in the chat.
-- **Writing an artifact's page** — it gets one object, yap:
-  - await yap.call(op, params) runs one op on the bundle, as the viewer:
-    query_items, get_items, create_items, update_items, delete_items, get_doc,
-    read_docs, list_files or show_file, with the params and result of the call
-    tool of that name. It rejects with an error carrying code and message
-    ("forbidden" when the viewer may not do it). Nothing runs services or
-    changes docs, files, schemas or roles.
-  - await yap.file(id) gives a file of the bundle as a Blob, by its id or the
-    file://{uuid} an item holds; show it with URL.createObjectURL.
-  - yap.context holds {name, description, bundle: {name}, item_types, role,
-    theme}: role is the viewer's capabilities, theme is "light" or "dark".
-  Script and style must be inline, images and fonts data: or blob:. The page
-  has no network, browser storage, form submits (handle the click instead),
-  alert or confirm. The frame follows the page's height. At most ${ARTIFACT_LIMITS.atOnce} calls may
-  run at once and ${ARTIFACT_LIMITS.perMinute} start in a minute, files included; over that a call rejects
-  with too_many_requests. The page works through the artifact_data tool, which
-  is for the page; you use call.
+- **Writing an artifact's page** — call help with {topic: "artifacts"} before
+  the first one: the whole guide, with two examples to start from. In short:
+  the page gets one object, yap. await yap.call(op, params) runs query_items,
+  get_items, create_items, update_items, delete_items, get_doc, read_docs,
+  list_files or show_file on the bundle, as the viewer, and rejects with an
+  error carrying code and message; await yap.file(id) gives a file as a Blob;
+  yap.context holds the item types, the viewer's capabilities (role) and the
+  theme. Script and style must be inline; there is no network, browser
+  storage, form submit, alert or confirm. At most ${ARTIFACT_LIMITS.atOnce} calls run at once and
+  ${ARTIFACT_LIMITS.perMinute} start in a minute. Read data from items, never write it into the page;
+  hide what role does not allow; set values with textContent, never innerHTML;
+  use buttons with click handlers; save a date or text field from a button, not
+  on change; ask before deleting, inside the page; work in light and dark and
+  at phone width. The page works through the
+  artifact_data tool, which is for the page; you use call.
 - **Item / item-type** — structured records conforming to per-bundle schemas.
   Properties are typed (text, number, boolean, date, plus item — a reference to
   another item in the same bundle, item://<id> — and file — a reference to a

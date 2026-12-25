@@ -153,7 +153,7 @@ Engage Yap whenever a request involves its spaces, stored items, artifacts, file
 4. get_tools(names?) — when full second-tier descriptions or parameter specs are needed, expand the manifest by name; omit names to fetch the manifest directly.
 5. call(space_id, calls) — execute second-tier tools against bundles (or the space itself).
 
-An artifact is a self-contained HTML page that works on its bundle's items (a day sheet, a board, a chart). Data belongs in the items, never in the page. Writing one needs edit_bundles.
+An artifact is a self-contained HTML page that works on its bundle's items (a day sheet, a board, a chart). Data belongs in the items, never in the page. When the user asks for something to use themselves on what a bundle holds (a page, a list to tick off, a board, a chart, somewhere to add and change things), make one, also when the items are already there: read help {topic: "artifacts"} first, then create_artifact, then show_artifact. Writing one needs edit_bundles.
 
 A service is a named capability the bundle can run; you supply its declared parameters and never see its configuration. Running is async: run_service starts a run and get_run polls it until status is succeeded or failed (list_runs is the log). A schedule runs a service on a cron, as the user who created it (create_schedule, update_schedule, delete_schedule, list_schedules; needs run_services only). Authors (edit_services) write services with create_service/update_service, settings only: a secret is never sent through you; secret_request gives the user a one-off form that sends it straight to the server. A service written over MCP stays off until a person approves it: approval_request gives them a page where they log in and decide; you cannot approve it yourself.
 

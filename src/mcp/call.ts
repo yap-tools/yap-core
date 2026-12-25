@@ -265,7 +265,7 @@ const EDIT_OP_NOTES =
 const ARTIFACT_DATA_RULE =
   "Data belongs in the bundle's items, never in the page: anyone who can read the bundle can read the html.";
 const ARTIFACT_PAGE_RULE =
-  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), gets a file as a Blob with await yap.file(id), and finds the item types, the viewer's role and the theme in yap.context; help has the details. show_artifact opens it for the user.";
+  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), gets a file as a Blob with await yap.file(id), and finds the item types, the viewer's role and the theme in yap.context. The guide, help {topic: \"artifacts\"}, has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
 
 /** The single canonical `capabilities` param accepts a scalar or an array — normalized here; core rejects an empty list. */
 function toCapabilityList(value: unknown): string[] {
@@ -418,7 +418,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   create_artifact: {
     description:
-      `Create an artifact in the bundle: a small HTML tool that works on the bundle's own items, such as a day sheet, a board or a chart. Params: name (unique in the bundle), description (what it shows or does; agents choose an artifact by it), html (one self-contained page, at most 1 MB), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+      `Create an artifact in the bundle: a small HTML tool that works on the bundle's own items, such as a day sheet, a board or a chart (read help {topic: "artifacts"} before you write one). Params: name (unique in the bundle), description (what it shows or does; agents choose an artifact by it), html (one self-contained page, at most 1 MB), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
     capability: "edit_bundles",
     params: { name: { required: true }, description: { required: true }, html: { required: true }, return: {} },
     handler: async (env, params) => {

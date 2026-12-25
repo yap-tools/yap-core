@@ -1,6 +1,6 @@
 /**
  * The artifact widget (ui://yap/artifact): shows one artifact's page and stands
- * between that page and everything else. Reference: docs/artifacts.md.
+ * between that page and everything else. Reference: docs/artifact-frame.md.
  *
  * Two pieces of script live here. FRAME_JS runs inside the page's frame, ahead
  * of the page, and is no more trusted than the page is: it only makes the `yap`

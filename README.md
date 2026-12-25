@@ -759,7 +759,9 @@ metadata and descending only into the relevant branch:
   widget in the chat (see [Artifacts](#artifacts))
 - **`artifact_data`** → what an artifact's page works through, declared for the
   host's app and not for agents (see [Artifacts](#artifacts))
-- **`help`**, **`show_widget`**, **`space_create`**, **`bundle_create`**, and
+- **`help`** → the reference for these concepts; with `topic: "artifacts"`, the
+  guide to writing an artifact's page
+- **`show_widget`**, **`space_create`**, **`bundle_create`**, and
   seven user-doc tools (`list/load/get/create/update/patch/delete_user_doc`)
 
 Writes over MCP answer with a short receipt rather than the stored record: the
@@ -808,8 +810,10 @@ therefore not secret: data belongs in the bundle's items, never in the page.
 that renders widgets. The page runs in a locked frame without network and gets
 one object, `yap`: `yap.call(op, params)` to read and write the bundle,
 `yap.file(id)` for a file's bytes and `yap.context` for the schema, the viewer's
-capabilities and the theme. Writing a page, how it is held and the known limits
-are in [docs/artifacts.md](docs/artifacts.md). One of those limits matters for
+capabilities and the theme. How to write a page, with two examples, is in
+[docs/artifacts.md](docs/artifacts.md); an agent gets the same guide over MCP
+with `help {topic: "artifacts"}`. How the page is held and the known limits are in
+[docs/artifact-frame.md](docs/artifact-frame.md). One of those limits matters for
 who may write one: a page has ways to send data out that browsers do not close,
 so keep artifacts to bundles where you trust everyone who holds `edit_bundles`.
 
