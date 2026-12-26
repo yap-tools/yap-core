@@ -1,5 +1,5 @@
 /**
- * Surgical text edits: bundle docs, user docs, item text properties.
+ * Surgical text edits: bundle docs, artifacts, user docs, item text properties.
  * Tests the REST PATCH surface and the MCP call/tool surface.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -527,6 +527,30 @@ describeEachAdapter("surgical text edits", (adapter) => {
       expect(r.ok).toBe(false);
       expect(r.error.code).toBe("invalid_request");
       expect(r.error.message).toContain('"replace_lines" needs content');
+    });
+
+    it("patch_artifact and the REST artifact PATCH apply ops all-or-nothing, and refuse a malformed one", async () => {
+      const path = `/v1/bundles/${bundleId}/artifacts`;
+      const { id } = (await alice.post(path, { name: "page", description: "d", html: "a\nb\nc" })).body;
+      const good = await mcpCall(bundleId, "patch_artifact", {
+        id: "page",
+        edits: [{ op: "replace_lines", from: 2, to: 2, content: "B" }, { op: "insert_after", target: "c", content: "\nd" }],
+      });
+      expect(good.ok, JSON.stringify(good)).toBe(true);
+      const bads: [Record<string, unknown>, string][] = [
+        [{ op: "prepend", value: "x" }, 'unknown key "value" for op "prepend"'],
+        [{ op: "delete", target: "missing" }, "target string not found"],
+      ];
+      for (const [bad, message] of bads) {
+        const edits = [{ op: "append", content: "!" }, bad];
+        const viaMcp = await mcpCall(bundleId, "patch_artifact", { id, edits });
+        expect(viaMcp.error.code).toBe("invalid_request");
+        expect(viaMcp.error.message).toContain(message);
+        const viaRest = await alice.patch(`${path}/${id}`, { edits });
+        expect(viaRest.status).toBe(400);
+        expect(viaRest.body.error.message).toContain(message);
+      }
+      expect((await alice.get(`${path}/${id}`)).body.html).toBe("a\nB\nc\nd");
     });
 
     it("MCP patch_user_doc refuses a guessed key and leaves the doc unchanged", async () => {

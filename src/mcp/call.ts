@@ -8,6 +8,7 @@ import type { BlobStore } from "../blob/index.js";
 import { DEFAULT_RUN_WAIT_CAP_MS, type YapConfig } from "../config.js";
 import type { Db } from "../db/index.js";
 import type { YapLogger } from "../logger.js";
+import * as artifactsCore from "../core/artifacts.js";
 import * as bundlesCore from "../core/bundles.js";
 import * as bundleDocsCore from "../core/bundleDocs.js";
 import type { BundleDoc } from "../core/bundleDocs.js";
@@ -28,9 +29,11 @@ import type { PropertyConfig } from "../core/propertyConfig.js";
 import { YapError } from "../core/errors.js";
 import { currentScope } from "../core/authScope.js";
 import { FeedSession, parseCursor, parseKinds, pollFeed, type EventHub, type FeedRequest } from "../core/eventFeed.js";
-import { DEFAULT_EVENT_LIMIT } from "../core/events.js";
+import { DEFAULT_EVENT_LIMIT, EVENT_KINDS } from "../core/events.js";
 import { createLogger } from "../logger.js";
 import {
+  ARTIFACT_RETURNS,
+  artifactReceipt,
   createdReceipt,
   docReceipt,
   docReturns,
@@ -141,7 +144,7 @@ function suggestParam(key: string, expected: string[]): string | undefined {
  * an actionable error, not silent coercion, so the caller learns the real name
  * rather than entrenching a private dialect.
  */
-function validateParams(toolName: string, tool: SecondTierTool, rawParams: Record<string, unknown>): void {
+export function validateParams(toolName: string, tool: Pick<SecondTierTool, "params">, rawParams: Record<string, unknown>): void {
   const specs = tool.params ?? noParams;
   const expected = Object.keys(specs);
   const allowed = new Set(expected);
@@ -252,7 +255,17 @@ async function readFeed(env: CallEnv, params: Record<string, unknown>, waitMs: n
 const EVENTS_PARAMS = { after: {}, kinds: {}, entity: {}, limit: {} };
 
 const EVENTS_DOC =
-  "The change log: what changed, never the new values. An event is {id, at, spaceId, bundleId, kind, op, entityId, itemTypeId, fields, status, actorUserId, source}: kind is item|file|doc|item_type|service|schedule|run|bundle|space, op is create|update|delete|status, entityId says which one, fields (item/doc updates) names the properties that changed, status (runs) is the run's new status. Refetch the data with the normal tools (get_items, get_doc, get_run…). Events are kept for YAP_EVENT_RETENTION_DAYS (7 by default). Call it on a bundle (bundle_id) for that bundle's events, or without bundle_id for every bundle of the space plus the space's own. You get only the events you could read through the normal tools (item events need read_items, file events read_files, run events run_services, the rest any capability on the bundle); a bundle you cannot read is a not_found. Params: after — the cursor, the `next` of your last answer (leave out to start from now: you get no events, just a `next`); kinds — array of kinds to keep (default all); entity — only events about this id; limit — events per answer, 1–" + MAX_EVENTS_PER_CALL + " (default " + DEFAULT_EVENT_LIMIT + "). Returns {events, next}: always pass `next` back as `after`, not the last event's id, as `next` can move past events you may not see. If `after` is older than the oldest event kept it returns {reset: true, oldest}: you missed events, so reload what you track with the normal tools and start again from `after: oldest - 1`.";
+  "The change log: what changed, never the new values. An event is {id, at, spaceId, bundleId, kind, op, entityId, itemTypeId, fields, status, actorUserId, source}: kind is " + EVENT_KINDS.join("|") + ", op is create|update|delete|status, entityId says which one, fields (item/doc/artifact updates) names the properties that changed, status (runs) is the run's new status. Refetch the data with the normal tools (get_items, get_doc, get_artifact, get_run…). Events are kept for YAP_EVENT_RETENTION_DAYS (7 by default). Call it on a bundle (bundle_id) for that bundle's events, or without bundle_id for every bundle of the space plus the space's own. You get only the events you could read through the normal tools (item events need read_items, file events read_files, run events run_services, the rest any capability on the bundle); a bundle you cannot read is a not_found. Params: after — the cursor, the `next` of your last answer (leave out to start from now: you get no events, just a `next`); kinds — array of kinds to keep (default all); entity — only events about this id; limit — events per answer, 1–" + MAX_EVENTS_PER_CALL + " (default " + DEFAULT_EVENT_LIMIT + "). Returns {events, next}: always pass `next` back as `after`, not the last event's id, as `next` can move past events you may not see. If `after` is older than the oldest event kept it returns {reset: true, oldest}: you missed events, so reload what you track with the normal tools and start again from `after: oldest - 1`.";
+
+/** How the ops behave, for the tools that patch one whole text. */
+const EDIT_OP_NOTES =
+  "search_replace errors unless there is exactly one match; all: true replaces every occurrence. insert_before/insert_after/delete splice at the raw character offset — newlines are your responsibility (to insert_before a line, include its trailing \\n in content). replace_lines/delete_lines are line-aware and handle newlines automatically.";
+
+/** Said by every tool that writes an artifact's html. */
+const ARTIFACT_DATA_RULE =
+  "Data belongs in the bundle's items, never in the page: anyone who can read the bundle can read the html.";
+const ARTIFACT_PAGE_RULE =
+  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), gets a file as a Blob with await yap.file(id), and finds the item types, the viewer's role and the theme in yap.context. The guide, help {topic: \"artifacts\"}, has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
 
 /** The single canonical `capabilities` param accepts a scalar or an array — normalized here; core rejects an empty list. */
 function toCapabilityList(value: unknown): string[] {
@@ -376,7 +389,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   patch_doc: {
     description:
-      `Surgically edit a bundle doc with text ops ({op: "append", content} and the like). Params: id (the doc's name or id), edits (array of ops, applied in order, all-or-nothing), return?. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "append", content: "\\n## Notes\\n"}]. search_replace errors unless there is exactly one match; all: true replaces every occurrence. insert_before/insert_after/delete splice at the raw character offset — newlines are your responsibility (to insert_before a line, include its trailing \\n in content). replace_lines/delete_lines are line-aware and handle newlines automatically. ${docReturns("get_doc")}`,
+      `Surgically edit a bundle doc with text ops ({op: "append", content} and the like). Params: id (the doc's name or id), edits (array of ops, applied in order, all-or-nothing), return?. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "append", content: "\\n## Notes\\n"}]. ${EDIT_OP_NOTES} ${docReturns("get_doc")}`,
     capability: "edit_docs",
     params: { ...idParam, edits: { required: true }, return: {} },
     handler: async (env, params) => {
@@ -391,6 +404,66 @@ export const secondTier: Record<string, SecondTierTool> = {
     params: idParam,
     handler: async (env, params) => {
       await bundleDocsCore.deleteDoc(env.db, env.userId, env.bundleId, String(params.id));
+      return { result: { deleted: true } };
+    },
+  },
+  get_artifact: {
+    description:
+      "Read a single artifact (a small HTML tool the bundle carries) by name or id. Returns id, name, description, html, createdAt, updatedAt. load_bundle lists the bundle's artifacts without their html. Params: id (the artifact's name or id).",
+    capability: "(bundle read access)",
+    params: idParam,
+    handler: async (env, params) => ({
+      result: await artifactsCore.getArtifact(env.db, env.userId, env.bundleId, String(params.id)),
+    }),
+  },
+  create_artifact: {
+    description:
+      `Create an artifact in the bundle: a small HTML tool that works on the bundle's own items, such as a day sheet, a board or a chart (read help {topic: "artifacts"} before you write one). Params: name (unique in the bundle), description (what it shows or does; agents choose an artifact by it), html (one self-contained page, at most 1 MB), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+    capability: "edit_bundles",
+    params: { name: { required: true }, description: { required: true }, html: { required: true }, return: {} },
+    handler: async (env, params) => {
+      const mode = parseReturnMode(params.return);
+      const artifact = await artifactsCore.createArtifact(env.db, env.userId, env.bundleId, {
+        name: params.name as string,
+        description: params.description as string,
+        html: params.html as string,
+      });
+      return { result: mode === "full" ? artifact : artifactReceipt(artifact) };
+    },
+  },
+  update_artifact: {
+    description:
+      `Update an artifact. Params: id (the artifact's name or id), name?, description?, html? (replaces the whole page, at most 1 MB; patch_artifact changes parts of it), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+    capability: "edit_bundles",
+    params: { ...idParam, name: {}, description: {}, html: {}, return: {} },
+    handler: async (env, params) => {
+      const mode = parseReturnMode(params.return);
+      const artifact = await artifactsCore.updateArtifact(env.db, env.userId, env.bundleId, String(params.id), {
+        // An explicit null means "not given": none of these can be cleared.
+        name: (params.name ?? undefined) as string | undefined,
+        description: (params.description ?? undefined) as string | undefined,
+        html: (params.html ?? undefined) as string | undefined,
+      });
+      return { result: mode === "full" ? artifact : artifactReceipt(artifact) };
+    },
+  },
+  patch_artifact: {
+    description:
+      `Surgically edit an artifact's html with text ops, as patch_doc does for a doc. Params: id (the artifact's name or id), edits (array of ops, applied in order, all-or-nothing), return?. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "search_replace", search: "<h1>Today</h1>", replace: "<h1>This week</h1>"}]. ${EDIT_OP_NOTES} A patch that would leave the html over 1 MB is refused and changes nothing. ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+    capability: "edit_bundles",
+    params: { ...idParam, edits: { required: true }, return: {} },
+    handler: async (env, params) => {
+      const mode = parseReturnMode(params.return);
+      const artifact = await artifactsCore.patchArtifact(env.db, env.userId, env.bundleId, String(params.id), params.edits);
+      return { result: mode === "full" ? artifact : artifactReceipt(artifact) };
+    },
+  },
+  delete_artifact: {
+    description: "Delete an artifact. Params: id (the artifact's name or id).",
+    capability: "edit_bundles",
+    params: idParam,
+    handler: async (env, params) => {
+      await artifactsCore.deleteArtifact(env.db, env.userId, env.bundleId, String(params.id));
       return { result: { deleted: true } };
     },
   },
@@ -825,7 +898,7 @@ export const secondTier: Record<string, SecondTierTool> = {
     }),
   },
   delete_bundle: {
-    description: "Delete the targeted bundle and everything in it (item-types, items, files, services).",
+    description: "Delete the targeted bundle and everything in it (docs, artifacts, item-types, items, files, services).",
     capability: "edit_bundles",
     params: noParams,
     handler: async (env) => {
@@ -936,14 +1009,44 @@ export function offeredSecondTier(config: YapConfig): Record<string, SecondTierT
   );
 }
 
-export interface PerCallResult {
-  bundle_id: string | null;
-  tool: string;
+/** How one operation ended: its result, or the error it was refused with. */
+export interface CallOutcome {
   ok: boolean;
   durationMs: number;
   result?: unknown;
   error?: { code: string; message: string; details?: unknown };
   _meta?: { widget: string; data: Record<string, unknown> };
+}
+
+export interface PerCallResult extends CallOutcome {
+  bundle_id: string | null;
+  tool: string;
+}
+
+/** Times one operation and turns whatever it throws into an error outcome. */
+export async function settle(
+  logger: YapLogger | undefined,
+  run: () => Promise<SecondTierResult>,
+): Promise<CallOutcome> {
+  const t0 = performance.now();
+  const durationMs = () => Math.round(performance.now() - t0);
+  try {
+    const { result, _meta } = await run();
+    return { ok: true, durationMs: durationMs(), result, ...(_meta ? { _meta } : {}) };
+  } catch (err) {
+    if (err instanceof YapError) {
+      return {
+        ok: false,
+        durationMs: durationMs(),
+        error: { code: err.code, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) },
+      };
+    }
+    // Not a domain error: a storage error, say, whose raw message names
+    // tables, indexes and values. The operator gets it in the log; the
+    // caller gets a bare internal error.
+    logger?.error("unhandled MCP call error", err);
+    return { ok: false, durationMs: durationMs(), error: { code: "internal", message: INTERNAL_ERROR_MESSAGE } };
+  }
 }
 
 /**
@@ -957,9 +1060,7 @@ export async function executeCall(
   call: { bundle_id?: string; tool: string; params?: Record<string, unknown> },
   bundleSpaceLookup: (bundleId: string) => Promise<string | null>,
 ): Promise<PerCallResult> {
-  const base = { bundle_id: call.bundle_id ?? null, tool: call.tool };
-  const t0 = performance.now();
-  try {
+  const outcome = await settle(env.logger, async () => {
     const tool = secondTier[call.tool];
     if (!tool) {
       throw new YapError(
@@ -984,22 +1085,7 @@ export async function executeCall(
     const callEnv: CallEnv = { ...env, spaceId, bundleId: targetsBundle ? call.bundle_id! : "" };
     const params = call.params ?? {};
     validateParams(call.tool, tool, params);
-    const { result, _meta } = await tool.handler(callEnv, params);
-    return { ...base, ok: true, durationMs: Math.round(performance.now() - t0), result, ...(_meta ? { _meta } : {}) };
-  } catch (err) {
-    const durationMs = Math.round(performance.now() - t0);
-    if (err instanceof YapError) {
-      return {
-        ...base,
-        ok: false,
-        durationMs,
-        error: { code: err.code, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) },
-      };
-    }
-    // Not a domain error: a storage error, say, whose raw message names
-    // tables, indexes and values. The operator gets it in the log; the
-    // caller gets a bare internal error.
-    env.logger?.error("unhandled MCP call error", err);
-    return { ...base, ok: false, durationMs, error: { code: "internal", message: INTERNAL_ERROR_MESSAGE } };
-  }
+    return tool.handler(callEnv, params);
+  });
+  return { bundle_id: call.bundle_id ?? null, tool: call.tool, ...outcome };
 }

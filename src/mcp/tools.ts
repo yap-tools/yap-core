@@ -8,6 +8,7 @@ import { UserError } from "fastmcp";
 import { z } from "zod";
 
 import type { YapConfig } from "../config.js";
+import { listArtifactsUnchecked, openArtifact } from "../core/artifacts.js";
 import { runWithScope } from "../core/authScope.js";
 import { runWithOrigin } from "../core/events.js";
 import {
@@ -19,13 +20,13 @@ import {
   getBundleRow,
 } from "../core/bundles.js";
 import { describeDriver } from "../core/drivers/registry.js";
-import { YapError } from "../core/errors.js";
+import { notFound, YapError } from "../core/errors.js";
 import * as bundleDocsCore from "../core/bundleDocs.js";
 import { listFilesUnchecked } from "../core/files.js";
 import { listItemTypesUnchecked } from "../core/itemTypes.js";
 import { LEGACY_DRIVER, toLegacyHookView } from "../core/legacyHooks.js";
 import type { Page } from "../core/pagination.js";
-import { parseConfig, propertyConfigSchema } from "../core/propertyConfig.js";
+import { propertyConfigSchema } from "../core/propertyConfig.js";
 import { listSchedulesUnchecked } from "../core/schedules.js";
 import { listServicesUnchecked } from "../core/services.js";
 import { canReachSpace, createSpace, getSpaceRow, listSpacesWithRole, spaceRole } from "../core/spaces.js";
@@ -34,10 +35,13 @@ import { EDIT_OP_RULES, EDIT_OP_SHAPES } from "../core/textEdits.js";
 import * as usersCore from "../core/users.js";
 import { nowIso } from "../core/util.js";
 import type { SessionAuth, YapServer } from "../server.js";
-import { UI_SCHEME_PREFIX, WIDGET_PERMISSIONS, WIDGETS, widgetHtml } from "../widgets/registry.js";
+import { ARTIFACT_WIDGET } from "../widgets/artifact.js";
+import { renderWidget, UI_SCHEME_PREFIX, WIDGET_PERMISSIONS, WIDGETS, type WidgetDef } from "../widgets/registry.js";
 import { executeCall, INTERNAL_ERROR_MESSAGE, offeredSecondTier, type PerCallResult } from "./call.js";
-import { helpText } from "./help.js";
+import { ARTIFACT_OPS, runArtifactOp } from "./artifactData.js";
+import { HELP_TOPICS, helpText, helpTopic } from "./help.js";
 import { docReceipt, docReturns, parseReturnMode } from "./receipts.js";
+import { itemTypeSummary } from "./views.js";
 
 /**
  * The user-doc write tools' `return` param. Left untyped here so that every bad
@@ -144,9 +148,14 @@ export function registerMcpTools(server: YapServer): void {
   // authenticated with an OAuth token or a scoped access key) so capability
   // resolution deep in core sees the clamp. Unscoped-key sessions run unscoped.
   const rawAddTool = mcp.addTool.bind(mcp);
-  const addTool: typeof mcp.addTool = (tool) =>
+  const addTool: typeof mcp.addTool = (tool) => {
+    // Asks the host to refuse a widget that calls the tool. Only artifact_data
+    // says otherwise: it is what an artifact's page works through, and the
+    // widget passes on nothing else. This is the host's half of that rule.
+    const ui: { resourceUri?: string; visibility: string[] } = { visibility: ["model"], ...tool._meta?.ui };
     rawAddTool({
       ...tool,
+      _meta: { ...tool._meta, ui },
       execute: async (args, ctx) => {
         const scopedAuth = ctx.session?.scopedAuth;
         // Changes a tool makes are logged as MCP's, by the session's user.
@@ -166,6 +175,7 @@ export function registerMcpTools(server: YapServer): void {
         }
       },
     });
+  };
 
   // The second-tier catalog as this instance offers it (a tool switched off by
   // configuration is not advertised), in the three shapes discovery serves.
@@ -239,11 +249,11 @@ export function registerMcpTools(server: YapServer): void {
     "openai/widgetCSP": { connect_domains: cspDomains, resource_domains: cspDomains },
   };
 
-  for (const def of Object.values(WIDGETS)) {
+  const addWidgetResource = (def: WidgetDef, description: string, meta: typeof resourceMeta | typeof artifactResourceMeta) =>
     mcp.addResource({
       uri: def.uri,
       name: `widget: ${def.name}`,
-      description: config.keyLogin ? def.description : (def.descriptionWithoutKeys ?? def.description),
+      description,
       // MCP Apps (SEP-1865) requires this exact profile on a UI resource;
       // hosts use it to decide a resource is a renderable app.
       mimeType: "text/html;profile=mcp-app",
@@ -251,18 +261,30 @@ export function registerMcpTools(server: YapServer): void {
       // handler spreads the load() result verbatim — the cast lets the CSP _meta
       // ride through to the read result, where the host reads it.
       load: async () => {
-        const result = { text: widgetHtml(def.name, "client", undefined, config.baseUrl), _meta: resourceMeta };
+        const result = { text: renderWidget(def, "client", undefined, config.baseUrl), _meta: meta };
         return result as { text: string };
       },
     });
+
+  for (const def of Object.values(WIDGETS)) {
+    addWidgetResource(def, config.keyLogin ? def.description : (def.descriptionWithoutKeys ?? def.description), resourceMeta);
   }
+
+  // The artifact widget fetches file bytes for its page and loads nothing itself,
+  // so it asks for connections only. No frameDomains: its page is given inline.
+  const artifactCsp = { connectDomains: cspDomains };
+  const artifactResourceMeta = {
+    ui: { csp: artifactCsp },
+    "openai/widgetCSP": { connect_domains: cspDomains, resource_domains: [] as string[] },
+  };
+  addWidgetResource(ARTIFACT_WIDGET, ARTIFACT_WIDGET.description, artifactResourceMeta);
 
   // ---- Discovery & context ---------------------------------------------------
 
   addTool({
     name: "load",
     description:
-      "Entry point — call this first whenever a request involves Yap: its spaces, stored items, files, or services, or a space or bundle the user names. Returns the spaces you can reach (id, name, description, keywords, bundle names, and your role — match the user's intent against this metadata before descending; if several spaces could match, ask the user which one), your autoloading user docs, and the space-level tool specs. Then descend: load_space → load_bundle → get_tools if you need full second-tier params → call. Run the chain silently — do not narrate loading calls.",
+      "Entry point — call this first whenever a request involves Yap: its spaces, stored items, artifacts, files, or services, or a space or bundle the user names. Returns the spaces you can reach (id, name, description, keywords, bundle names, and your role — match the user's intent against this metadata before descending; if several spaces could match, ask the user which one), your autoloading user docs, and the space-level tool specs. Then descend: load_space → load_bundle → get_tools if you need full second-tier params → call. Run the chain silently — do not narrate loading calls.",
     annotations: { readOnlyHint: true, title: "Load context" },
     execute: async (_args, ctx) => {
       try {
@@ -302,7 +324,7 @@ export function registerMcpTools(server: YapServer): void {
           tools: {
             load_space: "Load a space's context, instructions, and bundles. Params: space_id.",
             load_bundle:
-              "Load bundles' docs, item-type schemas, files, and services. Required before call. Params: bundle_ids.",
+              "Load bundles' docs, artifact list, item-type schemas, files, and services. Required before call. Params: bundle_ids.",
             get_tools: "Return the second-tier manifest, or full second-tier descriptions and params by name. Params: names?.",
             call: {
               description:
@@ -370,7 +392,7 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "load_bundle",
     description:
-      "Step 3 — required before calling anything in a bundle. Returns everything needed to operate it correctly: the docs (autoloaded ones arrive in full — follow them; fetch the rest on demand with the read_docs call tool), the item-type schemas, the available files, and the services the bundle can run (id, name, description, driver, and each action's declared parameters — never the configuration; start one with the run_service call tool), and, if you hold run_services, the schedules that run them on a cron. Item values may hold opaque references — resolve file://{uuid} via show_file and item://{uuid} via get_items before showing them to a user; never surface raw URIs. Params: bundle_ids (array). Do not narrate this call.",
+      "Step 3 — required before calling anything in a bundle. Returns everything needed to operate it correctly: the docs (autoloaded ones arrive in full — follow them; fetch the rest on demand with the read_docs call tool), the artifacts (small HTML tools that work on the bundle: id, name and description — open one for the user with show_artifact, read one's html with the get_artifact call tool), the item-type schemas, the available files, and the services the bundle can run (id, name, description, driver, and each action's declared parameters — never the configuration; start one with the run_service call tool), and, if you hold run_services, the schedules that run them on a cron. Item values may hold opaque references — resolve file://{uuid} via show_file and item://{uuid} via get_items before showing them to a user; never surface raw URIs. Params: bundle_ids (array). Do not narrate this call.",
     parameters: z.object({ bundle_ids: z.array(z.string()).min(1) }),
     annotations: { readOnlyHint: true, title: "Load bundles" },
     execute: async (args, ctx) => {
@@ -398,22 +420,9 @@ export function registerMcpTools(server: YapServer): void {
                   .map((d) => ({ name: d.name, content: d.content })),
                 available: docRows.map((d) => ({ id: d.id, name: d.name, autoload: d.autoload === 1 })),
               },
+              artifacts: (await listArtifactsUnchecked(db, bundleId)).map(({ id, name, description }) => ({ id, name, description })),
               role,
-              item_types: (await listItemTypesUnchecked(db, bundleId)).map((t) => ({
-                id: t.id,
-                name: t.name,
-                properties: t.properties.map((p) => {
-                  const cfg = parseConfig(p.config);
-                  return {
-                    id: p.id,
-                    name: p.name,
-                    datatype: p.datatype,
-                    required: p.required === 1,
-                    multi: p.multi === 1,
-                    ...(Object.keys(cfg).length > 0 ? { config: cfg } : {}),
-                  };
-                }),
-              })),
+              item_types: (await listItemTypesUnchecked(db, bundleId)).map(itemTypeSummary),
               files: await listFilesUnchecked(db, bundleId),
               services,
               // Gated like the runs they start: a schedule carries its runs'
@@ -472,9 +481,10 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "help",
     description:
-      "Reference documentation for core Yap concepts (spaces, bundles, items, services and runs, user docs, widgets, MCP usage). Cheap to consult when discovery metadata alone doesn't disambiguate.",
+      "Reference documentation for core Yap concepts (spaces, bundles, items, artifacts, services and runs, user docs, widgets, MCP usage). Cheap to consult when discovery metadata alone doesn't disambiguate. With topic \"artifacts\" it returns the guide to writing an artifact's page instead: what the page can use, the rules, the limits and two examples. Read that before you write one. Params: topic?.",
+    parameters: z.object({ topic: z.enum(HELP_TOPICS).optional() }),
     annotations: { readOnlyHint: true, title: "Help" },
-    execute: async () => helpText(config),
+    execute: async ({ topic }) => (topic ? helpTopic(topic) : helpText(config)),
   });
 
   addTool({
@@ -556,6 +566,27 @@ export function registerMcpTools(server: YapServer): void {
     },
   });
 
+  // Asks the host to keep the tool from the model and leave it to the app. A
+  // hint, not a guard: the server cannot tell the two apart, and need not, as
+  // the tool gives a caller nothing they could not do through `call`. Typed like
+  // callMeta above, since fastmcp's ui names only resourceUri.
+  const appOnlyMeta: { ui: { resourceUri?: string; visibility: string[] } } = { ui: { visibility: ["app"] } };
+
+  addTool({
+    name: "artifact_data",
+    description:
+      `For an artifact's page, not for agents (use call): runs one operation on the bundle the artifact belongs to, with the connected user's own rights. Params: artifact_id (the id, not the name), op, params?. open returns the page and what it works on: {id, name, description, html, bundle: {name}, item_types, role}, role being the user's capabilities on the bundle; with params {bundle_id}, artifact_id may be the artifact's name there. Every other op is the call tool of that name, with its params, result and errors, except that show_file takes only a file://{uuid} reference to a file in the bundle. Returns {op, ok, durationMs, result} or {op, ok: false, durationMs, error: {code, message, details?}}. Ops: ${ARTIFACT_OPS.join(", ")}.`,
+    parameters: z.object({
+      artifact_id: z.string(),
+      // Not an enum: an unknown op is answered like any other refusal.
+      op: z.string(),
+      params: z.record(z.string(), z.unknown()).optional(),
+    }),
+    annotations: { title: "Artifact data" },
+    _meta: appOnlyMeta,
+    execute: async (args, ctx) => asJson(await runArtifactOp({ ...env, userId: sessionUser(ctx.session) }, args)),
+  });
+
   // ---- Display -------------------------------------------------------------------
 
   // Static tool template for MCP Apps prefetch. The CSP lets the shell reach the
@@ -604,6 +635,39 @@ export function registerMcpTools(server: YapServer): void {
       return {
         content: [{ type: "text" as const, text: asJson({ widget: def.uri, params }) }],
         structuredContent: { widget: def.uri, params, style: def.style, render: def.render },
+      };
+    },
+  });
+
+  const showArtifactMeta = {
+    ui: { resourceUri: ARTIFACT_WIDGET.uri, csp: artifactCsp },
+    "ui/resourceUri": ARTIFACT_WIDGET.uri,
+  };
+
+  addTool({
+    name: "show_artifact",
+    description:
+      "Open one of a bundle's artifacts for the user, in the chat: its page runs as a widget and works on the bundle with the user's own rights. load_bundle lists a bundle's artifacts; pick one by its description. Params: space_id, bundle_id, artifact (its name or id). Returns which artifact it is, never its html (get_artifact reads that). Needs a host that renders widgets (MCP Apps); on any other, tell the user so.",
+    parameters: z.object({
+      space_id: z.string(),
+      bundle_id: z.string(),
+      artifact: z.string().describe("The artifact's name or id"),
+    }),
+    annotations: { readOnlyHint: true, title: "Show artifact" },
+    _meta: showArtifactMeta,
+    execute: async (args, ctx) => {
+      const { artifact, bundle } = await openArtifact(db, sessionUser(ctx.session), args.artifact, args.bundle_id);
+      if (bundle.spaceId !== args.space_id) throw notFound("artifact", args.artifact);
+      const { id, name, description } = artifact;
+      return {
+        // Read by the model, and all there is on a host without widgets.
+        content: [
+          {
+            type: "text" as const,
+            text: `Artifact "${name}" (id ${id}): ${description}\n\nIt is an interactive page, shown to the user here if this host shows widgets (MCP Apps). If it does not, the page cannot be opened here: tell the user it needs a host that shows widgets.`,
+          },
+        ],
+        structuredContent: { space_id: args.space_id, bundle_id: args.bundle_id, artifact_id: id, name, description },
       };
     },
   });

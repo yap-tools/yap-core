@@ -4,7 +4,7 @@ import { invalid } from "./errors.js";
 
 /**
  * Surgical text edits: the ops every edit path (item text properties, bundle
- * docs, user docs, a service driver's write-back) applies through
+ * docs, artifacts, user docs, a service driver's write-back) applies through
  * `applyEdits`. The ops arrive from callers as untyped JSON, so `applyEdits`
  * validates the whole array strictly before applying any op: an unknown op, an
  * unknown key, or a missing, null or wrong-typed operand is refused with an

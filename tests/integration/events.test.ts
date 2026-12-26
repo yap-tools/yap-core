@@ -15,6 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { exportBackup } from "../../src/backup/export.js";
 import { importArchive } from "../../src/backup/import.js";
 import * as bundlesCore from "../../src/core/bundles.js";
+import * as artifactsCore from "../../src/core/artifacts.js";
 import * as docsCore from "../../src/core/bundleDocs.js";
 import { DRIVER_API, type DriverDefinition, type RunContext } from "../../src/core/drivers/types.js";
 import {
@@ -203,6 +204,21 @@ describeEachAdapter("change log", (adapter) => {
         ["doc", "delete", doc.id, null],
       ]);
       expect(events.every((e) => e.source === "system" && e.actorUserId === null)).toBe(true);
+    });
+
+    it("artifacts: create, update, patch and delete, naming the changed fields and never the content", async () => {
+      const artifact = await artifactsCore.createArtifact(db, aliceId, bundleId, { name: "Board", description: "secret-d", html: "secret-h" });
+      await artifactsCore.updateArtifact(db, aliceId, bundleId, artifact.id, { html: "secret-h2", name: "Day" });
+      await artifactsCore.patchArtifact(db, aliceId, bundleId, artifact.id, [{ op: "append", content: "!" }]);
+      await artifactsCore.deleteArtifact(db, aliceId, bundleId, artifact.id);
+      const events = await drain();
+      expect(events.map((e) => [e.kind, e.op, e.entityId, e.fields])).toEqual([
+        ["artifact", "create", artifact.id, null],
+        ["artifact", "update", artifact.id, ["name", "html"]],
+        ["artifact", "update", artifact.id, ["html"]],
+        ["artifact", "delete", artifact.id, null],
+      ]);
+      expect(JSON.stringify(events)).not.toContain("secret");
     });
 
     it("item-types: create, rename and property changes as updates; a delete is one event and none for its items", async () => {

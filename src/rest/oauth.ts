@@ -121,7 +121,7 @@ const ROLE_OPTIONS: Array<{ value: OAuthRole; title: string; summary: string }> 
   {
     value: "member",
     title: "Member",
-    summary: "Read and edit items, docs, and files, and run services. No credential, role, or space management.",
+    summary: "Read and edit items, docs, artifacts, and files, and run services. No credential, role, or space management.",
   },
   {
     value: "admin",

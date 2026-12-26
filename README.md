@@ -30,6 +30,7 @@ context (root)
 └── space            (many per system)
     └── bundle       (many per space)
         ├── docs        (one or more; autoloaded binding instructions and read-on-demand docs)
+        ├── artifacts   (small HTML tools that work on the bundle)
         ├── item-types  (one or more schemas; each holds many items)
         ├── files       (many static files)
         └── services    (many named, driver-backed capabilities agents can run)
@@ -669,7 +670,7 @@ Backups include the change log (see below), and a restore keeps its ids.
 
 ## Change log
 
-Every change to bundle content (items, files, docs, item-types and their
+Every change to bundle content (items, files, docs, artifacts, item-types and their
 properties, services, schedules, runs) and to bundles and spaces is written as
 one row of an append-only `events` table, in the same transaction as the
 change. An event names what changed and never its values: its `kind`, `op`
@@ -718,7 +719,8 @@ metadata and descending only into the relevant branch:
 - **`load`** → reachable spaces (id, name, description, keywords, role) +
   autoloading user docs + a lightweight second-tier tool manifest
 - **`load_space`** → the space's instructions and bundles
-- **`load_bundle`** → binding docs, item-type schemas, files, services (plus a
+- **`load_bundle`** → binding docs, the artifacts by name and description,
+  item-type schemas, files, services (plus a
   legacy `hooks` projection — see [Files, services, widgets](#files-services-widgets))
   (required before calling into a bundle)
 - **`get_tools`** → expand the second-tier manifest when full descriptions or
@@ -729,6 +731,8 @@ metadata and descending only into the relevant branch:
   succeeding/failing independently. Data & content: `query_items`, `get_items`,
   `create_items`, `update_items`, `delete_items`, `get_doc`, `read_docs`,
   `create_doc`, `update_doc`, `patch_doc`, `delete_doc`,
+  `get_artifact`, `create_artifact`, `update_artifact`, `patch_artifact`,
+  `delete_artifact`,
   `list_files`, `show_file`, `upload_request`, `upload_complete`, `sideload_file`,
   `update_file`, `delete_file`,
   `run_service`, `get_run`, `list_runs`, `create_schedule`, `update_schedule`,
@@ -751,15 +755,21 @@ metadata and descending only into the relevant branch:
 - **`list_drivers`** → the installed service drivers, their actions, and each
   one's config schema with its secret paths (read-only; never a service's
   config — see [docs/driver-config-schema.md](docs/driver-config-schema.md))
-- **`help`**, **`show_widget`**, **`space_create`**, **`bundle_create`**, and
+- **`show_artifact`** → opens one of a bundle's artifacts for the user, as a
+  widget in the chat (see [Artifacts](#artifacts))
+- **`artifact_data`** → what an artifact's page works through, declared for the
+  host's app and not for agents (see [Artifacts](#artifacts))
+- **`help`** → the reference for these concepts; with `topic: "artifacts"`, the
+  guide to writing an artifact's page
+- **`show_widget`**, **`space_create`**, **`bundle_create`**, and
   seven user-doc tools (`list/load/get/create/update/patch/delete_user_doc`)
 
 Writes over MCP answer with a short receipt rather than the stored record: the
 caller just sent the values, so echoing them back would only cost tokens.
 `create_items` returns `{created: [{id, createdAt}]}`, `update_items`
-`{updated: [{id, updatedAt}]}`, and the bundle- and user-doc writes
-`{id, name, updatedAt, length}`. Pass `return: "full"` for the stored record,
-or read it back with `get_items` / `get_doc`. REST writes return the full
+`{updated: [{id, updatedAt}]}`, and the bundle-doc, user-doc and artifact
+writes `{id, name, updatedAt, length}`. Pass `return: "full"` for the stored record,
+or read it back with `get_items` / `get_doc` / `get_artifact`. REST writes return the full
 record.
 
 **Surface parity:** every per-resource role capability — content and container
@@ -775,6 +785,63 @@ REST-only is the **operator/account actions** that aren't role capabilities
 (user provisioning via the sysadmin key, and access-key management), and
 authoring a service on a driver without a config schema. The REST API under
 `/v1` also remains the full management plane.
+
+## Artifacts
+
+An **artifact** is a small HTML tool that belongs to a bundle and works on it:
+a day sheet, a board, a chart over its items. It has a `name` (unique in the
+bundle), a `description` (required: it is what an agent chooses an artifact by)
+and its `html`, one self-contained page. Core stores the HTML as given; it does
+not parse, clean or judge it. The one limit is its size, 1 MB (1,048,576 bytes
+as UTF-8), checked on every write and after a patch is applied: over it, the
+write is refused with `413 payload_too_large` and changes nothing.
+
+`load_bundle` and `GET /v1/bundles/:id` list a bundle's artifacts without their
+HTML; `get_artifact` and `GET /v1/bundles/:id/artifacts/:ref` read one, by name
+or id. `patch_artifact` (over REST, `edits` on the `PATCH`) edits the HTML in
+place with the same text ops as `patch_doc`.
+
+A page runs with the rights of whoever opens it, so creating, changing and
+deleting an artifact needs `edit_bundles`, the same capability as changing the
+schema. Reading one needs any capability on the bundle, as docs do. The HTML is
+therefore not secret: data belongs in the bundle's items, never in the page.
+
+`show_artifact {space_id, bundle_id, artifact}` opens one in the chat, on a host
+that renders widgets. The page runs in a locked frame without network and gets
+one object, `yap`: `yap.call(op, params)` to read and write the bundle,
+`yap.file(id)` for a file's bytes and `yap.context` for the schema, the viewer's
+capabilities and the theme. How to write a page, with two examples, is in
+[docs/artifacts.md](docs/artifacts.md); an agent gets the same guide over MCP
+with `help {topic: "artifacts"}`. How the page is held and the known limits are in
+[docs/artifact-frame.md](docs/artifact-frame.md). One of those limits matters for
+who may write one: a page has ways to send data out that browsers do not close,
+so keep artifacts to bundles where you trust everyone who holds `edit_bundles`.
+
+Behind `yap` is one MCP tool, `artifact_data`, and the widget forwards calls to
+no other, always for the one artifact it shows. The server itself cannot tell a
+page's call from its user's. The tool takes `{artifact_id, op, params?}` and works only
+on the bundle the artifact belongs to; for every op but `open` the bundle is
+looked up from the artifact, never taken from the caller. The ops:
+
+| Op | Does |
+|---|---|
+| `open` | the page and what it works on: `{id, name, description, html, bundle: {name}, item_types, role}`. `role` is the user's capabilities on the bundle. With params `{bundle_id}`, `artifact_id` may be the artifact's name in that bundle. For the widget: a page cannot call it |
+| `query_items`, `get_items`, `create_items`, `update_items`, `delete_items` | the bundle's items |
+| `get_doc`, `read_docs` | the bundle's docs |
+| `list_files`, `show_file` | the bundle's files; `show_file` takes only a `file://` reference to a file in this bundle, never a web address |
+
+Each op after `open` is the `call` tool of the same name, with its params,
+results and errors. The answer is `{op, ok, durationMs, result}`, or
+`{op, ok: false, durationMs, error: {code, message, details?}}`. Anything else
+(services, schema, roles, doc and file writes) is refused as an unknown op, and
+an artifact the user cannot reach is `not_found`.
+
+It runs as the connected user, checked on every call: their current role,
+narrowed by the scope of their key or connection. The artifact has no rights of
+its own. The tool is declared with `_meta.ui.visibility: ["app"]`, which asks
+the host to keep it from the model. That is a hint, not protection, and nothing
+in the tool rests on it: it never gives more than the user already has. Every
+other tool is declared `["model"]`, asking the host to refuse it to a widget.
 
 ## Items & schemas
 

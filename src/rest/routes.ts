@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import { runWithScope } from "../core/authScope.js";
 import { runWithOrigin } from "../core/events.js";
+import * as artifactsCore from "../core/artifacts.js";
 import * as bundlesCore from "../core/bundles.js";
 import { describeDriver } from "../core/drivers/registry.js";
 import * as bundleDocsCore from "../core/bundleDocs.js";
@@ -569,7 +570,8 @@ export function registerRestRoutes(server: YapServer): void {
       const role = await bundlesCore.requireBundleRole(db, userId, ctx);
       const itemTypes = (await itemTypesCore.listItemTypesUnchecked(db, ctx.bundle.id)).map(itemTypesCore.itemTypeView);
       const docs = (await bundleDocsCore.listDocsUnchecked(db, ctx.bundle.id)).map(bundleDocsCore.docInfoView);
-      return c.json({ ...ctx.bundle, role, docs, itemTypes });
+      const artifacts = await artifactsCore.listArtifactsUnchecked(db, ctx.bundle.id);
+      return c.json({ ...ctx.bundle, role, docs, artifacts, itemTypes });
     }),
   );
 
@@ -660,6 +662,71 @@ export function registerRestRoutes(server: YapServer): void {
     handle(async (c, auth) => {
       const userId = requireUser(auth);
       await bundleDocsCore.deleteDoc(db, userId, param(c, "id"), param(c, "docRef"));
+      return c.json({ deleted: true });
+    }),
+  );
+
+  // ---- Artifacts -------------------------------------------------------------
+
+  app.post(
+    "/v1/bundles/:id/artifacts",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      const body = parseBody(
+        z.object({ name: z.string(), description: z.string(), html: z.string() }),
+        await jsonBody(c),
+      );
+      return c.json(await artifactsCore.createArtifact(db, userId, param(c, "id"), body), 201);
+    }),
+  );
+
+  app.get(
+    "/v1/bundles/:id/artifacts",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      return c.json({ data: await artifactsCore.listArtifacts(db, userId, param(c, "id")) });
+    }),
+  );
+
+  app.get(
+    "/v1/bundles/:id/artifacts/:artifactRef",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      return c.json(await artifactsCore.getArtifact(db, userId, param(c, "id"), param(c, "artifactRef")));
+    }),
+  );
+
+  app.patch(
+    "/v1/bundles/:id/artifacts/:artifactRef",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      const { edits, ...fields } = parseBody(
+        z.object({
+          name: z.string().optional(),
+          description: z.string().optional(),
+          html: z.string().optional(),
+          edits: z.array(z.unknown()).optional(),
+        }),
+        await jsonBody(c),
+      );
+      const bundleId = param(c, "id");
+      const ref = param(c, "artifactRef");
+      if (edits !== undefined) {
+        // Refused rather than dropped: edits patch the html and nothing else.
+        if (Object.keys(fields).length > 0) {
+          throw invalid("edits cannot be combined with name, description or html");
+        }
+        return c.json(await artifactsCore.patchArtifact(db, userId, bundleId, ref, edits));
+      }
+      return c.json(await artifactsCore.updateArtifact(db, userId, bundleId, ref, fields));
+    }),
+  );
+
+  app.delete(
+    "/v1/bundles/:id/artifacts/:artifactRef",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      await artifactsCore.deleteArtifact(db, userId, param(c, "id"), param(c, "artifactRef"));
       return c.json({ deleted: true });
     }),
   );
