@@ -77,6 +77,7 @@ An error the page does not catch is shown as a line above it. Work inside `async
 - What must be kept goes in an item. What is lost when the page closes can be a variable.
 - At most 20 calls run at once and 120 start in any 60 seconds, files included. Over that a call rejects with `too_many_requests`.
 - The frame follows the page's height, up to 10,000 pixels; past that the page scrolls. Do not size the page by the window (`100vh`).
+- Leave no room for the host's own controls in full screen. The widget around the page does that, by what the host reports.
 - The page does not hear of changes made elsewhere. Load the data again after a write, or give the viewer a button for it.
 - A page cannot run services, or change docs, files, the schema or roles.
 - A page has ways to send out what it can read that browsers do not close, so keep artifacts to bundles where everyone who holds `edit_bundles` is trusted.

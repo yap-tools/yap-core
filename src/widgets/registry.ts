@@ -305,8 +305,48 @@ const BRIDGE_JS = `
   var reqId = 1;
   ${TOOL_RESULT_UNWRAP_JS}
   function send(msg) { try { parent.postMessage(msg, "*"); } catch (e) {} }
+  // The body's own height: <html> also holds the padding below, and its
+  // scrollHeight is never less than the frame the host has already given.
   function announceHeight() {
-    send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight } });
+    send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: {
+      width: document.documentElement.scrollWidth, height: Math.ceil(document.body.getBoundingClientRect().height)
+    } });
+  }
+  // Outside inline, a host may draw its own controls over the widget. It gives
+  // the space they cover as safeAreaInsets, and <html> is padded by it: the
+  // content starts and ends clear of the controls and scrolls behind them.
+  var SIDES = ["top", "right", "bottom", "left"];
+  var hostMode;                  // the display mode last acted on
+  var hostPadding = [0, 0, 0, 0];
+  var hostQueued = false;
+  function merge(into, from) {
+    for (var k in from) if (from[k] !== undefined) into[k] = from[k];
+    return into;
+  }
+  // What a host says of itself comes in parts; a part left out keeps its value.
+  function mergeHostContext(part) {
+    if (!part || typeof part !== "object") return;
+    var context = window.__yapHostContext || (window.__yapHostContext = {});
+    var insets = merge(context.safeAreaInsets || {}, part.safeAreaInsets);
+    merge(context, part).safeAreaInsets = insets;
+    // Parts come in quick succession while the host's controls move: all that
+    // arrive within one animation frame are applied once.
+    if (!hostQueued) { hostQueued = true; requestAnimationFrame(applyHostContext); }
+  }
+  function applyHostContext() {
+    hostQueued = false;
+    var context = window.__yapHostContext, insets = context.safeAreaInsets;
+    var padded = context.displayMode !== "inline";
+    var next = SIDES.map(function (side) {
+      return padded && Number.isFinite(insets[side]) && insets[side] > 0 ? insets[side] : 0;
+    });
+    // Only these wrap the text anew. The top and bottom insets leave the
+    // content's height alone, so they are never a reason to report it.
+    var rewrapped = context.displayMode !== hostMode || next[1] !== hostPadding[1] || next[3] !== hostPadding[3];
+    if (next.join() !== hostPadding.join()) document.documentElement.style.padding = next.join("px ") + "px";
+    hostMode = context.displayMode;
+    hostPadding = next;
+    if (rewrapped) announceHeight();
   }
   function emit(event, params) {
     if (MODE === "client") send({ jsonrpc: "2.0", method: "ui/event", params: Object.assign({ event: event }, params || {}) });
@@ -333,6 +373,7 @@ const BRIDGE_JS = `
     }
     // For a widget that needs more of what the host says than its data.
     if (m.method && window.__yapOnHost) window.__yapOnHost(m.method, m.params);
+    if (m.method === "ui/notifications/host-context-changed") { mergeHostContext(m.params); return; }
     // Internal channel: the shell pushes a nested widget's data this way.
     if (m.method === "ui/render-data" || m.method === "ui/notifications/render-data") {
       var d = (m.params && m.params.data) || m.params || {};
@@ -388,7 +429,9 @@ const BRIDGE_JS = `
       protocolVersion: "2026-01-26",
     })
       .then(function (r) {
-        window.__yapHostContext = r && r.hostContext;
+        mergeHostContext(r && r.hostContext);
+        // The mode it starts in is not a change of mode.
+        hostMode = window.__yapHostContext && window.__yapHostContext.displayMode;
         send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
       })
       .catch(function () {});

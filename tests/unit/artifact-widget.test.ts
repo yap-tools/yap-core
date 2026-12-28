@@ -20,7 +20,6 @@ function openWidget(theme: string | undefined = "dark") {
     getElementById: () => root,
     createElement: element,
     head: { appendChild: (e: Any) => head.push(e) },
-    documentElement: { scrollWidth: 0, getBoundingClientRect: () => ({ height: 10 }) },
   };
   let listeners: Any[] = [];
   const window: Any = {
@@ -41,9 +40,10 @@ function openWidget(theme: string | undefined = "dark") {
       if (call.args.op === "open") call.answer(call.args.artifact_id === "gone" ? { ok: false, error: { code: "not_found", message: "artifact gone not found" } } : { ok: true, result: PAGE });
     });
   });
+  const announceHeight = vi.fn();
   const fetch = vi.fn(async () => ({ ok: true, arrayBuffer: async () => "BYTES" }));
-  new Function("window", "document", "request", "send", "onData", "matchMedia", "fetch", ARTIFACT_WIDGET.render)(
-    window, document, request, () => {}, (cb: Any) => { data = cb; }, () => ({ matches: false }), fetch,
+  new Function("window", "document", "request", "announceHeight", "onData", "matchMedia", "fetch", ARTIFACT_WIDGET.render)(
+    window, document, request, announceHeight, (cb: Any) => { data = cb; }, () => ({ matches: false }), fetch,
   );
   const frame = () => root.children.find((c: Any) => c.tag === "iframe");
   const key = () => /"key":"([0-9a-f]{32})"/.exec(frame().srcdoc)![1];
@@ -52,7 +52,7 @@ function openWidget(theme: string | undefined = "dark") {
     return port;
   };
   return {
-    window, head, calls, fetch, frame, key, post,
+    window, head, calls, fetch, announceHeight, frame, key, post,
     deliver: (d: unknown) => data(d),
     host: (method: string, params: unknown) => window.__yapOnHost(`ui/notifications/${method}`, params),
     text: () => root.children.map((c: Any) => (c.hidden ? "" : (c.textContent ?? ""))).join(""),
@@ -258,6 +258,10 @@ describe("artifact widget: what it passes on", () => {
     const { ask } = await w.start();
     ask({ kind: "height", height: 512 });
     expect(w.frame().style.height).toBe("512px");
+    // Every change goes to the host through the bridge's own report.
+    w.announceHeight.mockClear();
+    ask({ kind: "height", height: 300 });
+    expect(w.announceHeight).toHaveBeenCalledTimes(1);
     for (const height of ["1px;position:fixed", -5, 1e9]) ask({ kind: "height", height });
     expect(w.frame().style.height).toBe("10000px");
     ask({ kind: "error", message: "<b>rows</b> is undefined" });
