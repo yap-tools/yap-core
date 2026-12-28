@@ -457,26 +457,49 @@ describe("bridge: spec-compliant handshake", () => {
   });
 });
 
+// Run the page's real script (the bridge, with the widget's own render cut
+// out) against a minimal window, and deliver messages from a chosen source.
+type Win = Record<string, any>;
+function openBridge(standalone = false) {
+  const html = widgetHtml("media-card", "client");
+  const script = /<script>\n(\(function \(\) \{.*?)<\/script>/s.exec(html)![1]!.replace(WIDGETS["media-card"]!.render, () => "");
+  const sent: any[] = [];
+  const listeners: ((e: { source: unknown; data: unknown }) => void)[] = [];
+  const win: Win = {
+    addEventListener: (type: string, cb: (typeof listeners)[number]) => { if (type === "message") listeners.push(cb); },
+    postMessage: (m: unknown) => sent.push(m),
+  };
+  const host: Win = standalone ? win : { postMessage: (m: unknown) => sent.push(m) };
+  win.parent = host;
+  // <html> is as tall as the body and its own padding, and never less than an
+  // 800px viewport; every write of the padding is kept.
+  const CONTENT = 299.4;
+  const paddings: string[] = [];
+  const style = {
+    get padding() { return paddings.at(-1) ?? ""; },
+    set padding(v: string) { paddings.push(v); },
+  };
+  const htmlHeight = () => {
+    const [top = 0, , bottom = 0] = style.padding.split(" ").map((v) => parseFloat(v) || 0);
+    return CONTENT + top + bottom;
+  };
+  const doc = {
+    documentElement: {
+      getAttribute: () => "client", style, scrollWidth: 0,
+      get scrollHeight() { return Math.max(800, Math.round(htmlHeight())); },
+      getBoundingClientRect: () => ({ height: htmlHeight() }),
+    },
+    body: { getBoundingClientRect: () => ({ height: CONTENT }) },
+  };
+  let queue: (() => void)[] = [];
+  /** The browser's next animation frame. */
+  const frame = () => { const due = queue; queue = []; due.forEach((cb) => cb()); };
+  new Function("window", "document", "parent", "requestAnimationFrame", script)(win, doc, host, (cb: () => void) => queue.push(cb));
+  const deliver = (source: unknown, data: object) => listeners.forEach((l) => l({ source, data: { jsonrpc: "2.0", ...data } }));
+  return { win, host, sent, deliver, frame, paddings, padding: () => style.padding };
+}
+
 describe("bridge: only the host is listened to", () => {
-  // Run the page's real script (the bridge, with the widget's own render cut
-  // out) against a minimal window, and deliver messages from a chosen source.
-  type Win = Record<string, any>;
-  function openBridge(standalone = false) {
-    const html = widgetHtml("media-card", "client");
-    const script = /<script>\n(\(function \(\) \{.*?)<\/script>/s.exec(html)![1]!.replace(WIDGETS["media-card"]!.render, () => "");
-    const sent: any[] = [];
-    const listeners: ((e: { source: unknown; data: unknown }) => void)[] = [];
-    const win: Win = {
-      addEventListener: (type: string, cb: (typeof listeners)[number]) => { if (type === "message") listeners.push(cb); },
-      postMessage: (m: unknown) => sent.push(m),
-    };
-    const host: Win = standalone ? win : { postMessage: (m: unknown) => sent.push(m) };
-    win.parent = host;
-    const doc = { documentElement: { getAttribute: () => "client", scrollWidth: 0, scrollHeight: 0 } };
-    new Function("window", "document", "parent", "requestAnimationFrame", script)(win, doc, host, () => {});
-    const deliver = (source: unknown, data: object) => listeners.forEach((l) => l({ source, data: { jsonrpc: "2.0", ...data } }));
-    return { win, host, sent, deliver };
-  }
   const toolResult = (a: string) => ({ method: "ui/notifications/tool-result", params: { structuredContent: { a } } });
 
   it("a forged reply from another window does not settle a pending request", async () => {
@@ -520,6 +543,121 @@ describe("bridge: only the host is listened to", () => {
       expect(def.render, name).not.toMatch(/addEventListener\(\s*["']message["']|\bonmessage\b/);
       expect(widgetHtml(name, "client").match(/addEventListener\("message"/g), name).toHaveLength(1);
     }
+  });
+});
+
+describe("bridge: clear of the host's controls", () => {
+  const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+
+  /** A widget whose host answered ui/initialize with this context. */
+  async function open(hostContext?: object) {
+    const b = openBridge();
+    b.win.onData(() => {});
+    const { id } = b.sent.find((m) => m.method === "ui/initialize");
+    b.deliver(b.host, { id, result: { hostContext } });
+    await flush();
+    b.frame();
+    return {
+      ...b,
+      change: (params: object) => b.deliver(b.host, { method: "ui/notifications/host-context-changed", params }),
+      heights: () => b.sent.filter((m) => m.method === "ui/notifications/size-changed").map((m) => m.params.height),
+    };
+  }
+  const insets = { top: 107, right: 0, bottom: 98, left: 0 };
+
+  it("pads the document by the insets given at ui/initialize", async () => {
+    const w = await open({ displayMode: "fullscreen", safeAreaInsets: insets });
+    expect(w.padding()).toBe("107px 0px 98px 0px");
+    // A host need not say its display mode; only inline goes without padding.
+    expect((await open({ safeAreaInsets: insets })).padding()).toBe("107px 0px 98px 0px");
+  });
+
+  it("merges a partial update, side by side, and keeps the rest of the context", async () => {
+    const w = await open({ theme: "dark", displayMode: "fullscreen", safeAreaInsets: insets });
+    w.change({ safeAreaInsets: { bottom: 300 } });
+    w.frame();
+    expect(w.padding()).toBe("107px 0px 300px 0px");
+    w.change({ theme: "light" });
+    w.change({ displayMode: undefined, safeAreaInsets: { top: undefined } });
+    w.frame();
+    expect(w.padding()).toBe("107px 0px 300px 0px");
+    expect(w.win.__yapHostContext).toEqual({ theme: "light", displayMode: "fullscreen", safeAreaInsets: { ...insets, bottom: 300 } });
+  });
+
+  it("takes an update from a host that gave no context at ui/initialize", async () => {
+    const w = await open();
+    w.change({ displayMode: "fullscreen", safeAreaInsets: insets });
+    w.frame();
+    expect(w.padding()).toBe("107px 0px 98px 0px");
+    expect(w.heights()).toEqual([300]);
+  });
+
+  it("drops the padding inline, puts it back in full screen, and reports a size once each time", async () => {
+    const w = await open({ displayMode: "fullscreen", safeAreaInsets: insets });
+    expect(w.heights()).toEqual([]);
+    w.change({ displayMode: "inline" });
+    w.frame();
+    expect(w.padding()).toBe("0px 0px 0px 0px");
+    expect(w.heights()).toEqual([300]);
+    w.change({ safeAreaInsets: { bottom: 200, left: 40 } });
+    w.frame();
+    expect(w.padding()).toBe("0px 0px 0px 0px");
+    expect(w.heights()).toEqual([300]);
+    w.change({ displayMode: "fullscreen" });
+    w.frame();
+    expect(w.padding()).toBe("107px 0px 200px 40px");
+    expect(w.heights()).toEqual([300, 300]);
+  });
+
+  it("leaves the style alone when there are no insets, or the widget is inline", async () => {
+    for (const context of [undefined, {}, { displayMode: "fullscreen" }, { safeAreaInsets: null }, { displayMode: "inline", safeAreaInsets: insets }]) {
+      const w = await open(context);
+      expect(w.paddings).toEqual([]);
+      expect(w.heights()).toEqual([]);
+    }
+  });
+
+  it("counts a missing, negative or non-numeric side as 0", async () => {
+    const w = await open({ displayMode: "fullscreen", safeAreaInsets: { top: -5, right: "9px; color: red", bottom: 12.5 } });
+    expect(w.padding()).toBe("0px 0px 12.5px 0px");
+    w.change({ safeAreaInsets: { top: NaN, right: Infinity, bottom: null, left: 7 } });
+    w.frame();
+    expect(w.padding()).toBe("0px 0px 0px 7px");
+  });
+
+  it("writes the style at most once a frame and reports no size while the bottom inset moves", async () => {
+    const w = await open({ displayMode: "fullscreen", safeAreaInsets: insets });
+    const before = w.paddings.length;
+    for (let i = 1; i <= 200; i++) {
+      w.change({ safeAreaInsets: { bottom: 98 + i } });
+      if (i % 4 === 0) w.frame();
+    }
+    expect(w.paddings.length - before).toBe(50);
+    expect(w.padding()).toBe("107px 0px 298px 0px");
+    // The same value again is no change.
+    w.change({ safeAreaInsets: { bottom: 298 } });
+    w.frame();
+    expect(w.paddings.length - before).toBe(50);
+    expect(w.heights()).toEqual([]);
+  });
+
+  it("reports a size once when the left or right inset changes", async () => {
+    const w = await open({ displayMode: "fullscreen", safeAreaInsets: insets });
+    w.change({ safeAreaInsets: { left: 30 } });
+    w.change({ safeAreaInsets: { right: 40 } });
+    w.frame();
+    w.frame();
+    expect(w.heights()).toEqual([300]);
+  });
+
+  it("reports the content's height, with the padding and the viewport left out", async () => {
+    const w = await open();
+    w.win.announceHeight();
+    w.change({ safeAreaInsets: { top: 600, bottom: 600 } });
+    w.frame();
+    expect(w.padding()).toBe("600px 0px 600px 0px");
+    w.win.announceHeight();
+    expect(w.heights()).toEqual([300, 300]);
   });
 });
 

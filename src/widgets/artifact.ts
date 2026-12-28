@@ -125,13 +125,9 @@ ${String.raw`
   var inputTimer = null;
 
   function failure(code, message, details) { return { code: code, message: message, details: details }; }
-  // The bridge's announceHeight never reports less than the frame the host has
-  // already given, so a page that got shorter would leave a gap.
-  function fit() {
-    send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: {
-      width: document.documentElement.scrollWidth, height: Math.ceil(document.documentElement.getBoundingClientRect().height)
-    } });
-  }
+  // The bridge reports the body's height, which follows the page's frame both
+  // ways and leaves out the padding that keeps clear of the host's controls.
+  var fit = announceHeight;
   function note(className, text) {
     var p = document.createElement("p");
     p.className = className;

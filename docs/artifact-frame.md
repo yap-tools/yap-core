@@ -17,6 +17,7 @@ A host that mounts the widget again may replay only the tool's input. The widget
 - The widget sets `frame-src 'none'` on its own document, which stops the page from navigating to any address, `data:` and `blob:` included.
 - Page and widget talk over a private message port. The `yap` script hands it over, with a one-time key, before the page's own script runs, and the widget takes one port only. A page that replaced the first one gets nothing.
 - The widget passes on `artifact_data` calls and nothing else, always with the id of the artifact it opened.
+- In full screen a host may draw its own controls over the widget. Unless the display mode is `inline`, the widget pads its own document by the `safeAreaInsets` the host reports, so the page starts and ends clear of the controls and scrolls behind them. The page is not told of the padding, and the height reported to the host leaves it out. A page over 10,000 pixels scrolls inside its frame, with the padding outside the scroll area.
 - Core marks its other tools `_meta.ui.visibility: ["model"]`, which asks the host to refuse them to any widget. This is a second layer, and depends on the host.
 
 ## Known limits
