@@ -42,12 +42,15 @@ const FRAME_JS = String.raw`function (boot) {
     if (!w) return;
     delete waiting[e.data.id];
     if (!e.data.error) { w.resolve(e.data.result); return; }
-    var err = new Error(e.data.error.message);
-    err.name = "YapError";
-    err.code = e.data.error.code;
-    if (e.data.error.details !== undefined) err.details = e.data.error.details;
-    w.reject(err);
+    w.reject(yapError(e.data.error));
   };
+  function yapError(error) {
+    var err = new Error(error.message);
+    err.name = "YapError";
+    err.code = error.code;
+    if (error.details !== undefined) err.details = error.details;
+    return err;
+  }
   function ask(message) {
     return new Promise(function (resolve, reject) {
       message.id = nextId++;
@@ -55,13 +58,26 @@ const FRAME_JS = String.raw`function (boot) {
       waiting[message.id] = { resolve: resolve, reject: reject };
     });
   }
+  // The blob is made here, so a blob: address for it belongs to this page.
+  function file(ref) {
+    return ask({ kind: "file", file: String(ref) }).then(function (f) { return new Blob([f.bytes], { type: f.type }); });
+  }
+  // For images: not every host shows one from a blob: address.
+  function dataURL(ref) {
+    return file(ref).then(function (blob) {
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(reader.result); };
+        reader.onerror = reader.onabort = function () { reject(yapError({ code: "internal", message: "the file could not be read" })); };
+        reader.readAsDataURL(blob);
+      });
+    });
+  }
   Object.defineProperty(window, "yap", { value: Object.freeze({
     context: boot.context,
     call: function (op, params) { return ask({ kind: "call", op: op, params: params }); },
-    // The blob is made here, so a blob: address for it belongs to this page.
-    file: function (id) {
-      return ask({ kind: "file", file: String(id) }).then(function (f) { return new Blob([f.bytes], { type: f.type }); });
-    }
+    file: file,
+    dataURL: dataURL
   }) });
 
   function report(message) {

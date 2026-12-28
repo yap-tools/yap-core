@@ -1,8 +1,11 @@
 /**
  * The artifact widget's own script, run against a small stand-in for the
  * browser: how it opens, the frame it makes, whose messages it takes and what it
- * passes on. What the frame's sandbox and policy stop is the browser's part.
+ * passes on; and the frame's script against another, joined to the widget: what a
+ * page gets as `yap`. What the frame's sandbox and policy stop is the browser's part.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ARTIFACT_LIMITS, ARTIFACT_PAGE_CSP, ARTIFACT_WIDGET } from "../../src/widgets/artifact.js";
@@ -68,6 +71,49 @@ function openWidget(theme: string | undefined = "dark") {
       return { port, ask, answer };
     },
   };
+}
+
+/** Two ports that deliver to each other, as a MessageChannel's do. */
+function fakeChannel() {
+  const port = (): Any => ({ onmessage: null });
+  const [port1, port2] = [port(), port()];
+  port1.postMessage = (data: Any) => queueMicrotask(() => port2.onmessage({ data }));
+  port2.postMessage = (data: Any) => queueMicrotask(() => port1.onmessage({ data }));
+  return { port1, port2 };
+}
+
+/** Opens a1 and runs the frame's own script joined to the widget: what a page has as `yap`. */
+async function openPage(readOutcome: "load" | "error" | "abort" = "load") {
+  const w = openWidget();
+  w.deliver({ artifact_id: "a1" });
+  await flush();
+  w.calls.length = 0;
+  const reads: Blob[] = [];
+  class FileReader {
+    result: string | null = null;
+    [handler: string]: Any;
+    readAsDataURL(blob: Blob) {
+      reads.push(blob);
+      void blob.arrayBuffer().then((bytes) => {
+        if (readOutcome === "load") this.result = `data:${blob.type};base64,${Buffer.from(bytes).toString("base64")}`;
+        this[`on${readOutcome}`]({ target: this });
+      });
+    }
+  }
+  const window: Any = {};
+  const observer = class { observe() {} };
+  const script = /<script>([\s\S]*?)<\/script>/.exec(w.frame().srcdoc)![1]!;
+  new Function("window", "parent", "document", "innerWidth", "addEventListener", "requestAnimationFrame", "MessageChannel", "ResizeObserver", "MutationObserver", "FileReader", script)(
+    window, { postMessage: (m: Any, _origin: string, [port]: Any[]) => w.post(w.frame().contentWindow, m, port) },
+    {}, 400, () => {}, () => {}, fakeChannel, observer, observer, FileReader,
+  );
+  /** Answers the newest call for a file; without bytes, the fetch of them fails. */
+  const serveFile = async (bytes: Uint8Array | null, mime_type?: string) => {
+    w.fetch.mockResolvedValueOnce({ ok: !!bytes, arrayBuffer: async () => Uint8Array.from(bytes!).buffer } as Any);
+    await flush();
+    w.calls.at(-1)!.answer({ ok: true, result: { url: "https://files.example/x", mime_type } });
+  };
+  return { ...w, yap: window.yap, FileReader, reads, serveFile };
 }
 
 beforeEach(() => void vi.useFakeTimers());
@@ -266,5 +312,70 @@ describe("artifact widget: what it passes on", () => {
     expect(w.frame().style.height).toBe("10000px");
     ask({ kind: "error", message: "<b>rows</b> is undefined" });
     expect(w.text()).toBe("The page has an error: <b>rows</b> is undefined");
+  });
+});
+
+describe("artifact page: files", () => {
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const refused = (code: string, message: string) => expect.objectContaining({ name: "YapError", code, message });
+
+  it("gives a data URL with the file's bytes and type, by id or reference, from one fetch", async () => {
+    for (const ref of ["f1", "file://f1"]) {
+      const p = await openPage();
+      const url = p.yap.dataURL(ref);
+      await p.serveFile(PNG, "image/png");
+      expect(await url).toBe(`data:image/png;base64,${PNG.toString("base64")}`);
+      expect(p.calls.map((c) => c.args)).toEqual([{ artifact_id: "a1", op: "show_file", params: { ref: "file://f1" } }]);
+      expect(p.fetch).toHaveBeenCalledTimes(1);
+      expect(p.reads).toHaveLength(1);
+    }
+  });
+
+  it("rejects a data URL with the file's own error, and reads nothing", async () => {
+    const p = await openPage();
+    const denied = p.yap.dataURL("f1");
+    await flush();
+    p.calls[0].answer({ ok: false, error: { code: "forbidden", message: "needs read_files", details: { needs: "read_files" } } });
+    await expect(denied).rejects.toEqual(refused("forbidden", "needs read_files"));
+    await expect(denied).rejects.toHaveProperty("details", { needs: "read_files" });
+    const lost = p.yap.dataURL("f1");
+    await p.serveFile(null);
+    await expect(lost).rejects.toEqual(refused("bad_gateway", "the file's bytes could not be fetched"));
+    expect(p.reads).toHaveLength(0);
+  });
+
+  it("rejects when the browser fails or aborts the read", async () => {
+    for (const outcome of ["error", "abort"] as const) {
+      const p = await openPage(outcome);
+      const url = p.yap.dataURL("f1");
+      await p.serveFile(PNG, "image/png");
+      await expect(url).rejects.toEqual(refused("internal", "the file could not be read"));
+    }
+  });
+
+  it("still gives a Blob from yap.file", async () => {
+    for (const [ref, type] of [["f1", "image/png"], ["file://f1", undefined]] as const) {
+      const p = await openPage();
+      const file = p.yap.file(ref);
+      await p.serveFile(PNG, type);
+      const blob: Blob = await file;
+      expect(blob).toBeInstanceOf(Blob);
+      expect(blob.type).toBe(type ?? "application/octet-stream");
+      expect(Buffer.from(await blob.arrayBuffer()).equals(PNG)).toBe(true);
+      expect(p.reads).toHaveLength(0);
+      expect(Object.isFrozen(p.yap)).toBe(true);
+    }
+  });
+
+  it("the guide's fallback gives the same on a runtime without dataURL", async () => {
+    const guide = readFileSync(join(import.meta.dirname, "../../docs/artifacts.md"), "utf8");
+    const code = /```js\n(async function imageAddress[\s\S]*?)```/.exec(guide)![1]!;
+    const p = await openPage();
+    const { dataURL: _newer, ...older } = p.yap;
+    const run = (yap: unknown) => new Function("yap", "FileReader", `${code}; return imageAddress("f1");`)(yap, p.FileReader);
+    const url = run(older);
+    await p.serveFile(PNG, "image/png");
+    expect(await url).toBe(`data:image/png;base64,${PNG.toString("base64")}`);
+    expect(await run({ dataURL: async (ref: string) => `own ${ref}` })).toBe("own f1");
   });
 });

@@ -481,7 +481,7 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "help",
     description:
-      "Reference documentation for core Yap concepts (spaces, bundles, items, artifacts, services and runs, user docs, widgets, MCP usage). Cheap to consult when discovery metadata alone doesn't disambiguate. With topic \"artifacts\" it returns the guide to writing an artifact's page instead: what the page can use, the rules, the limits and two examples. Read that before you write one. Params: topic?.",
+      "Reference documentation for core Yap concepts (spaces, bundles, items, artifacts, services and runs, user docs, widgets, MCP usage). Cheap to consult when discovery metadata alone doesn't disambiguate. With topic \"artifacts\" it returns the guide to writing an artifact's page instead: what the page can use, the rules, the limits and two examples. Read that before you write or edit one. Params: topic?.",
     parameters: z.object({ topic: z.enum(HELP_TOPICS).optional() }),
     annotations: { readOnlyHint: true, title: "Help" },
     execute: async ({ topic }) => (topic ? helpTopic(topic) : helpText(config)),

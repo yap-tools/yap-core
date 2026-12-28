@@ -809,11 +809,11 @@ therefore not secret: data belongs in the bundle's items, never in the page.
 `show_artifact {space_id, bundle_id, artifact}` opens one in the chat, on a host
 that renders widgets. The page runs in a locked frame without network and gets
 one object, `yap`: `yap.call(op, params)` to read and write the bundle,
-`yap.file(id)` for a file's bytes and `yap.context` for the schema, the viewer's
-capabilities and the theme. How to write a page, with two examples, is in
-[docs/artifacts.md](docs/artifacts.md); an agent gets the same guide over MCP
-with `help {topic: "artifacts"}`. How the page is held and the known limits are in
-[docs/artifact-frame.md](docs/artifact-frame.md). One of those limits matters for
+`yap.dataURL(ref)` for an image to show, `yap.file(ref)` for a file's bytes and
+`yap.context` for the schema, the viewer's capabilities and the theme. The guide
+to writing a page, with two examples, is [docs/artifacts.md](docs/artifacts.md);
+an agent gets it over MCP with `help {topic: "artifacts"}`. How the page is held
+and the known limits are in [docs/artifact-frame.md](docs/artifact-frame.md). One of those limits matters for
 who may write one: a page has ways to send data out that browsers do not close,
 so keep artifacts to bundles where you trust everyone who holds `edit_bundles`.
 
