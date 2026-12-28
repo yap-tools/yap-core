@@ -49,14 +49,12 @@ describeEachAdapter("spaces & grants", (adapter) => {
       expect((await alice.get(`/v1/spaces/${id}`)).status).toBe(404);
     });
 
-    it("creating a space seeds auditable allow rows for the creator", async () => {
+    it("creating a space makes the creator its manager, as a listed role", async () => {
       const created = await alice.post("/v1/spaces", { name: "Seeded" });
       const grants = await alice.get(`/v1/spaces/${created.body.id}/grants`);
       expect(grants.status).toBe(200);
-      const caps = grants.body.data.map((g: any) => g.capability);
-      expect(caps).toContain("manage_roles");
-      expect(caps).toContain("read_items");
-      expect(grants.body.data.every((g: any) => g.effect === "allow" && g.userId === aliceId)).toBe(true);
+      expect(grants.body.data).toEqual([]);
+      expect(grants.body.roles.map((g: any) => [g.userId, g.role])).toEqual([[aliceId, "manager"]]);
       await alice.delete(`/v1/spaces/${created.body.id}`);
     });
 

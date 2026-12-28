@@ -2,8 +2,8 @@
  * Spaces: the organizational tier below the root. Deliberately flat — spaces
  * do not nest. Space creation is an account-level right, not a granted
  * capability — every user has it unless the operator denies them
- * `create_spaces`; creating a space seeds explicit allow rows for the creator so
- * access stays row-decided and auditable (the personal space is the only
+ * `create_spaces`; creating a space makes the creator its manager, a stored role like
+ * any other, so access stays row-decided and auditable (the personal space is the only
  * implicit-capability place in the system).
  */
 import { and, asc, eq, inArray, or } from "drizzle-orm";
@@ -13,10 +13,11 @@ import type { Db } from "../db/index.js";
 import type { YapLogger } from "../logger.js";
 import { requireAccountCapability } from "./accountCapabilities.js";
 import { assertCanCreateSpaces } from "./authScope.js";
-import { KNOWN_CAPABILITIES, effectiveCapabilities, hasAnyCapability, requireCapability, type SpaceRef } from "./capabilities.js";
+import { effectiveCapabilities, hasAnyCapability, requireCapability, type SpaceRef } from "./capabilities.js";
 import { invalid, notFound } from "./errors.js";
 import { logged, signalGrantsChanged, transact } from "./events.js";
 import { clampLimit, decodeCursor, toPage, type Page } from "./pagination.js";
+import { isRole, ROLES } from "./roles.js";
 import { newId, nowIso } from "./util.js";
 
 export interface Space {
@@ -38,7 +39,7 @@ export async function createSpace(
 ): Promise<Space> {
   // Space creation is account-level (no granted-capability gate), so the
   // scope clamp has to be asserted here rather than in capability
-  // resolution: no read scope, and a scoped key only at role manage. The
+  // resolution: a token needs editor or manager, a scoped key manager. The
   // operator's `create_spaces` denial is its own check: the scope rule also
   // guards user docs (assertAccountWrite), which a denial must not touch.
   assertCanCreateSpaces();
@@ -58,22 +59,19 @@ export async function createSpace(
     createdAt: now,
     updatedAt: now,
   };
-  // The space and its owner's grants are one transaction: either both land
+  // The space and its owner's role are one transaction: either both land
   // or neither does.
   await transact(db, function* (tx, record) {
     yield tx.insert(spaces).values(space);
     record({ kind: "space", op: "create", entityId: space.id, bundleId: null, spaceId: space.id });
-    yield tx.insert(grants).values(
-      KNOWN_CAPABILITIES.map((capability) => ({
-        id: newId(),
-        userId,
-        resourceType: "space",
-        resourceId: space.id,
-        capability,
-        effect: "allow",
-        createdAt: now,
-      })),
-    );
+    yield tx.insert(grants).values({
+      id: newId(),
+      userId,
+      resourceType: "space",
+      resourceId: space.id,
+      role: "manager",
+      createdAt: now,
+    });
   });
   signalGrantsChanged(db);
   return space;
@@ -102,17 +100,18 @@ export async function listSpacesWithRole(
   return { ...page, data };
 }
 
-/** A space is reachable if the user owns it or holds any grant row on it or on a bundle inside it. */
+/** A space is reachable if the user owns it or holds any grant row on it or on a bundle inside it (a role this version does not know counts as none). */
 export async function listSpacesForUser(
   db: Db,
   userId: string,
   opts: { cursor?: string; limit?: string | number } = {},
 ): Promise<Page<Space>> {
   const { spaces, grants, bundles } = db.tables;
-  const granted = await db.client
-    .select({ resourceType: grants.resourceType, resourceId: grants.resourceId })
+  const rowsHeld = await db.client
+    .select({ role: grants.role, resourceType: grants.resourceType, resourceId: grants.resourceId })
     .from(grants)
     .where(eq(grants.userId, userId));
+  const granted = rowsHeld.filter((g) => g.role === null || isRole(g.role));
   const spaceIds = new Set<string>(granted.filter((g) => g.resourceType === "space").map((g) => g.resourceId));
   const bundleIds = granted.filter((g) => g.resourceType === "bundle").map((g) => g.resourceId);
   if (bundleIds.length > 0) {
@@ -150,8 +149,8 @@ export function toSpaceRef(space: Space): SpaceRef {
 }
 
 /**
- * Space reachability: owner, any effective space-level capability, or any
- * allow grant on a bundle inside the space (a bundle-only member must still
+ * Space reachability: owner, any effective space-level capability, or a
+ * role or an allow on a bundle inside the space (a bundle-only member must still
  * be able to address the space to reach their bundle).
  */
 export async function canReachSpace(db: Db, userId: string, space: Space): Promise<boolean> {
@@ -167,7 +166,7 @@ export async function canReachSpace(db: Db, userId: string, space: Space): Promi
         eq(grants.userId, userId),
         eq(grants.resourceType, "bundle"),
         eq(bundles.spaceId, space.id),
-        eq(grants.effect, "allow"),
+        or(eq(grants.effect, "allow"), inArray(grants.role, [...ROLES])),
       ),
     );
   return rows.length > 0;

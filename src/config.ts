@@ -6,7 +6,7 @@
  * retention).
  */
 
-import { parsePermission, type Permission } from "./core/permissions.js";
+import { parseConnectionRole, type Role } from "./core/roles.js";
 
 /**
  * Default ceiling on how long a caller may ask to wait for a run. Named
@@ -178,8 +178,8 @@ export interface YapConfig {
   oauthAccessTokenTtlSeconds: number;
   oauthRefreshTokenTtlSeconds: number;
   oauthCodeTtlSeconds: number;
-  /** The highest role the consent screen offers, whatever the login method; unset = manage. */
-  oauthMaxRole?: Permission;
+  /** The highest role the consent screen offers, whatever the login method; unset = manager. */
+  oauthMaxRole?: Role;
   /** Login providers for the pages Core serves itself. */
   oidc: OidcConfig;
   /**
@@ -554,9 +554,9 @@ export function loadConfig(env: Env = process.env): YapConfig {
   }
 
   const maxRoleRaw = env.YAP_OAUTH_MAX_ROLE || undefined;
-  const oauthMaxRole = maxRoleRaw === undefined ? undefined : parsePermission(maxRoleRaw);
+  const oauthMaxRole = maxRoleRaw === undefined ? undefined : parseConnectionRole(maxRoleRaw);
   if (oauthMaxRole === null) {
-    throw new ConfigError(`YAP_OAUTH_MAX_ROLE must be "read", "write" or "manage", got ${JSON.stringify(maxRoleRaw)}`);
+    throw new ConfigError(`YAP_OAUTH_MAX_ROLE must be "reader", "writer", "editor" or "manager", got ${JSON.stringify(maxRoleRaw)}`);
   }
   const oidc = loadOidc(env, Boolean(env.YAP_BASE_URL));
   const keyLogin = env.YAP_KEY_LOGIN !== "false";

@@ -37,7 +37,7 @@ to true.
 | `YAP_OIDC_GRANT_MAX_DAYS` | `30` | How long an OAuth grant made after a provider login lives, counted from its creation |
 | `YAP_OIDC_SIGNUP` | `false` | Whether a first login without an account may create one |
 | `YAP_OIDC_ALLOW` | *(empty)* | Who sign-up admits: exact addresses and `@domain` entries, comma-separated |
-| `YAP_OAUTH_MAX_ROLE` | *(unset: manage)* | The highest role the consent screen offers and grants, `read`, `write` or `manage`, for every login method |
+| `YAP_OAUTH_MAX_ROLE` | *(unset: manager)* | The highest role the consent screen offers and grants, `reader`, `writer`, `editor` or `manager`, for every login method |
 
 At the provider, register Core as a confidential web client with the redirect
 URI `<YAP_BASE_URL>/oidc/<name>/callback`, the scopes `openid email profile`,

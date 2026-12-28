@@ -325,7 +325,7 @@ yap users update <id> --deny manage_keys       # restrict an account; --clear-de
 yap users update <id> --email ada@example.com  # invite: a provider login with this email (verified, or trusted for that provider) claims the account; --clear-email removes it
 yap users update <id> --provider-login-only false  # let a provider-login user have a key again
 yap users keys list <id>
-yap users keys issue <id> recovery --role write   # printed once; leave --role out for a full key
+yap users keys issue <id> recovery --role editor   # printed once; leave --role out for a full key
 yap users keys revoke <id> <keyId>
 yap users connections list <id>                # a user's connected apps
 yap users connections revoke <id> <grantId>
@@ -578,7 +578,7 @@ not found, and comes up on the new code at its next restart.
 | `YAP_MIME_ALLOWLIST` | `*` | Comma list; supports `type/*` patterns |
 | `YAP_UPLOAD_TTL_SECONDS` / `YAP_DOWNLOAD_TTL_SECONDS` / `YAP_WIDGET_TOKEN_TTL_SECONDS` / `YAP_SECRET_REQUEST_TTL_SECONDS` | 600 / 14400 / 600 / 600 | Link/token lifetimes; the last is how long a secret form or a service approve page stays open |
 | `YAP_OAUTH_ACCESS_TOKEN_TTL_SECONDS` / `YAP_OAUTH_REFRESH_TOKEN_TTL_SECONDS` / `YAP_OAUTH_CODE_TTL_SECONDS` | 3600 / 30 days / 60 | OAuth token and authorization-code lifetimes |
-| `YAP_OAUTH_MAX_ROLE` | *(unset = manage)* | Highest role the consent screen offers and grants (`read`, `write`, `manage`), whatever the login method |
+| `YAP_OAUTH_MAX_ROLE` | *(unset = manager)* | Highest role the consent screen offers and grants (`reader`, `writer`, `editor`, `manager`), whatever the login method |
 | `YAP_OIDC_PROVIDERS` / `YAP_OIDC_<NAME>_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_LABEL` / `_GRANT_MAX_DAYS` | *(none)* | OpenID Connect login providers for Core's own pages; needs `YAP_BASE_URL` ([docs/oidc-login.md](docs/oidc-login.md)) |
 | `YAP_OIDC_<NAME>_PRESET` / `_EMAIL_CLAIM` / `_TRUST_EMAIL` / `_SUBJECT_CLAIM` | `generic` (`google` for Google's issuer, `yap` for Yap Login's) | How a provider's ID token is read: a preset (`generic`, `google`, `entra`, `yap`; `yap` also supplies the issuer) and per-claim overrides ([docs/oidc-login.md](docs/oidc-login.md#provider-presets)) |
 | `YAP_OIDC_GRANT_MAX_DAYS` / `YAP_OIDC_SIGNUP` / `YAP_OIDC_ALLOW` | 30 / `false` / *(empty)* | Lifetime of a grant made after a provider login; sign-up on a first login; the sign-up allowlist (addresses and `@domain`) |
@@ -748,7 +748,7 @@ metadata and descending only into the relevant branch:
   `approval_request`.
   Management (gated by the matching capability): `update_space` /
   `delete_space`, `list_grants` / `grant_role` / `revoke_grant` (who has
-  access, giving a person read, write or manage, and taking it away; see
+  access, giving a person a role, and taking it away; see
   [Permissions](#permissions)),
   `update_bundle` / `delete_bundle`, `create_item_type` / `update_item_type` /
   `delete_item_type`, `add_property` / `update_property` / `delete_property`.
@@ -922,70 +922,78 @@ array). Example: `{"property": "tags", "op": "has_all", "value": ["x", "y"]}`.
 
 ## Permissions
 
-Access is given in three steps, and people and connections (access keys and
-connected apps) use the same three words:
+Access is given as a **role**. People and connections (access keys and
+connected apps) use the same four:
 
-| Permission | Includes |
+| Role | Includes |
 |---|---|
-| **read** | `read_items`, `read_files` |
-| **write** | read, and `edit_items`, `edit_docs`, `edit_files`, `run_services`, `edit_services`, `edit_bundles`, `create_bundles`: content, and building (item types, artifacts, services, new bundles) |
-| **manage** | everything: write, and `delete_bundles`, `manage_roles`, `manage_space` |
+| **reader** | `read_items`, `read_files`: see items, files, docs and artifacts |
+| **writer** | reader, and `edit_items`, `edit_files`, `run_services`: fill the bundle, run and schedule its services |
+| **editor** | writer, and `edit_docs`, `edit_services`, `edit_bundles`, `create_bundles`: write docs and artifacts, change item types, set up services, make new bundles |
+| **manager** | editor, and `delete_bundles`, `manage_roles`, `manage_space` |
 
 A person is given one on a space or on a bundle, by user id or email, by
-someone who holds `manage_roles` there:
+someone who holds `manage_roles` there. Whoever creates a space is its manager.
 
 ```sh
 curl -H "Authorization: Bearer $YAP_USER_KEY" -H "content-type: application/json" \
-  -d '{"email": "bob@example.com", "permission": "write"}' \
+  -d '{"email": "bob@example.com", "role": "writer"}' \
   http://localhost:8787/v1/spaces/$SPACE_ID/grants
 ```
 
-It replaces what they had there. A permission on a space holds in all its
-bundles; one on a bundle decides for that bundle, lower or higher than the
-space. `GET …/grants` answers `{data, people}`: `people` has each person's
-`permission`, and `data` the rows behind it. `DELETE …/grants?userId=…` (or
-`?email=…`) removes everything a person has there; on a bundle they are then
-back to what the space gives them. Over MCP the same is `grant_role`,
-`list_grants` and `revoke_grant`. Personal spaces accept no grants; their owner
-implicitly holds all capabilities.
+It replaces what they had there. A role on a space holds in every bundle where
+the person has nothing of their own; a role on a bundle decides alone in that
+bundle, lower or higher than the space's. A manager of the space can always
+give and remove access in its bundles, whatever their role there.
 
-### Capabilities and exceptions (advanced)
+`GET …/grants` answers `{data, roles}`: `roles` has each person's `role`, on a
+bundle also those that come from the space (`fromSpace: true`). A role this
+version does not know gives nothing and is marked `unknown: true`.
+`DELETE …/grants?userId=…` (or `?email=…`) removes everything a person has
+there; on a bundle they are then back to what the space gives them. Over MCP
+the same is `grant_role`, `list_grants` and `revoke_grant`. Personal spaces
+accept no grants; their owner implicitly holds all capabilities.
 
-What is checked is always a single **capability**, and what is stored is one
-explicit **allow/deny row** per capability. A permission is written out as
-those rows: on a space the ones it includes as allow, on a bundle also the
-rest as deny, so that nothing is inherited from the space. The permission
-itself is not stored but worked out from the rows when they are listed, and is
-`custom` when they match none of the three.
+### Single rights (until 1.0)
 
-After setting a permission, single capabilities can be allowed or denied as
-exceptions, with `capabilities` and `effect` in place of `permission`:
+What is checked is always a single **capability**, and before roles that is
+also what a person was given: one **allow/deny row** per capability. People who
+have such rows keep them, and they can still be given with `capabilities` and
+`effect` in place of `role`:
 `{"userId": "…", "capabilities": ["run_services"], "effect": "deny"}`. The
-person then shows as `custom`; setting a permission again clears the
-exceptions. An allow does not lift a deny already there, so to allow something
-a bundle's permission leaves out, first remove that deny row. One row is
-removed with `DELETE …/grants/:grantId`. Any other
-capability name is a custom one: Core stores and reports it, and setting a
-permission leaves its rows alone. (The pre-services names
-`fire_hooks`/`edit_hooks` are still accepted everywhere a capability name is
-read or written — grants stored under the old names were migrated, and the
-aliases normalize to `run_services`/`edit_services` at every boundary.)
-Resolution is most-specific-wins: bundle beats space, deny beats allow at the
-same level, absence inherits, default deny, with the deciding row auditable.
+answer carries a `warning`: giving single rights goes away in 1.0, and a role
+is the way (no warning for custom capabilities, below, which no role gives). `GET …/grants` lists them in `data`, and
+`DELETE …/grants/:grantId` removes one.
+
+They are decided most-specific-wins: bundle beats space, deny beats allow in
+the same place, absence inherits, default deny. A right with no row on the
+bundle comes from the space, from the person's role there or their rows. In one
+place a person has a role or single rights, never both: giving a role removes
+their single rights there, and a single right given to someone with a role first
+writes the role out as single rights that come to the same (on a bundle a deny
+for each right the role lacks), then makes its change.
+
+A capability name Core does not know is a custom one: Core stores and reports
+it, decides it by its own rows, and keeps those beside a role. (The
+pre-services names `fire_hooks`/`edit_hooks` are still accepted everywhere a
+capability name is read or written: they normalize to
+`run_services`/`edit_services` at every boundary.)
 
 ### Scoped access keys
 
 An access key can carry a fixed **scope** that narrows its user's authority,
-for a key handed to a machine or an agent: `{"role": "read"}`, `"write"` or
-`"manage"`, the [permissions](#permissions) above and the same an OAuth token
-gets. What the key may do is the user's grants narrowed to that permission; it
-never adds anything. `manage` filters nothing, so custom capabilities pass too.
-The names used before, `read-only`, `member` and `admin`, are still accepted
-wherever a role is given, and answers use the new ones. The scope is set when the key is created and cannot change:
+for a key handed to a machine or an agent: `{"role": "reader"}`, `"writer"`,
+`"editor"` or `"manager"`, the [roles](#permissions) above and the same an
+OAuth token gets. What gets through is what is on both lists, the person's and
+the key's; a key never adds anything. `manager` filters nothing, so custom
+capabilities pass too. The names used before, `read-only`, `member` and
+`admin`, are still accepted wherever a connection's role is given, for
+`reader`, `editor` and `manager`, and answers use the new ones. The scope is
+set when the key is created and cannot change:
 
 ```sh
 curl -H "Authorization: Bearer $YAP_USER_KEY" -H "content-type: application/json" \
-  -d '{"name": "agent", "scope": {"role": "write"}}' http://localhost:8787/v1/keys
+  -d '{"name": "agent", "scope": {"role": "writer"}}' http://localhost:8787/v1/keys
 ```
 
 A scope limits what a key can do, never where: `spaces` and `bundles` are
@@ -995,8 +1003,8 @@ connected apps. The pages where a person decides for themself (the OAuth
 consent screen, connected apps, a service's secret form and its approve page)
 refuse it, and a service it writes waits for a person even over REST, where a
 full key's write counts as its author's approval. So an agent holding a
-scoped key can write a service but never approve it. Creating spaces needs a
-scoped `manage` key. Key listings show each key's `scope` (`null` for a full
+scoped `editor` or `manager` key can write a service but never approve it. Creating spaces needs a
+scoped `manager` key. Key listings show each key's `scope` (`null` for a full
 key), and `whoami` reports the calling key's as `keyScope`. A schedule made
 with a scoped key runs as its owner and outlives the key; revoking the key
 does not stop it.
@@ -1035,7 +1043,7 @@ both — `deniedCapabilities` on `POST /v1/users` and `PATCH /v1/users/:id`:
 
 Nothing is denied by default. A denial is enforced in core, so it holds over
 REST and MCP alike and for every credential — access keys and OAuth tokens,
-`role:manage` included — and it applies from the user's next request: existing
+`role:manager` included — and it applies from the user's next request: existing
 keys, tokens and open MCP sessions are bound by it without being reissued or
 reconnected. It revokes nothing and deletes nothing, and clearing it gives
 back only what the credential in use was otherwise allowed. The user's
@@ -1094,13 +1102,15 @@ no access key. Either way the user is then set to provider login only (see
 *Switching key login off*). `YAP_OAUTH_MAX_ROLE` caps the role the consent screen offers
 for every login method. How it works: [docs/oidc-login.md](docs/oidc-login.md).
 
-A token's scope is `role:read | role:write | role:manage` plus optional
+A token's scope is `role:reader | role:writer | role:editor | role:manager` plus optional
 `space:<id>` / `bundle:<id>` restrictions; every authorization resolves as
 *live grants ∧ scope*, so a delegation can never out-power the key behind it
 and role changes apply to outstanding tokens immediately. The default
-(unrequested) scope is `write`: content work and building, but no deleting
-bundles and no credential, role, or space management — minting keys or managing connected apps over the token
-lane requires `role:manage`. Connected apps are listed and revocable at
+(unrequested) scope is `editor`: content work and building, but no deleting
+bundles and no credential, role, or space management — minting keys or
+managing connected apps over the token lane requires `role:manager`. The person
+picks the role on the consent screen, except that an app asking for
+`role:reader` is offered nothing more. Connected apps are listed and revocable at
 `/v1/oauth/grants`, on the self-served `/oauth/connections` page, via
 RFC 7009 `/oauth/revoke`, and by the operator at `/v1/users/:id/oauth-grants`. Both lanes — keys and
 tokens — work on every REST and MCP endpoint. OAuth needs `YAP_BASE_URL` to
@@ -1346,7 +1356,7 @@ be the instance's externally reachable origin (https except on loopback).
   no other identity to run it as. Scheduling a service is running it later,
   so it takes the same capability as running it now: `run_services` on the
   bundle, for creating, changing, deleting and reading alike — not
-  `edit_services`, and no particular OAuth role (a write-scoped login that
+  `edit_services`, and no particular OAuth role (a writer-scoped login that
   can run services can schedule them). Only the owner can change what a
   schedule runs or when, or turn it back on; anyone else with `run_services`
   there can disable or delete it. Agents schedule over MCP with the

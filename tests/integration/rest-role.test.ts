@@ -89,7 +89,7 @@ describeEachAdapter("REST role reporting", (adapter) => {
   });
 
   it("applies an OAuth token's role scope", async () => {
-    const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:read");
+    const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:reader");
     const api = apiClient(app.baseUrl, access_token);
     const personal = (await api.get(`/v1/spaces/${alicePersonalId}`)).body;
     expect(personal.role).toEqual(["read_files", "read_items"]);
@@ -100,7 +100,7 @@ describeEachAdapter("REST role reporting", (adapter) => {
   });
 
   it("applies an OAuth token's space limit: other spaces and bundles are unreachable or empty", async () => {
-    const { access_token } = await connectApp(app.baseUrl, aliceKey, `role:write space:${workId}`);
+    const { access_token } = await connectApp(app.baseUrl, aliceKey, `role:editor space:${workId}`);
     const api = apiClient(app.baseUrl, access_token);
     const spaces = (await api.get("/v1/spaces")).body.data;
     const personal = spaces.find((s: any) => s.id === alicePersonalId);
@@ -135,7 +135,7 @@ describeEachAdapter("REST role reporting", (adapter) => {
     };
 
     it("read: reports the masked role, reads, and is refused every write", async () => {
-      const api = await scopedKey("read");
+      const api = await scopedKey("reader");
       expect((await api.get(`/v1/spaces/${alicePersonalId}`)).body.role).toEqual(["read_files", "read_items"]);
       expect((await api.get(`/v1/bundles/${sharedBundleId}`)).body.role).toEqual(["read_files", "read_items"]);
       const items = await api.get(`/v1/bundles/${sharedBundleId}/items?itemType=${itemType}`);
@@ -153,10 +153,10 @@ describeEachAdapter("REST role reporting", (adapter) => {
       expect((await api.post("/v1/user-docs", { name: "no", content: "x" })).status).toBe(403);
     });
 
-    // write is the same mask as an OAuth token's write role: every content
+    // editor is the same mask as an OAuth token's editor role: every content
     // capability (services included) plus create_bundles / edit_bundles.
     it("write: edits content, services and bundles, never roles or spaces", async () => {
-      const api = await scopedKey("write");
+      const api = await scopedKey("editor");
       const role = (await api.get(`/v1/bundles/${sharedBundleId}`)).body.role;
       expect(role).toContain("edit_items");
       expect(role).toContain("edit_bundles");
@@ -180,8 +180,8 @@ describeEachAdapter("REST role reporting", (adapter) => {
       expect(space.body.error.details.decidedBy).toBe("key_scope");
     });
 
-    it("never widens the user: a scoped manage key on Bob's account still sees only his grants", async () => {
-      const minted = await bob.post("/v1/keys", { name: "bob-admin", scope: { role: "manage" } });
+    it("never widens the user: a scoped manager key on Bob's account still sees only his grants", async () => {
+      const minted = await bob.post("/v1/keys", { name: "bob-admin", scope: { role: "manager" } });
       const api = apiClient(app.baseUrl, minted.body.key);
       expect((await api.get(`/v1/bundles/${sharedBundleId}`)).body.role).toEqual(["edit_items", "read_items"]);
       expect((await api.get(`/v1/bundles/${privateBundleId}`)).status).toBe(404);

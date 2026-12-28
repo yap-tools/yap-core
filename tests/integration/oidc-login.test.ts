@@ -226,7 +226,7 @@ describeEachAdapter("oidc login", (adapter) => {
       response_type: "code",
       client_id: clientId,
       redirect_uri: REDIRECT_URI,
-      scope: "role:write",
+      scope: "role:editor",
       state: "st4te",
       code_challenge: challenge,
       code_challenge_method: "S256",
@@ -318,7 +318,7 @@ describeEachAdapter("oidc login", (adapter) => {
       expect(decided.status).toBe(302);
       const token = await exchange(app.baseUrl, client, verifier, decided.headers.get("location")!);
       expect(token.status).toBe(200);
-      expect(token.body.scope).toBe("role:write");
+      expect(token.body.scope).toBe("role:editor");
 
       // The token works on /mcp and REST, as Ada, with no key behind it.
       const mcp = await connectMcp(app.baseUrl, token.body.access_token);
@@ -626,10 +626,10 @@ describeEachAdapter("oidc login", (adapter) => {
     it("YAP_OAUTH_MAX_ROLE caps the role for a provider login and for a key", async () => {
       idp.next = { sub: "carol-sub" };
       const login = await consentLogin(signupApp.baseUrl);
-      expect(login.html).not.toContain('value="manage"');
-      const decided = await approveWithTicket(signupApp.baseUrl, login.client, login.challenge, ticketIn(login.html), { role: "manage" });
+      expect(login.html).not.toContain('value="manager"');
+      const decided = await approveWithTicket(signupApp.baseUrl, login.client, login.challenge, ticketIn(login.html), { role: "manager" });
       const token = await exchange(signupApp.baseUrl, login.client, login.verifier, decided.headers.get("location")!);
-      expect(token.body.scope).toBe("role:write");
+      expect(token.body.scope).toBe("role:editor");
 
       const sys = apiClient(signupApp.baseUrl, TEST_SYSADMIN_KEY);
       const user = await sys.post("/v1/users", { name: "Keyed" });
@@ -639,11 +639,11 @@ describeEachAdapter("oidc login", (adapter) => {
         clientId: client,
         key: user.body.initialKey.key,
         challenge,
-        scope: "role:manage",
-        role: "manage",
+        scope: "role:manager",
+        role: "manager",
       });
       const keyed = await exchange(signupApp.baseUrl, client, verifier, res.headers.get("location")!);
-      expect(keyed.body.scope).toBe("role:write");
+      expect(keyed.body.scope).toBe("role:editor");
     });
 
     it("a provider-login grant dies with its user", async () => {

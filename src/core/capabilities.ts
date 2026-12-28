@@ -1,24 +1,30 @@
 /**
  * Capability resolution — the heart of the permission model.
  *
- * Storage: explicit allow/deny grant rows (user, resource, capability, effect).
- * Resolution: most-specific-wins. A bundle-level row overrides a space-level
- * row; deny beats allow at the same level; absence inherits, ultimately
- * defaulting to deny. The personal space is the one place rows are not
- * consulted: its owner implicitly holds every capability.
+ * Storage: per user and resource, one role by name, or single rights as
+ * allow/deny rows (capability, effect). A role is its list of capabilities
+ * (roles.ts) and answers for every known one, so nothing comes through from
+ * the space past a role on the bundle; a role name this version does not know
+ * gives nothing. Single rights: most-specific-wins. A bundle-level row
+ * overrides the space; deny beats allow at the same level; absence inherits,
+ * from the space's role or rows, ultimately defaulting to deny. Custom
+ * capabilities are single rights only and are decided beside a role. One
+ * exception keeps people from locking themselves out of a bundle, see `decide`.
+ * The personal space is the one place rows are not consulted: its owner
+ * implicitly holds every capability.
  *
  * `decide` is a pure function over the fetched rows so the three-state
  * algorithm can be unit-tested exhaustively; `resolveCapability` is the
  * db-backed wrapper.
  */
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
 
 import type { Db } from "../db/index.js";
 import { currentScope, type TokenScope } from "./authScope.js";
 import { forbidden } from "./errors.js";
-import { KNOWN_CAPABILITIES, PERMISSION_CAPABILITIES } from "./permissions.js";
+import { isRole, KNOWN_CAPABILITIES, ROLE_CAPABILITIES } from "./roles.js";
 
-export { CONTAINER_CAPABILITIES, CONTENT_CAPABILITIES, KNOWN_CAPABILITIES } from "./permissions.js";
+export { CONTAINER_CAPABILITIES, CONTENT_CAPABILITIES, KNOWN_CAPABILITIES } from "./roles.js";
 
 /** Legacy capability names accepted at API boundaries (pre-rename hook
  * capabilities). Grant writes and capability checks normalize through this
@@ -40,29 +46,32 @@ export const CAPABILITY_NAME_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
 
 export type Effect = "allow" | "deny";
 
+/** A stored grant: a role, or a single right (capability and effect). */
 export interface GrantRow {
   id: string;
-  effect: string;
+  role: string | null;
+  capability: string | null;
+  effect: string | null;
 }
 
 export type Decision =
   | { allowed: true; decidedBy: "personal_owner" }
-  | { allowed: boolean; decidedBy: { grantId: string; level: "bundle" | "space"; effect: Effect } }
+  | { allowed: boolean; decidedBy: { grantId: string; level: "bundle" | "space"; effect: Effect; role?: string } }
   | { allowed: false; decidedBy: "default_deny" }
   | { allowed: false; decidedBy: "token_scope" | "key_scope" };
 
 /**
  * Does the request's scope (if any — an OAuth token's or a scoped access
  * key's) permit this capability on this resource? Evaluated ahead of grant
- * resolution AND ahead of the personal-owner shortcut — a read token or
- * key stays at read even in the holder's own personal space.
+ * resolution AND ahead of the personal-owner shortcut — a reader token or
+ * key stays at reader even in the holder's own personal space.
  * `allowed = liveGrants ∧ mask ∧ restriction`; a key scope has no restriction.
  */
 export function scopeAllows(scope: TokenScope, capability: string, ctx: CapabilityContext): boolean {
   const cap = normalizeCapability(capability);
-  // Manage is the absence of a mask: full delegation, clamped only by the
+  // Manager is the absence of a mask: full delegation, clamped only by the
   // user's live grants. Anything else, an unknown role included, gets its set.
-  if (scope.role !== "manage" && !PERMISSION_CAPABILITIES[scope.role]?.includes(cap)) return false;
+  if (scope.role !== "manager" && !ROLE_CAPABILITIES[scope.role]?.includes(cap)) return false;
   if (scope.spaces?.length || scope.bundles?.length) {
     const inSpaces = scope.spaces?.includes(ctx.space.id) ?? false;
     const inBundles = (ctx.bundleId !== undefined && scope.bundles?.includes(ctx.bundleId)) ?? false;
@@ -71,21 +80,40 @@ export function scopeAllows(scope: TokenScope, capability: string, ctx: Capabili
   return true;
 }
 
-/** Pure most-specific-wins evaluation over already-fetched grant rows. */
-export function decide(bundleRows: GrantRow[], spaceRows: GrantRow[]): Decision {
-  for (const [level, rows] of [
-    ["bundle", bundleRows],
-    ["space", spaceRows],
-  ] as const) {
-    if (rows.length === 0) continue;
-    const denyRow = rows.find((r) => r.effect === "deny");
-    const row = denyRow ?? rows[0]!;
-    return {
-      allowed: !denyRow,
-      decidedBy: { grantId: row.id, level, effect: denyRow ? "deny" : "allow" },
-    };
+/** What one level says about a capability; null when it says nothing and the next level is asked. */
+function decideAt(level: "bundle" | "space", capability: string, rows: GrantRow[]): Decision | null {
+  const held = KNOWN_CAPABILITIES.includes(capability) ? rows.find((r) => r.role !== null) : undefined;
+  if (held) {
+    // Nothing, not even a reason that would confirm the place to an outsider.
+    if (!isRole(held.role)) return { allowed: false, decidedBy: "default_deny" };
+    const allowed = ROLE_CAPABILITIES[held.role].includes(capability);
+    return { allowed, decidedBy: { grantId: held.id, level, effect: allowed ? "allow" : "deny", role: held.role } };
   }
-  return { allowed: false, decidedBy: "default_deny" };
+  const single = rows.filter((r) => r.capability === capability);
+  const denyRow = single.find((r) => r.effect === "deny");
+  const row = denyRow ?? single[0];
+  if (!row) return null;
+  return { allowed: !denyRow, decidedBy: { grantId: row.id, level, effect: denyRow ? "deny" : "allow" } };
+}
+
+/**
+ * Pure evaluation over a user's already-fetched rows on a bundle and its
+ * space: the bundle's answer, else the space's, else no.
+ *
+ * The exception: `manage_roles` on the space also holds on a bundle where a
+ * role leaves it out, so whoever manages a space can always give and remove
+ * access in it, their own included. Where neither place has a role, a deny on
+ * the bundle wins as for any single right.
+ */
+export function decide(capability: string, bundleRows: GrantRow[], spaceRows: GrantRow[]): Decision {
+  const onBundle = decideAt("bundle", capability, bundleRows);
+  if (onBundle?.allowed) return onBundle;
+  const onSpace = decideAt("space", capability, spaceRows);
+  if (onBundle) {
+    const hasRole = [...bundleRows, ...spaceRows].some((r) => r.role !== null);
+    return capability === "manage_roles" && hasRole && onSpace?.allowed ? onSpace : onBundle;
+  }
+  return onSpace ?? { allowed: false, decidedBy: "default_deny" };
 }
 
 export interface SpaceRef {
@@ -115,12 +143,18 @@ export async function resolveCapability(
   }
   const { grants } = db.tables;
   const rows = await db.client
-    .select({ id: grants.id, effect: grants.effect, resourceType: grants.resourceType, resourceId: grants.resourceId })
+    .select({
+      id: grants.id,
+      role: grants.role,
+      capability: grants.capability,
+      effect: grants.effect,
+      resourceType: grants.resourceType,
+    })
     .from(grants)
     .where(
       and(
         eq(grants.userId, userId),
-        eq(grants.capability, cap),
+        or(eq(grants.capability, cap), isNotNull(grants.role)),
         or(
           and(eq(grants.resourceType, "space"), eq(grants.resourceId, ctx.space.id)),
           ...(ctx.bundleId ? [and(eq(grants.resourceType, "bundle"), eq(grants.resourceId, ctx.bundleId))] : []),
@@ -129,7 +163,7 @@ export async function resolveCapability(
     );
   const bundleRows = rows.filter((r) => r.resourceType === "bundle");
   const spaceRows = rows.filter((r) => r.resourceType === "space");
-  return decide(bundleRows, spaceRows);
+  return decide(cap, bundleRows, spaceRows);
 }
 
 /** Throws `forbidden` (with the deciding row identified) unless allowed. */
@@ -163,6 +197,7 @@ export async function effectiveCapabilities(
   const rows = await db.client
     .select({
       id: grants.id,
+      role: grants.role,
       effect: grants.effect,
       capability: grants.capability,
       resourceType: grants.resourceType,
@@ -170,15 +205,13 @@ export async function effectiveCapabilities(
     })
     .from(grants)
     .where(and(eq(grants.userId, userId), inArray(grants.resourceId, resourceIds)));
-  const caps = new Set<string>([...KNOWN_CAPABILITIES, ...rows.map((r) => r.capability)]);
+  const caps = new Set<string>([...KNOWN_CAPABILITIES, ...rows.flatMap((r) => r.capability ?? [])]);
+  const bundleRows = rows.filter((r) => r.resourceType === "bundle" && r.resourceId === ctx.bundleId);
+  const spaceRows = rows.filter((r) => r.resourceType === "space" && r.resourceId === ctx.space.id);
   const result: string[] = [];
   for (const cap of caps) {
     if (tokenScope && !scopeAllows(tokenScope, cap, ctx)) continue;
-    const capRows = rows.filter((r) => r.capability === cap);
-    const decision = decide(
-      capRows.filter((r) => r.resourceType === "bundle" && r.resourceId === ctx.bundleId),
-      capRows.filter((r) => r.resourceType === "space" && r.resourceId === ctx.space.id),
-    );
+    const decision = decide(cap, bundleRows, spaceRows);
     if (decision.allowed) result.push(cap);
   }
   return result.sort();

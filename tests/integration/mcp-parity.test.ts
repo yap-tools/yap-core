@@ -112,8 +112,8 @@ describeEachAdapter("MCP management parity", (adapter) => {
       });
       await aliceRest.post(`/v1/bundles/${bundleId}/items`, { itemType: "note", items: [{ title: "seed" }] });
 
-      const reader = await scoped("read");
-      expect((await reader.call("whoami")).keyScope).toEqual({ role: "read" });
+      const reader = await scoped("reader");
+      expect((await reader.call("whoami")).keyScope).toEqual({ role: "reader" });
       expect("keyScope" in (await alice.call("whoami"))).toBe(false);
       const loaded = (await reader.call("load_bundle", { bundle_ids: [bundleId] })).bundles[0];
       expect(loaded.role).toEqual(["read_files", "read_items"]);
@@ -136,7 +136,7 @@ describeEachAdapter("MCP management parity", (adapter) => {
       await expect(reader.call("bundle_create", { space_id: spaceId, name: "no" })).rejects.toThrow(/forbidden/);
       await expect(reader.call("create_user_doc", { name: "no", content: "x" })).rejects.toThrow(/forbidden/);
 
-      const member = await scoped("write");
+      const member = await scoped("editor");
       const created = await one(member, spaceId, { bundle_id: bundleId, tool: "create_items", params: { item_type: "note", items: [{ title: "yes" }] } });
       expect(created.ok, JSON.stringify(created)).toBe(true);
       const grant = await one(member, spaceId, { bundle_id: bundleId, tool: "grant_role", params: { user_id: bobId, capabilities: ["read_items"], effect: "allow" } });
@@ -144,7 +144,7 @@ describeEachAdapter("MCP management parity", (adapter) => {
       expect(grant.error.code).toBe("forbidden");
       await expect(member.call("space_create", { name: "no" })).rejects.toThrow(/forbidden/);
 
-      const admin = await scoped("manage");
+      const admin = await scoped("manager");
       expect((await admin.call("space_create", { name: "Scoped admin's" })).name).toBe("Scoped admin's");
     } finally {
       for (const session of sessions) await session.close();

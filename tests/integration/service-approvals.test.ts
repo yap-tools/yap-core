@@ -117,7 +117,7 @@ describeEachAdapter("service approvals", (adapter) => {
       effect: "allow",
     });
     // Alice's agent, connected over OAuth: it holds a token, never her key.
-    oauthToken = (await connectApp(app.baseUrl, aliceKey, "role:manage")).access_token;
+    oauthToken = (await connectApp(app.baseUrl, aliceKey, "role:manager")).access_token;
     oauthMcp = await connectMcp(app.baseUrl, oauthToken);
   });
 
@@ -262,9 +262,9 @@ describeEachAdapter("service approvals", (adapter) => {
       expect((await run("oauth-written", oauthMcp)).ok).toBe(false);
     });
 
-    it("an agent holding a scoped manage key can write a service and ask, but not approve it or enter its secrets", async () => {
+    it("an agent holding a scoped manager key can write a service and ask, but not approve it or enter its secrets", async () => {
       // Scoped manage masks no capability, but a scoped key is never the person.
-      const minted = await alice.post("/v1/keys", { name: "agent", scope: { role: "manage" } });
+      const minted = await alice.post("/v1/keys", { name: "agent", scope: { role: "manager" } });
       expect(minted.status, JSON.stringify(minted.body)).toBe(201);
       const scopedKey = minted.body.key as string;
       const agent = await connectMcp(app.baseUrl, scopedKey);
@@ -304,7 +304,7 @@ describeEachAdapter("service approvals", (adapter) => {
     });
 
     it("a scoped key's REST write waits for a person, where a full key's write is its approval", async () => {
-      const scoped = apiClient(app.baseUrl, (await alice.post("/v1/keys", { name: "rest-agent", scope: { role: "write" } })).body.key);
+      const scoped = apiClient(app.baseUrl, (await alice.post("/v1/keys", { name: "rest-agent", scope: { role: "editor" } })).body.key);
       const config = { url: `http://127.0.0.1:${targetPort}/notify/{{slot}}`, method: "POST", headers: {}, body_json: { text: "{{text}}" } };
       const created = await scoped.post(`/v1/bundles/${bundleId}/services`, { name: "rest-scoped", params, pins: { slot: "r" }, config });
       expect(created.status, JSON.stringify(created.body)).toBe(201);

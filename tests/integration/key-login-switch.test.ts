@@ -68,7 +68,7 @@ describeEachAdapter("key login switched off", (adapter) => {
       response_type: "code",
       client_id: clientId,
       redirect_uri: REDIRECT_URI,
-      scope: "role:manage",
+      scope: "role:manager",
       state: "st4te",
       code_challenge: challenge,
       code_challenge_method: "S256",
@@ -110,7 +110,7 @@ describeEachAdapter("key login switched off", (adapter) => {
     providerToken = await providerConnect(on.baseUrl);
     // The claim set Ada to provider login only; clear it so her key makes a key-backed grant.
     await sysOn.patch(`/v1/users/${ada.id}`, { providerLoginOnly: false });
-    keyToken = await connectApp(on.baseUrl, ada.key, "role:manage");
+    keyToken = await connectApp(on.baseUrl, ada.key, "role:manager");
 
     off = await bootTestApp(idp.env("test", { YAP_KEY_LOGIN: "false", YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1" }), db);
     sysOff = apiClient(off.baseUrl, TEST_SYSADMIN_KEY);
@@ -298,7 +298,7 @@ describeEachAdapter("provider login only, per user", (adapter) => {
       response_type: "code",
       client_id: clientId,
       redirect_uri: REDIRECT_URI,
-      scope: "role:manage",
+      scope: "role:manager",
       state: "st4te",
       code_challenge: challenge,
       code_challenge_method: "S256",
@@ -356,7 +356,7 @@ describeEachAdapter("provider login only, per user", (adapter) => {
     expect(cleared.status).toBe(200);
     expect(cleared.body.providerLoginOnly).toBe(false);
     expect((await apiClient(app.baseUrl, bob.key).get("/v1/whoami")).status).toBe(200);
-    const keyToken = await connectApp(app.baseUrl, bob.key, "role:manage");
+    const keyToken = await connectApp(app.baseUrl, bob.key, "role:manager");
     const keySession = await connectMcp(app.baseUrl, bob.key);
     const keyTokenSession = await connectMcp(app.baseUrl, keyToken.access_token);
     const providerSession = await connectMcp(app.baseUrl, providerToken);

@@ -31,7 +31,7 @@ import {
   type FinishedLogin,
   type LoginOptions,
 } from "../core/oidc.js";
-import { parsePermission, permissionCovers, PERMISSIONS, type Permission } from "../core/permissions.js";
+import { parseConnectionRole, roleWithin, ROLES, type Role } from "../core/roles.js";
 import { identifyPerson, loginRefusedMessage, type KeyLoginRefusalWords } from "../core/personLogin.js";
 import { secretPageData } from "../core/secretRequests.js";
 import { approvalPageData } from "../core/serviceApprovals.js";
@@ -117,35 +117,49 @@ ${body}
 </html>`;
 }
 
-const ROLE_OPTIONS: Array<{ value: Permission; title: string; summary: string }> = [
-  { value: "read", title: "Read", summary: "Read items and files. No writes of any kind." },
+const ROLE_OPTIONS: Array<{ value: Role; title: string; summary: string }> = [
+  { value: "reader", title: "Reader", summary: "Read items, docs, artifacts, and files. No writes of any kind." },
   {
-    value: "write",
-    title: "Write",
-    summary:
-      "Read and edit items, docs, artifacts, and files, run services, and build: item types, services, and new bundles. No deleting bundles, and no credential, role, or space management.",
+    value: "writer",
+    title: "Writer",
+    summary: "Also add, change, and delete items and files, and run services.",
   },
   {
-    value: "manage",
-    title: "Manage",
+    value: "editor",
+    title: "Editor",
+    summary:
+      "Also write docs and artifacts, and build: item types, services, and new bundles. No deleting bundles, and no credential, role, or space management.",
+  },
+  {
+    value: "manager",
+    title: "Manager",
     summary: "Act fully as you, including managing access keys, roles, spaces, and connected apps.",
   },
 ];
 
-/** The roles the consent screen offers: all of them, or up to YAP_OAUTH_MAX_ROLE. Where key
- * login is off, nobody manages access keys, so manage does not mention them. */
-function offeredRoles(max: Permission | undefined, keyLogin: boolean): typeof ROLE_OPTIONS {
-  const roles = max === undefined ? ROLE_OPTIONS : ROLE_OPTIONS.filter((r) => permissionCovers(max, r.value));
+/**
+ * The most the consent screen offers and grants: reader to an app that asked
+ * for reader, else YAP_OAUTH_MAX_ROLE, else everything. An app asking for any
+ * other role leaves the choice to the person.
+ */
+function consentLimit(requested: Role, max: Role | undefined): Role {
+  return requested === "reader" ? "reader" : (max ?? "manager");
+}
+
+/** The roles the consent screen offers, within the limit. Where key login is
+ * off, nobody manages access keys, so manager does not mention them. */
+function offeredRoles(limit: Role, keyLogin: boolean): typeof ROLE_OPTIONS {
+  const roles = ROLE_OPTIONS.filter((r) => roleWithin(r.value, limit));
   return keyLogin
     ? roles
     : roles.map((r) =>
-        r.value === "manage" ? { ...r, summary: "Act fully as you, including managing roles, spaces, and connected apps." } : r,
+        r.value === "manager" ? { ...r, summary: "Act fully as you, including managing roles, spaces, and connected apps." } : r,
       );
 }
 
-/** A role no higher than the cap. */
-function capRole(role: Permission, max: Permission | undefined): Permission {
-  return max !== undefined && !permissionCovers(max, role) ? max : role;
+/** The role, or the limit when the role goes past it. */
+function limitRole(role: Role, limit: Role): Role {
+  return roleWithin(role, limit) ? role : limit;
 }
 
 /** The person a provider login identified, on the page rendered after it. */
@@ -396,7 +410,7 @@ export function registerOAuthRoutes(server: YapServer): void {
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
-    scopes_supported: PERMISSIONS.map((permission) => `role:${permission}`),
+    scopes_supported: ROLES.map((role) => `role:${role}`),
   };
   const protectedResourceDoc = {
     resource: `${baseUrl}/mcp`,
@@ -492,11 +506,12 @@ export function registerOAuthRoutes(server: YapServer): void {
     c: Context,
     client: oauth.OAuthClient,
     params: AuthorizeParams,
-    selectedRole?: Permission,
+    selectedRole?: Role,
     error?: string,
     login?: PageLogin,
   ): Response {
     const scope = oauth.parseScopeParam(params.scope);
+    const limit = consentLimit(scope.role, config.oauthMaxRole);
     const restrictionNote =
       scope.spaces?.length || scope.bundles?.length
         ? `The app asked to be limited to ${[
@@ -509,9 +524,9 @@ export function registerOAuthRoutes(server: YapServer): void {
     const html = consentPage({
       clientName: client.name || "An unnamed app",
       params,
-      selectedRole: capRole(selectedRole ?? scope.role, config.oauthMaxRole),
+      selectedRole: limitRole(selectedRole ?? scope.role, limit),
       restrictionNote,
-      roles: offeredRoles(config.oauthMaxRole, config.keyLogin),
+      roles: offeredRoles(limit, config.keyLogin),
       logins,
       login,
       error,
@@ -545,13 +560,14 @@ export function registerOAuthRoutes(server: YapServer): void {
       }
 
       // The user picks the role on the consent screen — the request's scope
-      // is a preselection, not a contract. RFC 6749 §3.3 allows granting a
+      // is a preselection, not a contract, except that reader stays reader. RFC 6749 §3.3 allows granting a
       // scope other than the requested one; the token response echoes it.
       const scope = oauth.parseScopeParam(params.scope);
+      const limit = consentLimit(scope.role, config.oauthMaxRole);
       // A page rendered before an upgrade posts a role by its old name.
-      scope.role = parsePermission(formValue(form, "role")) ?? scope.role;
-      // YAP_OAUTH_MAX_ROLE caps what the screen offers and what it grants, whichever way the person logged in.
-      scope.role = capRole(scope.role, config.oauthMaxRole);
+      scope.role = parseConnectionRole(formValue(form, "role")) ?? scope.role;
+      // What the screen offers is also the most it grants, whichever way the person logged in.
+      scope.role = limitRole(scope.role, limit);
 
       const login = await identifyPerson(
         { db, config },

@@ -343,8 +343,8 @@ describeEachAdapter("service authoring over MCP", (adapter) => {
       }
     });
 
-    it("refuses authoring to a read scoped key of the author herself, and reads only the listing view", async () => {
-      const minted = await alice.post("/v1/keys", { name: "reader", scope: { role: "read" } });
+    it("refuses authoring to a reader-scoped key of the author herself, and reads only the listing view", async () => {
+      const minted = await alice.post("/v1/keys", { name: "reader", scope: { role: "reader" } });
       const reader = await connectMcp(app.baseUrl, minted.body.key);
       try {
         for (const [tool, params] of [

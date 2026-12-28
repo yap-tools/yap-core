@@ -843,7 +843,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   // manage_roles (space- or bundle-scoped — targets the bundle if bundle_id is given)
   list_grants: {
     description:
-      "List who has access through the target resource (the bundle if bundle_id is given, else the space). Returns {data, people}. people has one entry per person: {userId, userName, userEmail, permission}, permission being read, write, manage, or custom when their rows match none of the three. data holds the rows behind it, (user, capability, effect), each naming its grantee with userId, userName and userEmail (null when the user has no email). On a bundle only the bundle's own rows count: what a person inherits from the space is listed on the space.",
+      "List who has access to the target resource (the bundle if bundle_id is given, else the space). Returns {data, roles}. roles has one entry per person with a role: {id, userId, userName, userEmail, role, fromSpace, unknown, ...}. On a bundle it also lists the roles that come from the space and hold here too, with fromSpace true; unknown true means this version has no such role, so it gives nothing. data holds the single rights given here, (user, capability, effect), the way access was given before roles; on a bundle, single rights on the space are listed on the space. Every entry names its person with userId, userName and userEmail (null when the user has no email).",
     capability: "manage_roles",
     params: noParams,
     targets: ["bundle", "space"],
@@ -853,38 +853,36 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   grant_role: {
     description:
-      "Give a user access to the target resource (bundle if bundle_id is given, else space). Params: the grantee as exactly one of user_id or email (matched case-insensitively; a user invited by email who has not logged in yet counts, and no user is created: an unknown address is not_found), and permission: \"read\" (read items and files), \"write\" (also edit content, run and edit services, create and change bundles) or \"manage\" (everything, also deleting bundles, managing roles and the space). It replaces what the user had there; on a bundle it holds whatever the space gives them, higher or lower. Advanced, instead of permission: capabilities (a capability name or an array of them) with effect (\"allow\" | \"deny\") adds an exception to what is there; setting a permission again clears it. An allow does not lift a deny already there: to allow what a bundle's permission leaves out, first remove its deny row (revoke_grant with the row's id). Returns the new rows, shaped like list_grants rows.",
+      "Give a user a role on the target resource (bundle if bundle_id is given, else space). Params: the user as exactly one of user_id or email (matched case-insensitively; a user invited by email who has not logged in yet counts, and no user is created: an unknown address is not_found), and role: \"reader\" (read items, docs, artifacts and files), \"writer\" (also add, change and delete items and files, run services), \"editor\" (also write docs and artifacts, change item types, set up services, create and rename bundles) or \"manager\" (everything, also deleting bundles, managing roles and the space). It replaces what the user had there. A role on a bundle decides alone in that bundle, higher or lower than the space's; a role on the space holds in every bundle where the user has nothing of their own. A manager of the space can always manage roles in its bundles. Old way, gone in 1.0 (the answer carries a warning): instead of role, capabilities (a capability name or an array of them) with effect (\"allow\" | \"deny\") adds single rights; a role the user has there is first written out as single rights. A deny already there beats an allow. Returns {data, warning?}, data being the new entries, shaped like list_grants's.",
     capability: "manage_roles",
-    params: { user_id: {}, email: {}, permission: {}, capabilities: {}, effect: {} },
+    params: { user_id: {}, email: {}, role: {}, capabilities: {}, effect: {} },
     targets: ["bundle", "space"],
     handler: async (env, params) => ({
-      result: {
-        data: await grantsCore.grantAccess(env.db, env.userId, await grantTargetFor(env), {
-          userId: params.user_id,
-          email: params.email,
-          permission: params.permission,
-          capabilities: params.capabilities,
-          effect: params.effect,
-        }),
-      },
+      result: await grantsCore.grantAccess(env.db, env.userId, await grantTargetFor(env), {
+        userId: params.user_id,
+        email: params.email,
+        role: params.role,
+        capabilities: params.capabilities,
+        effect: params.effect,
+      }),
     }),
   },
   revoke_grant: {
     description:
-      "Remove access on the target resource (bundle if bundle_id is given, else space). Params: exactly one of user_id or email (removes everything that user has there; on a bundle they are back to what the space gives them) or id (deletes one grant row).",
+      "Remove access on the target resource (bundle if bundle_id is given, else space). Params: exactly one of user_id or email (removes everything that user has there; on a bundle they are back to what the space gives them) or id (deletes one entry from list_grants, a role or a single right, that was given here).",
     capability: "manage_roles",
     params: { id: {}, user_id: {}, email: {} },
     targets: ["bundle", "space"],
     handler: async (env, params) => {
       if (params.id == null && params.user_id == null && params.email == null) {
-        throw new YapError("invalid_request", "give user_id or email (everything that user has here), or id (one grant row)");
+        throw new YapError("invalid_request", "give user_id or email (everything that user has here), or id (one entry from list_grants)");
       }
       const target = await grantTargetFor(env);
       if (params.id == null) {
         await grantsCore.removeAccess(env.db, env.userId, target, { userId: params.user_id, email: params.email });
       } else {
         if (params.user_id != null || params.email != null) {
-          throw new YapError("invalid_request", "give either id (one grant row) or a user, not both");
+          throw new YapError("invalid_request", "give either id (one entry) or a user, not both");
         }
         await grantsCore.deleteGrant(env.db, env.userId, target, String(params.id));
       }

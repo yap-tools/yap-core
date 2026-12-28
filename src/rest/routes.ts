@@ -26,7 +26,7 @@ import * as itemTypesCore from "../core/itemTypes.js";
 import * as itemsCore from "../core/items.js";
 import * as keysCore from "../core/keys.js";
 import * as legacyHooks from "../core/legacyHooks.js";
-import { PERMISSIONS } from "../core/permissions.js";
+import { ROLES } from "../core/roles.js";
 import { propertyConfigSchema } from "../core/propertyConfig.js";
 import * as runsCore from "../core/runs.js";
 import * as schedulesCore from "../core/schedules.js";
@@ -445,12 +445,12 @@ export function registerRestRoutes(server: YapServer): void {
 
   // ---- Grants (on a space or a bundle) ---------------------------------------
 
-  // A permission, or capabilities (a name or an array of them) with an effect;
+  // A role, or (until 1.0) capabilities (a name or an array of them) with an effect;
   // the grantee by `userId` or `email`. Which go together is core's to refuse.
   const grantSchema = z.object({
     userId: z.string().optional(),
     email: z.string().optional(),
-    permission: z.enum(PERMISSIONS).optional(),
+    role: z.enum(ROLES).optional(),
     capabilities: z.union([z.string(), z.array(z.string())]).optional(),
     effect: z.enum(["allow", "deny"]).optional(),
   });
@@ -465,7 +465,7 @@ export function registerRestRoutes(server: YapServer): void {
         const actorId = requireUser(auth);
         const body = parseBody(grantSchema, await jsonBody(c));
         const target = await grantTarget(db, param(c, "id"));
-        return c.json({ data: await grantsCore.grantAccess(db, actorId, target, body) }, 201);
+        return c.json(await grantsCore.grantAccess(db, actorId, target, body), 201);
       }),
     );
 

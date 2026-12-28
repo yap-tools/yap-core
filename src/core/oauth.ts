@@ -37,7 +37,7 @@ import { assertCanManageCredentials, type TokenAuth, type TokenScope } from "./a
 import { notFound } from "./errors.js";
 import { keyRefusal, type KeyLoginConfig } from "./keyLogin.js";
 import { lockedProviderLoginOnly } from "./keys.js";
-import { parsePermission } from "./permissions.js";
+import { parseConnectionRole } from "./roles.js";
 import { getUser } from "./users.js";
 import { newId, nowIso } from "./util.js";
 
@@ -61,23 +61,24 @@ export class OAuthError extends Error {
 // ---- Scope wire format ------------------------------------------------------
 
 /**
- * Scope strings are space-delimited entries: `role:<read|write|manage>` (or
- * its old name, permissions.ts), `space:<id>`, `bundle:<id>`. Unknown entries
+ * Scope strings are space-delimited entries: `role:<reader|writer|editor|manager>`
+ * (or its old name, roles.ts), `space:<id>`, `bundle:<id>`. Unknown entries
  * are ignored (RFC 6749 §3.3 allows the server to narrow). Anything but
  * exactly one requested role — none, or several (clients commonly request
- * every advertised scope) — resolves to `write`: content work is possible,
- * deleting bundles and credential/role/space management is not. The consent
- * screen lets the user pick a different role either way; the granted scope is
- * echoed in the token response per §3.3.
+ * every advertised scope) — resolves to `editor`: content work and building are
+ * possible, deleting bundles and credential/role/space management is not. The
+ * consent screen lets the user pick a different role, except that an app
+ * asking for `reader` gets no more; the granted scope is echoed in the token
+ * response per §3.3.
  */
 export function parseScopeParam(raw: string | undefined | null): TokenScope {
-  const scope: TokenScope = { role: "write" };
+  const scope: TokenScope = { role: "editor" };
   const roles = new Set<TokenScope["role"]>();
   const spaces: string[] = [];
   const bundles: string[] = [];
   for (const entry of (raw ?? "").split(/\s+/).filter(Boolean)) {
     if (entry.startsWith("role:")) {
-      const role = parsePermission(entry.slice("role:".length));
+      const role = parseConnectionRole(entry.slice("role:".length));
       if (role) roles.add(role);
     } else if (entry.startsWith("space:")) {
       spaces.push(entry.slice("space:".length));
@@ -105,7 +106,7 @@ export function parseStoredScope(stored: string): TokenScope | null {
   }
   if (typeof raw !== "object" || raw === null) return null;
   const { role: storedRole, spaces, bundles } = raw as Record<string, unknown>;
-  const role = parsePermission(storedRole);
+  const role = parseConnectionRole(storedRole);
   if (!role) return null;
   // A place limit that cannot be read must not become no limit.
   if (spaces !== undefined && !isIdList(spaces)) return null;

@@ -290,9 +290,9 @@ describeEachAdapter("artifact_data", (adapter) => {
       await expectReadOnly((await member("Reader", ["read_items"])).mcp);
     });
 
-    it("a read connection of an admin cannot write", async () => {
-      const key = (await alice.post("/v1/keys", { name: "reader", scope: { role: "read" } })).body.key;
-      const token = (await connectApp(app.baseUrl, aliceKey, "role:read")).access_token;
+    it("a reader connection of an admin cannot write", async () => {
+      const key = (await alice.post("/v1/keys", { name: "reader", scope: { role: "reader" } })).body.key;
+      const token = (await connectApp(app.baseUrl, aliceKey, "role:reader")).access_token;
       for (const credential of [key, token]) {
         const mcp = await connect(credential);
         expect((await data(mcp, "open")).result.role.sort()).toEqual(["read_files", "read_items"]);
@@ -301,9 +301,9 @@ describeEachAdapter("artifact_data", (adapter) => {
     });
 
     it("a connection limited to another bundle does not reach the artifact", async () => {
-      const elsewhere = await connect((await connectApp(app.baseUrl, aliceKey, `role:manage bundle:${other.bundleId}`)).access_token);
+      const elsewhere = await connect((await connectApp(app.baseUrl, aliceKey, `role:manager bundle:${other.bundleId}`)).access_token);
       for (const op of ["open", "read_docs"]) expect((await data(elsewhere, op)).error.code, op).toBe("not_found");
-      const here = await connect((await connectApp(app.baseUrl, aliceKey, `role:manage bundle:${own.bundleId}`)).access_token);
+      const here = await connect((await connectApp(app.baseUrl, aliceKey, `role:manager bundle:${own.bundleId}`)).access_token);
       expect((await data(here, "open")).ok).toBe(true);
     });
 

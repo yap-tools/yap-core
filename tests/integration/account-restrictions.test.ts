@@ -131,7 +131,7 @@ describeEachAdapter("account restrictions", (adapter) => {
   it("only the sysadmin may set or change restrictions", async () => {
     const user = await newUser("Self", ["manage_keys"]);
     const other = await newUser("Other");
-    const { access_token } = await connectApp(app.baseUrl, other.key, "role:manage");
+    const { access_token } = await connectApp(app.baseUrl, other.key, "role:manager");
 
     for (const client of [user.client, other.client, apiClient(app.baseUrl, access_token), apiClient(app.baseUrl)]) {
       expect((await client.patch(`/v1/users/${user.id}`, { deniedCapabilities: [] })).status).toBe(401);
@@ -176,7 +176,7 @@ describeEachAdapter("account restrictions", (adapter) => {
   it("manage_keys denies every self-service key and connected-app operation, and nothing else", async () => {
     const user = await newUser("NoKeys");
     const minted = await user.client.post("/v1/keys", { name: "laptop" });
-    const { access_token } = await connectApp(app.baseUrl, user.key, "role:write");
+    const { access_token } = await connectApp(app.baseUrl, user.key, "role:editor");
     const grantId = (await user.client.get("/v1/oauth/grants")).body.data[0].id as string;
 
     await restrict(user.id, ["manage_keys"]);
@@ -201,7 +201,7 @@ describeEachAdapter("account restrictions", (adapter) => {
 
   it("the self-served connections page refuses a manage_keys-restricted user too", async () => {
     const user = await newUser("NoPage");
-    await connectApp(app.baseUrl, user.key, "role:write");
+    await connectApp(app.baseUrl, user.key, "role:editor");
     const grantId = (await user.client.get("/v1/oauth/grants")).body.data[0].id as string;
     const post = (path: string, form: Record<string, string>) =>
       fetch(`${app.baseUrl}${path}`, { method: "POST", body: new URLSearchParams(form) });
@@ -229,14 +229,14 @@ describeEachAdapter("account restrictions", (adapter) => {
     const user = await newUser("Connects", ["manage_keys"]);
 
     // Consent still issues a token — bound by the same denial, whatever its role.
-    const app1 = await connectApp(app.baseUrl, user.key, "role:manage");
+    const app1 = await connectApp(app.baseUrl, user.key, "role:manager");
     const viaToken = apiClient(app.baseUrl, app1.access_token);
     expect((await viaToken.get("/v1/whoami")).body.id).toBe(user.id);
     expectDenied(await viaToken.post("/v1/keys", { name: "escalate" }), "manage_keys");
 
     // A narrower token is refused for its role first, as before.
-    const member = apiClient(app.baseUrl, (await connectApp(app.baseUrl, user.key, "role:write")).access_token);
-    expect((await member.get("/v1/keys")).body.error.message).toContain("authorization with manage");
+    const member = apiClient(app.baseUrl, (await connectApp(app.baseUrl, user.key, "role:editor")).access_token);
+    expect((await member.get("/v1/keys")).body.error.message).toContain("authorization with manager");
 
     // RFC 7009: the app gives up its own refresh token, and with it the grant.
     const revoked = await fetch(`${app.baseUrl}/oauth/revoke`, {
@@ -295,9 +295,9 @@ describeEachAdapter("account restrictions", (adapter) => {
     const user = await newUser("ScopedAccount");
     const scoped = async (role: string) =>
       apiClient(app.baseUrl, (await user.client.post("/v1/keys", { name: role, scope: { role } })).body.key);
-    const admin = await scoped("manage");
-    const member = await scoped("write");
-    const reader = await scoped("read");
+    const admin = await scoped("manager");
+    const member = await scoped("editor");
+    const reader = await scoped("reader");
 
     expect((await admin.post("/v1/spaces", { name: "By scoped admin" })).status).toBe(201);
     for (const narrow of [member, reader]) expect((await narrow.post("/v1/spaces", { name: "Nope" })).status).toBe(403);
@@ -307,21 +307,21 @@ describeEachAdapter("account restrictions", (adapter) => {
       expect(res.body.error.message).toContain("scoped");
     }
 
-    // The operator's denial binds a scoped manage key too, from the next call on.
+    // The operator's denial binds a scoped manager key too, from the next call on.
     expect((await restrict(user.id, ["create_spaces"])).status).toBe(200);
     expectDenied(await admin.post("/v1/spaces", { name: "Nope" }), "create_spaces");
     // ...and the sysadmin lane can still issue and revoke scoped keys for the user.
-    const issued = await sysadmin.post(`/v1/users/${user.id}/keys`, { name: "op-scoped", scope: { role: "read" } });
+    const issued = await sysadmin.post(`/v1/users/${user.id}/keys`, { name: "op-scoped", scope: { role: "reader" } });
     expect(issued.status).toBe(201);
-    expect(issued.body.scope).toEqual({ role: "read" });
+    expect(issued.body.scope).toEqual({ role: "reader" });
     expect((await sysadmin.delete(`/v1/users/${user.id}/keys/${issued.body.id}`)).status).toBe(200);
   });
 
   // ---- OAuth tokens -----------------------------------------------------------
 
-  it("an manage-scoped OAuth token cannot bypass restrictions, including one issued before they were set", async () => {
+  it("a manager-scoped OAuth token cannot bypass restrictions, including one issued before they were set", async () => {
     const user = await newUser("Delegated");
-    const { access_token } = await connectApp(app.baseUrl, user.key, "role:manage");
+    const { access_token } = await connectApp(app.baseUrl, user.key, "role:manager");
     const viaToken = apiClient(app.baseUrl, access_token);
     const minted = await viaToken.post("/v1/keys", { name: "via-token" });
     expect(minted.status).toBe(201);
@@ -340,7 +340,7 @@ describeEachAdapter("account restrictions", (adapter) => {
     expect((await viaToken.get("/v1/whoami")).body.deniedCapabilities).toEqual(["manage_keys", "create_spaces"]);
 
     // A token authorized while restricted is no different.
-    const later = await connectApp(app.baseUrl, user.key, "role:manage");
+    const later = await connectApp(app.baseUrl, user.key, "role:manager");
     const viaLater = apiClient(app.baseUrl, later.access_token);
     expectDenied(await viaLater.post("/v1/keys", { name: "more" }), "manage_keys");
     expectDenied(await viaLater.post("/v1/spaces", { name: "After" }), "create_spaces");
@@ -348,19 +348,19 @@ describeEachAdapter("account restrictions", (adapter) => {
 
   it("clearing restrictions restores only what the token's role already allowed", async () => {
     const user = await newUser("Scoped", ["manage_keys", "create_spaces"]);
-    const member = apiClient(app.baseUrl, (await connectApp(app.baseUrl, user.key, "role:write")).access_token);
-    const readOnly = apiClient(app.baseUrl, (await connectApp(app.baseUrl, user.key, "role:read")).access_token);
+    const member = apiClient(app.baseUrl, (await connectApp(app.baseUrl, user.key, "role:editor")).access_token);
+    const readOnly = apiClient(app.baseUrl, (await connectApp(app.baseUrl, user.key, "role:reader")).access_token);
 
     await restrict(user.id, []);
 
-    // The write token still may not manage credentials; the read one may not write.
+    // The editor token still may not manage credentials; the reader one may not write.
     const memberKeys = await member.get("/v1/keys");
     expect(memberKeys.status).toBe(403);
-    expect(memberKeys.body.error.message).toContain("authorization with manage");
+    expect(memberKeys.body.error.message).toContain("authorization with manager");
     expect((await member.post("/v1/spaces", { name: "Member space" })).status).toBe(201);
     const readOnlySpace = await readOnly.post("/v1/spaces", { name: "Read-only space" });
     expect(readOnlySpace.status).toBe(403);
-    expect(readOnlySpace.body.error.message).toBe("this authorization is limited to read");
+    expect(readOnlySpace.body.error.message).toBe("this authorization is limited to reader: creating spaces needs editor or manager");
     expect((await user.client.get("/v1/keys")).status).toBe(200);
   });
 
@@ -368,7 +368,7 @@ describeEachAdapter("account restrictions", (adapter) => {
 
   it("a changed restriction binds existing keys, tokens and connected MCP sessions at once", async () => {
     const user = await newUser("Live");
-    const { access_token } = await connectApp(app.baseUrl, user.key, "role:manage");
+    const { access_token } = await connectApp(app.baseUrl, user.key, "role:manager");
     const viaToken = apiClient(app.baseUrl, access_token);
     const keySession = await connectMcp(app.baseUrl, user.key);
     const tokenSession = await connectMcp(app.baseUrl, access_token);

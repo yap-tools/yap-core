@@ -1,8 +1,8 @@
 /**
  * Access keys: identity credentials. A key proves who is making a request; an
  * unscoped key carries its user's full authority and no permissions of its
- * own. A key may instead carry a fixed scope — a role mask (`read`, `write`
- * or `manage`, the same masks as an OAuth token's role) that narrows what
+ * own. A key may instead carry a fixed scope — a role mask (`reader`, `writer`,
+ * `editor` or `manager`, the same masks as an OAuth token's role) that narrows what
  * the key may do below its user's authority: effective rights are the user's
  * grants intersected with the mask. A scope is set when the key is created and
  * never changes, and it limits what, never where — reach stays with grants.
@@ -28,7 +28,7 @@ import { assertCanManageCredentials, type KeyScope } from "./authScope.js";
 import { invalid, notFound } from "./errors.js";
 import { keyCreationRefused, keyRefusal, type KeyLoginConfig, type KeyRefusal } from "./keyLogin.js";
 import { revokeGrantsForKey } from "./oauth.js";
-import { parsePermission, PERMISSIONS } from "./permissions.js";
+import { parseConnectionRole, ROLES } from "./roles.js";
 import { getUser } from "./users.js";
 import { newId, nowIso } from "./util.js";
 
@@ -61,7 +61,7 @@ export interface AccessKeyInfo {
 export function checkKeyScope(input: unknown): KeyScope | null {
   if (input === undefined || input === null) return null;
   if (typeof input !== "object" || Array.isArray(input)) {
-    throw invalid('scope must be an object such as {"role":"read"}, or null for an unscoped key');
+    throw invalid('scope must be an object such as {"role":"reader"}, or null for an unscoped key');
   }
   const fields = Object.keys(input);
   const located = fields.filter((field) => field === "spaces" || field === "bundles");
@@ -73,8 +73,8 @@ export function checkKeyScope(input: unknown): KeyScope | null {
   }
   const unknown = fields.filter((field) => field !== "role");
   if (unknown.length > 0) throw invalid("scope accepts role only", { unknown });
-  const role = parsePermission((input as { role?: unknown }).role);
-  if (!role) throw invalid("scope.role must be one of the roles", { allowed: PERMISSIONS });
+  const role = parseConnectionRole((input as { role?: unknown }).role);
+  if (!role) throw invalid("scope.role must be one of the roles", { allowed: ROLES });
   return { role };
 }
 
@@ -194,7 +194,7 @@ async function revokeKey(db: Db, userId: string, keyId: string): Promise<{ name:
 
 // ---- The user's own keys ----------------------------------------------------
 // Self-service, so each is gated twice: by the credential's scope (a scoped
-// key, or a token below manage, may not manage credentials) and by the
+// key, or a token below manager, may not manage credentials) and by the
 // operator's `manage_keys` denial.
 
 /** Mints a key for the user, unscoped unless `scope` is given. */
@@ -365,7 +365,7 @@ export const SCOPED_KEY_LOGIN_REFUSED = "This key is limited. Log in with a full
  * a person), an OAuth token, which an app holds on a person's behalf, and a
  * scoped key, which a machine holds on a person's behalf — exactly what must
  * not be able to stand in for them here. (This is what stops an agent with a
- * scoped manage key from approving the service it wrote.) Also refused: any key
+ * scoped manager key from approving the service it wrote.) Also refused: any key
  * where key login is switched off, for the instance or for that user.
  */
 export async function pageLogin(

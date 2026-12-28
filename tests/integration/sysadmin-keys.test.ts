@@ -71,18 +71,18 @@ describeEachAdapter("sysadmin key lane", (adapter) => {
 
   it("issues a scoped key for a user, shown in both listings, and refuses a located or unknown scope", async () => {
     const user = await newUser("ScopedIssued");
-    const issued = await sysadmin.post(`/v1/users/${user.id}/keys`, { name: "agent", scope: { role: "write" } });
+    const issued = await sysadmin.post(`/v1/users/${user.id}/keys`, { name: "agent", scope: { role: "editor" } });
     expect(issued.status, JSON.stringify(issued.body)).toBe(201);
-    expect(issued.body).toMatchObject({ name: "agent", issuer: "sysadmin", scope: { role: "write" } });
+    expect(issued.body).toMatchObject({ name: "agent", issuer: "sysadmin", scope: { role: "editor" } });
     const stored = (await sysadmin.get(`/v1/users/${user.id}/keys`)).body.data.find((k: any) => k.id === issued.body.id);
-    expect(stored.scope).toEqual({ role: "write" });
+    expect(stored.scope).toEqual({ role: "editor" });
     expect((await user.client.get("/v1/keys")).body.data.find((k: any) => k.id === issued.body.id).scope).toEqual({
-      role: "write",
+      role: "editor",
     });
     const viaIssued = apiClient(app.baseUrl, issued.body.key);
-    expect((await viaIssued.get("/v1/whoami")).body.keyScope).toEqual({ role: "write" });
+    expect((await viaIssued.get("/v1/whoami")).body.keyScope).toEqual({ role: "editor" });
 
-    for (const scope of [{ role: "write", spaces: ["s"] }, { role: "write", bundles: ["b"] }, { role: "root" }]) {
+    for (const scope of [{ role: "editor", spaces: ["s"] }, { role: "editor", bundles: ["b"] }, { role: "root" }]) {
       expect((await sysadmin.post(`/v1/users/${user.id}/keys`, { name: "bad", scope })).status).toBe(400);
     }
     // A bad scope is refused before anything else, even for a user that does not exist.
@@ -228,7 +228,7 @@ describeEachAdapter("sysadmin key lane", (adapter) => {
       userId: user.id,
       keyId: user.initialKeyId,
       clientId: `client-${user.id}`,
-      scope: JSON.stringify({ role: "write" }),
+      scope: JSON.stringify({ role: "editor" }),
       createdAt: now,
       lastUsedAt: now,
     });
