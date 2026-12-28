@@ -330,7 +330,7 @@ export const USERS_COMMANDS: Record<string, Subcommand> = {
   },
   "keys list": { form: "users keys list <id>", note: "A user's access keys", run: listKeys },
   "keys issue": {
-    form: "users keys issue <id> <name> [--role admin|member|read-only]",
+    form: "users keys issue <id> <name> [--role reader|writer|editor|manager]",
     note: "Issue a key, printed once; --role limits what it can do",
     run: issueKey,
   },

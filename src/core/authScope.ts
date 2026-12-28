@@ -9,7 +9,7 @@
  * `resolveCapability` / `effectiveCapabilities`.
  *
  * The context says where its scope came from (`source`), because the two are
- * not interchangeable outside capability resolution: an admin-role token may
+ * not interchangeable outside capability resolution: a manager token may
  * manage credentials, a scoped key never may.
  *
  * Absence of a context means full authority of the authenticated user — an
@@ -19,22 +19,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { forbidden } from "./errors.js";
-
-export const TOKEN_ROLES = ["admin", "member", "read-only"] as const;
-export type TokenRole = (typeof TOKEN_ROLES)[number];
-
-export function isTokenRole(value: unknown): value is TokenRole {
-  return (TOKEN_ROLES as readonly unknown[]).includes(value);
-}
+import type { Role } from "./roles.js";
 
 /** A scoped access key's fixed scope: a role mask only, never a place. */
 export interface KeyScope {
-  role: TokenRole;
+  role: Role;
 }
 
 export interface TokenScope {
-  /** Role mask; "admin" means no capability clamp (full delegation). */
-  role: TokenRole;
+  /** Role mask; "manager" means no capability clamp (full delegation). */
+  role: Role;
   /** Resource restriction: when either list is present, only the listed
    * spaces (with everything inside them) and bundles are reachable. */
   spaces?: string[];
@@ -89,7 +83,7 @@ export function runOutsideScope<T>(fn: () => T): T {
  * Credential management (access-key CRUD, connected-app grants) is the
  * privilege-escalation path of every scoped credential — a minted key would
  * outlive and out-power the credential that created it. Unscoped keys always
- * may; tokens only at role admin (the explicit "act fully as me" delegation
+ * may; tokens only at role manager (the explicit "act fully as me" delegation
  * the web app asks for); scoped keys never, whatever their role, so a narrow
  * key can neither widen itself nor mint a wider one.
  */
@@ -97,24 +91,31 @@ export function assertCanManageCredentials(): void {
   const auth = currentScope();
   if (!auth) return;
   if (auth.source === "key") {
-    throw forbidden("this access key is scoped: managing keys and connected apps needs an unscoped key or an admin OAuth login", {
+    throw forbidden("this access key is scoped: managing keys and connected apps needs an unscoped key or an OAuth login with manager", {
       decidedBy: "key_scope",
     });
   }
-  if (auth.scope.role !== "admin") {
+  if (auth.scope.role !== "manager") {
     throw forbidden(
-      "credential management requires an access key or an authorization with admin scope",
+      "credential management requires an access key or an authorization with manager",
     );
   }
 }
 
-/** Account-level writes (user docs, new spaces) are denied to a read-only
- * scope, token or key alike. */
+// Checks by a connection's role name, for the account-level actions no
+// capability covers. Each lists the roles it lets through, so a role it does
+// not know is refused.
+const ACCOUNT_WRITE_ROLES: readonly Role[] = ["writer", "editor", "manager"];
+const TOKEN_CREATE_SPACE_ROLES: readonly Role[] = ["editor", "manager"];
+const KEY_CREATE_SPACE_ROLES: readonly Role[] = ["manager"];
+
+/** Account-level writes (user docs) are denied to a reader scope, token or
+ * key alike. */
 export function assertAccountWrite(): void {
   const auth = currentScope();
-  if (auth && auth.scope.role === "read-only") {
-    if (auth.source === "key") throw forbidden("this access key is read-only", { decidedBy: "key_scope" });
-    throw forbidden("this authorization is read-only");
+  if (auth && !ACCOUNT_WRITE_ROLES.includes(auth.scope.role)) {
+    if (auth.source === "key") throw forbidden("this access key is limited to reader", { decidedBy: "key_scope" });
+    throw forbidden("this authorization is limited to reader");
   }
 }
 
@@ -135,16 +136,20 @@ export function currentKeyScope(): KeyScope | undefined {
 
 /**
  * The scope rule for creating a space, which is account-level (no granted
- * capability to clamp): no read-only scope, token or key; and since
- * `create_spaces` sits outside the role masks, a scoped key gets it only at
- * role admin. Tokens keep their rule: anything but read-only.
+ * capability to clamp): a token needs role editor or manager, and since
+ * `create_spaces` sits outside the role masks, a scoped key needs manager.
  */
 export function assertCanCreateSpaces(): void {
-  assertAccountWrite();
-  const keyScope = currentKeyScope();
-  if (keyScope && keyScope.role !== "admin") {
-    throw forbidden(`this access key is scoped to ${keyScope.role}: creating spaces needs an unscoped key or a scoped admin key`, {
+  const auth = currentScope();
+  if (!auth) return;
+  const { role } = auth.scope;
+  if (auth.source === "key") {
+    if (KEY_CREATE_SPACE_ROLES.includes(role)) return;
+    throw forbidden(`this access key is scoped to ${role}: creating spaces needs an unscoped key or one scoped to manager`, {
       decidedBy: "key_scope",
     });
+  }
+  if (!TOKEN_CREATE_SPACE_ROLES.includes(role)) {
+    throw forbidden(`this authorization is limited to ${role}: creating spaces needs editor or manager`);
   }
 }

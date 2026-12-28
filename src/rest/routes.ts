@@ -26,6 +26,7 @@ import * as itemTypesCore from "../core/itemTypes.js";
 import * as itemsCore from "../core/items.js";
 import * as keysCore from "../core/keys.js";
 import * as legacyHooks from "../core/legacyHooks.js";
+import { ROLES } from "../core/roles.js";
 import { propertyConfigSchema } from "../core/propertyConfig.js";
 import * as runsCore from "../core/runs.js";
 import * as schedulesCore from "../core/schedules.js";
@@ -442,87 +443,61 @@ export function registerRestRoutes(server: YapServer): void {
     }),
   );
 
-  // ---- Grants (space-level; bundle-level registered with bundles) -----------
+  // ---- Grants (on a space or a bundle) ---------------------------------------
 
-  // One canonical field: a capability name or an array of them; a scalar is
-  // normalized to a single-element array (core rejects an empty list). The
-  // grantee is `userId` or `email`, exactly one (core refuses both or neither).
+  // A role, or (until 1.0) capabilities (a name or an array of them) with an effect;
+  // the grantee by `userId` or `email`. Which go together is core's to refuse.
   const grantSchema = z.object({
     userId: z.string().optional(),
     email: z.string().optional(),
-    capabilities: z.union([z.string(), z.array(z.string())]).transform((v) => (Array.isArray(v) ? v : [v])),
-    effect: z.enum(["allow", "deny"]),
+    role: z.enum(ROLES).optional(),
+    capabilities: z.union([z.string(), z.array(z.string())]).optional(),
+    effect: z.enum(["allow", "deny"]).optional(),
   });
 
-  app.post(
-    "/v1/spaces/:id/grants",
-    handle(async (c, auth) => {
-      const actorId = requireUser(auth);
-      const body = parseBody(grantSchema, await jsonBody(c));
-      const target = await grantsCore.spaceGrantTarget(db, param(c, "id"));
-      const rows = await grantsCore.createGrants(db, actorId, target, {
-        userId: body.userId,
-        email: body.email,
-        capabilities: body.capabilities,
-        effect: body.effect,
-      });
-      return c.json({ data: rows }, 201);
-    }),
-  );
+  for (const [path, grantTarget] of [
+    ["/v1/spaces/:id/grants", grantsCore.spaceGrantTarget],
+    ["/v1/bundles/:id/grants", bundlesCore.bundleGrantTarget],
+  ] as const) {
+    app.post(
+      path,
+      handle(async (c, auth) => {
+        const actorId = requireUser(auth);
+        const body = parseBody(grantSchema, await jsonBody(c));
+        const target = await grantTarget(db, param(c, "id"));
+        return c.json(await grantsCore.grantAccess(db, actorId, target, body), 201);
+      }),
+    );
 
-  app.get(
-    "/v1/spaces/:id/grants",
-    handle(async (c, auth) => {
-      const actorId = requireUser(auth);
-      const target = await grantsCore.spaceGrantTarget(db, param(c, "id"));
-      return c.json({ data: await grantsCore.listGrants(db, actorId, target) });
-    }),
-  );
+    app.get(
+      path,
+      handle(async (c, auth) => {
+        const actorId = requireUser(auth);
+        return c.json(await grantsCore.listGrants(db, actorId, await grantTarget(db, param(c, "id"))));
+      }),
+    );
 
-  app.delete(
-    "/v1/spaces/:id/grants/:grantId",
-    handle(async (c, auth) => {
-      const actorId = requireUser(auth);
-      const target = await grantsCore.spaceGrantTarget(db, param(c, "id"));
-      await grantsCore.deleteGrant(db, actorId, target, param(c, "grantId"));
-      return c.json({ deleted: true });
-    }),
-  );
+    // Everything one person has here: ?userId= or ?email=.
+    app.delete(
+      path,
+      handle(async (c, auth) => {
+        const actorId = requireUser(auth);
+        const target = await grantTarget(db, param(c, "id"));
+        await grantsCore.removeAccess(db, actorId, target, { userId: c.req.query("userId"), email: c.req.query("email") });
+        return c.json({ deleted: true });
+      }),
+    );
 
-  app.post(
-    "/v1/bundles/:id/grants",
-    handle(async (c, auth) => {
-      const actorId = requireUser(auth);
-      const body = parseBody(grantSchema, await jsonBody(c));
-      const target = await bundlesCore.bundleGrantTarget(db, param(c, "id"));
-      const rows = await grantsCore.createGrants(db, actorId, target, {
-        userId: body.userId,
-        email: body.email,
-        capabilities: body.capabilities,
-        effect: body.effect,
-      });
-      return c.json({ data: rows }, 201);
-    }),
-  );
-
-  app.get(
-    "/v1/bundles/:id/grants",
-    handle(async (c, auth) => {
-      const actorId = requireUser(auth);
-      const target = await bundlesCore.bundleGrantTarget(db, param(c, "id"));
-      return c.json({ data: await grantsCore.listGrants(db, actorId, target) });
-    }),
-  );
-
-  app.delete(
-    "/v1/bundles/:id/grants/:grantId",
-    handle(async (c, auth) => {
-      const actorId = requireUser(auth);
-      const target = await bundlesCore.bundleGrantTarget(db, param(c, "id"));
-      await grantsCore.deleteGrant(db, actorId, target, param(c, "grantId"));
-      return c.json({ deleted: true });
-    }),
-  );
+    app.delete(
+      `${path}/:grantId`,
+      handle(async (c, auth) => {
+        const actorId = requireUser(auth);
+        const target = await grantTarget(db, param(c, "id"));
+        await grantsCore.deleteGrant(db, actorId, target, param(c, "grantId"));
+        return c.json({ deleted: true });
+      }),
+    );
+  }
 
   // ---- Bundles ---------------------------------------------------------------
 

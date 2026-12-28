@@ -147,7 +147,7 @@ describeEachAdapter("oauth", (adapter) => {
     it("refuses a scoped key, at any role: an app is authorized by the person, not a machine's key", async () => {
       const client = await registerClient(app.baseUrl);
       const { challenge } = pkce();
-      for (const role of ["admin", "member", "read-only"]) {
+      for (const role of ["manager", "editor", "writer", "reader"]) {
         const scoped = await alice.post("/v1/keys", { name: `consent-${role}`, scope: { role } });
         const res = await postAuthorize(app.baseUrl, { clientId: client.body.client_id, key: scoped.body.key, challenge });
         expect(res.status).toBe(401);
@@ -175,13 +175,13 @@ describeEachAdapter("oauth", (adapter) => {
     it("lets the user grant a different role than the client requested (RFC 6749 §3.3)", async () => {
       const client = await registerClient(app.baseUrl);
       const { verifier, challenge } = pkce();
-      // Client asks for read-only; the user bumps the grant to member.
+      // Client asks for writer; the user bumps the grant to editor.
       const authz = await postAuthorize(app.baseUrl, {
         clientId: client.body.client_id,
         key: aliceKey,
         challenge,
-        scope: "role:read-only",
-        role: "member",
+        scope: "role:writer",
+        role: "editor",
       });
       expect(authz.status).toBe(302);
       const code = new URL(authz.headers.get("location")!).searchParams.get("code")!;
@@ -193,7 +193,7 @@ describeEachAdapter("oauth", (adapter) => {
         redirect_uri: REDIRECT_URI,
       });
       expect(token.status).toBe(200);
-      expect(token.body.scope).toBe("role:member");
+      expect(token.body.scope).toBe("role:editor");
       const api = apiClient(app.baseUrl, token.body.access_token);
       const write = await api.post(`/v1/bundles/${bundleId}/items`, { itemType: "note", items: [{ title: "upgraded" }] });
       expect(write.status).toBe(201);
@@ -242,7 +242,7 @@ describeEachAdapter("oauth", (adapter) => {
       expect(token.body.access_token).toMatch(/^yap_at_/);
       expect(token.body.refresh_token).toMatch(/^yap_rt_/);
       expect(token.body.token_type).toBe("Bearer");
-      expect(token.body.scope).toBe("role:member");
+      expect(token.body.scope).toBe("role:editor");
 
       const api = apiClient(app.baseUrl, token.body.access_token);
       expect((await api.get("/v1/spaces")).status).toBe(200);
@@ -321,8 +321,8 @@ describeEachAdapter("oauth", (adapter) => {
   });
 
   describe("scope clamping", () => {
-    it("read-only tokens read but never write — even in the personal space", async () => {
-      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:read-only");
+    it("reader tokens read but never write — even in the personal space", async () => {
+      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:reader");
       const api = apiClient(app.baseUrl, access_token);
       const read = await api.get(`/v1/bundles/${bundleId}/items?itemType=note`);
       expect(read.status).toBe(200);
@@ -333,7 +333,7 @@ describeEachAdapter("oauth", (adapter) => {
       expect((await api.post("/v1/user-docs", { name: "doc" })).status).toBe(403);
     });
 
-    it("member tokens (the default) handle content but cannot manage credentials", async () => {
+    it("editor tokens (the default) handle content but cannot manage credentials", async () => {
       const { access_token } = await connectApp(app.baseUrl, aliceKey);
       const api = apiClient(app.baseUrl, access_token);
       const write = await api.post(`/v1/bundles/${bundleId}/items`, { itemType: "note", items: [{ title: "from token" }] });
@@ -344,8 +344,8 @@ describeEachAdapter("oauth", (adapter) => {
       expect((await api.get("/v1/oauth/grants")).status).toBe(403);
     });
 
-    it("admin tokens are full delegations", async () => {
-      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:admin");
+    it("manager tokens are full delegations", async () => {
+      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:manager");
       const api = apiClient(app.baseUrl, access_token);
       expect((await api.get("/v1/keys")).status).toBe(200);
       expect((await api.get("/v1/oauth/grants")).status).toBe(200);
@@ -354,7 +354,7 @@ describeEachAdapter("oauth", (adapter) => {
     it("resource-restricted tokens cannot leave their spaces", async () => {
       const other = await alice.post("/v1/spaces", { name: "Work" });
       const workBundle = await alice.post(`/v1/spaces/${other.body.id}/bundles`, { name: "tasks" });
-      const { access_token } = await connectApp(app.baseUrl, aliceKey, `role:member space:${other.body.id}`);
+      const { access_token } = await connectApp(app.baseUrl, aliceKey, `role:editor space:${other.body.id}`);
       const api = apiClient(app.baseUrl, access_token);
 
       expect((await api.get(`/v1/spaces/${other.body.id}/bundles`)).status).toBe(200);
@@ -364,7 +364,7 @@ describeEachAdapter("oauth", (adapter) => {
     });
 
     it("the clamp reaches MCP: load reports the delegated role", async () => {
-      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:read-only");
+      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:reader");
       const mcp = await connectMcp(app.baseUrl, access_token);
       try {
         const result = await mcp.call("load");
@@ -392,7 +392,7 @@ describeEachAdapter("oauth", (adapter) => {
       const grants = await alice.get("/v1/oauth/grants");
       expect(grants.status).toBe(200);
       const grant = grants.body.data.find((g: any) => g.client.id === clientId);
-      expect(grant.scope).toBe("role:member");
+      expect(grant.scope).toBe("role:editor");
 
       expect((await alice.delete(`/v1/oauth/grants/${grant.id}`)).status).toBe(200);
       expect((await apiClient(app.baseUrl, access_token).get("/v1/spaces")).status).toBe(401);
@@ -421,7 +421,7 @@ describeEachAdapter("oauth", (adapter) => {
         clientId: client.body.client_id,
         key: created.body.initialKey.key,
         challenge,
-        scope: "role:admin",
+        scope: "role:manager",
       });
       const code = new URL(authz.headers.get("location")!).searchParams.get("code")!;
       expect(code).toBeTruthy();
@@ -444,7 +444,7 @@ describeEachAdapter("oauth", (adapter) => {
     });
 
     it("no token reaches the sysadmin key lane, not even a full delegation", async () => {
-      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:admin");
+      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:manager");
       const api = apiClient(app.baseUrl, access_token);
       expect((await api.get(`/v1/users/${aliceId}/keys`)).status).toBe(401);
       expect((await api.post(`/v1/users/${aliceId}/keys`, { name: "escalation" })).status).toBe(401);
@@ -536,7 +536,7 @@ describeEachAdapter("oauth", (adapter) => {
 
   describe("scoped keys and connected apps", () => {
     it("the connections page refuses a scoped key with its own words", async () => {
-      const scoped = await alice.post("/v1/keys", { name: "connections", scope: { role: "admin" } });
+      const scoped = await alice.post("/v1/keys", { name: "connections", scope: { role: "manager" } });
       const res = await fetch(`${app.baseUrl}/oauth/connections`, {
         method: "POST",
         body: new URLSearchParams({ access_key: scoped.body.key }),
@@ -545,14 +545,14 @@ describeEachAdapter("oauth", (adapter) => {
       expect(await res.text()).toContain("This key is limited. Log in with a full key.");
     });
 
-    it("a scoped key can neither list nor disconnect apps; an admin token still can", async () => {
+    it("a scoped key can neither list nor disconnect apps; a manager token still can", async () => {
       const { clientId } = await connectApp(app.baseUrl, aliceKey);
       const grant = (await alice.get("/v1/oauth/grants")).body.data.find((g: any) => g.client.id === clientId);
-      const scoped = apiClient(app.baseUrl, (await alice.post("/v1/keys", { name: "apps", scope: { role: "admin" } })).body.key);
+      const scoped = apiClient(app.baseUrl, (await alice.post("/v1/keys", { name: "apps", scope: { role: "manager" } })).body.key);
       expect((await scoped.get("/v1/oauth/grants")).status).toBe(403);
       expect((await scoped.delete(`/v1/oauth/grants/${grant.id}`)).status).toBe(403);
-      // OAuth behaviour is unchanged: a role:admin token manages credentials as before.
-      const admin = apiClient(app.baseUrl, (await connectApp(app.baseUrl, aliceKey, "role:admin")).access_token);
+      // OAuth behaviour is unchanged: a role:manager token manages credentials as before.
+      const admin = apiClient(app.baseUrl, (await connectApp(app.baseUrl, aliceKey, "role:manager")).access_token);
       expect((await admin.get("/v1/oauth/grants")).status).toBe(200);
       expect((await admin.delete(`/v1/oauth/grants/${grant.id}`)).status).toBe(200);
     });

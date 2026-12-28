@@ -214,10 +214,10 @@ items), static files, and services.
    update_schedule, delete_schedule, list_schedules), the change log
    (list_events, wait_events), and management — gated by the matching capability:
    spaces (update_space/delete_space, manage_space), roles
-   (list_grants/grant_role/revoke_grant, manage_roles: rows name the grantee
-   with userName and userEmail; grant_role takes user_id or email), bundles & schemas
-   (update_bundle/delete_bundle, create/update/delete_item_type,
-   add/update/delete_property, edit_bundles).
+   (list_grants/grant_role/revoke_grant, manage_roles: grant_role gives a user,
+   by user_id or email, the role reader, writer, editor or manager), bundles & schemas
+   (update_bundle, create/update/delete_item_type,
+   add/update/delete_property, edit_bundles; delete_bundle, delete_bundles).
 
    **get_doc** fetches a single doc by name or id. **patch_doc** (with
    patch_artifact for an artifact's html, and the first-tier patch_user_doc) apply surgical edits without
@@ -244,10 +244,27 @@ Run the discovery chain silently — do not narrate loading steps.
 
 ## Permissions
 
-${keys ? "Access keys identify you" : "Your connection identifies you"}; roles (sets of capabilities granted on spaces and
-bundles) decide what you may do. A space grant is the baseline; bundle-level
-grants override per capability. Checks are per-capability (read_items,
-edit_items, edit_docs, read_files, edit_files, run_services, ...).
+${keys ? "Access keys identify you" : "Your connection identifies you"}; the role you were given on a
+space or a bundle decides what you may do. There are four:
+- reader: read_items, read_files, and the bundle's docs and artifacts
+- writer: reader, and edit_items, edit_files, run_services
+- editor: writer, and edit_docs, edit_services, edit_bundles (item types,
+  artifacts, the bundle's name), create_bundles
+- manager: editor, and delete_bundles, manage_roles, manage_space
+
+A role on a space holds in every bundle where the person has nothing of their
+own; a role on a bundle decides alone there, higher or lower. A manager of the
+space can always manage roles in its bundles. grant_role gives a role and
+replaces what the person had there; list_grants shows who has which, on a
+bundle also those that come from the space (fromSpace); revoke_grant with
+user_id or email removes everything a person has there. Checks are per
+capability, and the role that load, load_space and load_bundle report for you
+is that list of capabilities.
+
+Before roles, people got single rights: grant_role with capabilities and
+effect. That still works until 1.0 and answers with a warning; give a role
+instead. Used on someone with a role, it first writes the role out as single
+rights. A deny beats an allow in the same place.
 
 The instance operator may also deny a user account-level capabilities —
 manage_keys (${keys ? "managing their own access keys, " : ""}listing and disconnecting
@@ -258,7 +275,8 @@ can change that.
 
 ${keys ? "Sessions may also be authenticated by an OAuth token" : "Sessions are authenticated by an OAuth token"} — a delegation of ${
     keys ? "an\naccess key" : "the person's\nlogin"
-  }, possibly narrowed to a role (admin | member | read-only) and/or
+  }, possibly narrowed to a role (reader | writer | editor |
+manager, as above) and/or
 specific spaces or bundles. A narrowed session sees correspondingly smaller
 role lists from load, and denied calls report the missing capability; tell
 the user the authorization's scope doesn't cover the action (they can
@@ -269,7 +287,7 @@ ${
 A session may also run on a scoped access key: a key fixed to one of the
 same roles, never to places. whoami then shows keyScope ({role}); denials
 report decidedBy "key_scope". A scoped key, at any role, cannot manage keys
-or connected apps, cannot create spaces below admin, and is refused on the
+or connected apps, cannot create spaces unless it is manager, and is refused on the
 pages where a person decides (consent, secret forms, service approval).
 Tell the user the key is limited (they can give you a wider one) rather
 than retrying.

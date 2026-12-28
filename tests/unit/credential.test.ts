@@ -67,20 +67,20 @@ describe("resolveCredential", () => {
   });
 
   it("a scoped key carries the key context to run under: its id and scope", async () => {
-    const scoped = await issueKeyForUser(db, config, userId, "agent", { role: "read-only" });
+    const scoped = await issueKeyForUser(db, config, userId, "agent", { role: "reader" });
     const outcome = await resolveCredential(db, config, scoped.key);
     expect(outcome).toEqual({
       kind: "user",
       userId,
-      keyAuth: { source: "key", userId, keyId: scoped.id, scope: { role: "read-only" } },
+      keyAuth: { source: "key", userId, keyId: scoped.id, scope: { role: "reader" } },
     });
-    expect(scopeOf(outcome)).toEqual({ source: "key", userId, keyId: scoped.id, scope: { role: "read-only" } });
+    expect(scopeOf(outcome)).toEqual({ source: "key", userId, keyId: scoped.id, scope: { role: "reader" } });
   });
 
   it("fails closed on a stored scope it cannot read: the key does not authenticate", async () => {
-    const scoped = await issueKeyForUser(db, config, userId, "corrupt", { role: "member" });
+    const scoped = await issueKeyForUser(db, config, userId, "corrupt", { role: "editor" });
     const { accessKeys } = db.tables;
-    for (const stored of ['{"role":"root"}', "not json", "null", '{"role":"member","spaces":["s"]}']) {
+    for (const stored of ['{"role":"root"}', "not json", "null", '{"role":"writer","spaces":["s"]}']) {
       await db.client.update(accessKeys).set({ scope: stored }).where(eq(accessKeys.id, scoped.id));
       expect(await resolveCredential(db, config, scoped.key), stored).toEqual({ kind: "invalid-key" });
     }

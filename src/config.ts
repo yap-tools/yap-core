@@ -6,6 +6,8 @@
  * retention).
  */
 
+import { parseConnectionRole, type Role } from "./core/roles.js";
+
 /**
  * Default ceiling on how long a caller may ask to wait for a run. Named
  * because the MCP `run_service` description quotes it to agents, and a static
@@ -156,9 +158,6 @@ export interface OidcConfig {
   allow: string[];
 }
 
-/** The roles an OAuth grant can carry, lowest first. */
-export type OAuthRole = "read-only" | "member" | "admin";
-
 export interface YapConfig {
   port: number;
   host: string;
@@ -179,8 +178,8 @@ export interface YapConfig {
   oauthAccessTokenTtlSeconds: number;
   oauthRefreshTokenTtlSeconds: number;
   oauthCodeTtlSeconds: number;
-  /** The highest role the consent screen offers, whatever the login method; unset = admin. */
-  oauthMaxRole?: OAuthRole;
+  /** The highest role the consent screen offers, whatever the login method; unset = manager. */
+  oauthMaxRole?: Role;
   /** Login providers for the pages Core serves itself. */
   oidc: OidcConfig;
   /**
@@ -555,8 +554,9 @@ export function loadConfig(env: Env = process.env): YapConfig {
   }
 
   const maxRoleRaw = env.YAP_OAUTH_MAX_ROLE || undefined;
-  if (maxRoleRaw !== undefined && maxRoleRaw !== "admin" && maxRoleRaw !== "member" && maxRoleRaw !== "read-only") {
-    throw new ConfigError(`YAP_OAUTH_MAX_ROLE must be "admin", "member" or "read-only", got ${JSON.stringify(maxRoleRaw)}`);
+  const oauthMaxRole = maxRoleRaw === undefined ? undefined : parseConnectionRole(maxRoleRaw);
+  if (oauthMaxRole === null) {
+    throw new ConfigError(`YAP_OAUTH_MAX_ROLE must be "reader", "writer", "editor" or "manager", got ${JSON.stringify(maxRoleRaw)}`);
   }
   const oidc = loadOidc(env, Boolean(env.YAP_BASE_URL));
   const keyLogin = env.YAP_KEY_LOGIN !== "false";
@@ -586,7 +586,7 @@ export function loadConfig(env: Env = process.env): YapConfig {
     oauthAccessTokenTtlSeconds: intEnv(env, "YAP_OAUTH_ACCESS_TOKEN_TTL_SECONDS", 3600),
     oauthRefreshTokenTtlSeconds: intEnv(env, "YAP_OAUTH_REFRESH_TOKEN_TTL_SECONDS", 30 * 24 * 3600),
     oauthCodeTtlSeconds: intEnv(env, "YAP_OAUTH_CODE_TTL_SECONDS", 60),
-    oauthMaxRole: maxRoleRaw,
+    oauthMaxRole,
     oidc,
     keyLogin,
     maxFileSizeBytes: intEnv(env, "YAP_MAX_FILE_SIZE_BYTES", 50 * 1024 * 1024),

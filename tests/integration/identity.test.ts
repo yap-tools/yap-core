@@ -162,24 +162,24 @@ describeEachAdapter("identity & keys", (adapter) => {
     };
 
     it("mints a key with a fixed role scope, shown on the key and in the listing", async () => {
-      const minted = await mint("read-only", "reader");
-      expect(minted.scope).toEqual({ role: "read-only" });
+      const minted = await mint("reader", "reader");
+      expect(minted.scope).toEqual({ role: "reader" });
       const list = (await full.get("/v1/keys")).body.data;
-      expect(list.find((k: any) => k.id === minted.id).scope).toEqual({ role: "read-only" });
+      expect(list.find((k: any) => k.id === minted.id).scope).toEqual({ role: "reader" });
       // Unscoped keys report scope null.
       expect(list.filter((k: any) => k.id !== minted.id).every((k: any) => k.scope === null)).toBe(true);
     });
 
-    it("accepts every role, admin included, and refuses anything else", async () => {
-      for (const role of ["admin", "member", "read-only"]) expect((await mint(role)).scope).toEqual({ role });
-      for (const scope of [{ role: "owner" }, {}, "member", ["member"], { role: "member", capabilities: ["read_items"] }]) {
+    it("accepts every role, manage included, and refuses anything else", async () => {
+      for (const role of ["manager", "editor", "writer", "reader"]) expect((await mint(role)).scope).toEqual({ role });
+      for (const scope of [{ role: "owner" }, {}, "member", ["member"], { role: "editor", capabilities: ["read_items"] }]) {
         const res = await full.post("/v1/keys", { name: "bad", scope });
         expect(res.status, JSON.stringify(scope)).toBe(400);
       }
     });
 
     it("refuses spaces and bundles: a key scope limits what, never where", async () => {
-      for (const scope of [{ role: "member", spaces: ["s1"] }, { role: "member", bundles: ["b1"] }]) {
+      for (const scope of [{ role: "editor", spaces: ["s1"] }, { role: "editor", bundles: ["b1"] }]) {
         const res = await full.post("/v1/keys", { name: "located", scope });
         expect(res.status).toBe(400);
         expect(res.body.error.message).toContain("never where");
@@ -187,15 +187,15 @@ describeEachAdapter("identity & keys", (adapter) => {
     });
 
     it("whoami reports the calling key's scope, and nothing extra for a full key", async () => {
-      const reader = await mint("read-only", "who");
+      const reader = await mint("reader", "who");
       const me = (await apiClient(app.baseUrl, reader.key).get("/v1/whoami")).body;
-      expect(me.keyScope).toEqual({ role: "read-only" });
+      expect(me.keyScope).toEqual({ role: "reader" });
       expect(me.id).toBe(userId);
       expect("keyScope" in (await full.get("/v1/whoami")).body).toBe(false);
     });
 
     it("a scoped key cannot create, list, rotate or revoke keys, at any role", async () => {
-      for (const role of ["admin", "member", "read-only"]) {
+      for (const role of ["manager", "editor", "writer", "reader"]) {
         const scoped = await mint(role, `manager-${role}`);
         const as = apiClient(app.baseUrl, scoped.key);
         const refusals = [
@@ -217,11 +217,11 @@ describeEachAdapter("identity & keys", (adapter) => {
     });
 
     it("an unscoped key rotates a scoped key into one with the same scope, and revokes it", async () => {
-      const scoped = await mint("member", "rotated");
+      const scoped = await mint("editor", "rotated");
       const rotated = await full.post(`/v1/keys/${scoped.id}/rotate`);
       expect(rotated.status).toBe(200);
-      expect(rotated.body.scope).toEqual({ role: "member" });
-      expect((await apiClient(app.baseUrl, rotated.body.key).get("/v1/whoami")).body.keyScope).toEqual({ role: "member" });
+      expect(rotated.body.scope).toEqual({ role: "editor" });
+      expect((await apiClient(app.baseUrl, rotated.body.key).get("/v1/whoami")).body.keyScope).toEqual({ role: "editor" });
       expect((await full.delete(`/v1/keys/${rotated.body.id}`)).status).toBe(200);
       expect((await apiClient(app.baseUrl, rotated.body.key).get("/v1/whoami")).status).toBe(401);
     });
@@ -229,7 +229,7 @@ describeEachAdapter("identity & keys", (adapter) => {
     it("a full key can revoke itself even when it is the user's last full key", async () => {
       const created = await sysadmin.post("/v1/users", { name: "LockDown" });
       const only = apiClient(app.baseUrl, created.body.initialKey.key);
-      const scoped = (await only.post("/v1/keys", { name: "machine", scope: { role: "read-only" } })).body;
+      const scoped = (await only.post("/v1/keys", { name: "machine", scope: { role: "reader" } })).body;
       expect((await only.delete(`/v1/keys/${created.body.initialKey.id}`)).status).toBe(200);
       expect((await only.get("/v1/whoami")).status).toBe(401);
       // The scoped key keeps working, and still cannot manage keys.

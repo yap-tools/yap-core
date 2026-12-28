@@ -14,7 +14,8 @@
  * - EAV values: text, cast on read per the property's declared datatype
  */
 import { valueIndexPrefix } from "./valueIndex.js";
-import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { check, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable(
   "users",
@@ -76,7 +77,7 @@ export const accessKeys = sqliteTable(
     // "sysadmin" (the initial key, or one issued over the sysadmin key lane).
     // A fact about the key's origin — it carries no authority of its own.
     issuer: text("issuer").$type<"user" | "sysadmin">().notNull().default("user"),
-    // The key's fixed scope, as JSON (`{"role":"member"}`): a role mask that
+    // The key's fixed scope, as JSON (`{"role":"writer"}`): a role mask that
     // narrows what the key may do below its user's authority. Null means an
     // unscoped key with the user's full authority. Set at creation, never changed.
     scope: text("scope"),
@@ -110,11 +111,21 @@ export const grants = sqliteTable(
       .references(() => users.id, { onDelete: "cascade" }),
     resourceType: text("resource_type").notNull(), // 'space' | 'bundle'
     resourceId: text("resource_id").notNull(),
-    capability: text("capability").notNull(),
-    effect: text("effect").notNull(), // 'allow' | 'deny'
+    // A row is a role by name (core/roles.ts), or a single right: a capability
+    // and its effect. A person has one role at most per resource.
+    role: text("role"),
+    capability: text("capability"),
+    effect: text("effect"), // 'allow' | 'deny'
     createdAt: text("created_at").notNull(),
   },
-  (t) => [index("grants_lookup_idx").on(t.userId, t.resourceId, t.capability)],
+  (t) => [
+    index("grants_lookup_idx").on(t.userId, t.resourceId, t.capability),
+    uniqueIndex("grants_role_idx").on(t.userId, t.resourceType, t.resourceId).where(sql`role IS NOT NULL`),
+    check(
+      "grants_role_or_right",
+      sql`(role IS NULL) = (capability IS NOT NULL) AND (role IS NULL) = (effect IS NOT NULL)`,
+    ),
+  ],
 );
 
 export const bundles = sqliteTable(

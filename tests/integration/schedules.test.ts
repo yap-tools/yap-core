@@ -1,6 +1,6 @@
 /**
  * Schedules: authoring over REST and MCP (with `run_services` alone, from a
- * key or a member-scoped OAuth token), and the scheduler's tick — firing as
+ * key or an editor-scoped OAuth token), and the scheduler's tick — firing as
  * the owner, skipping on overlap, disabling on capability loss, several
  * schedules on one service each with their own params — plus the
  * `user_id`/`source`/`schedule_id` every run now records.
@@ -642,9 +642,9 @@ describeEachAdapter("schedules", (adapter) => {
         params: { message: "scoped" },
         cron: "0 7 * * *",
       });
-      // A read-only token in scope would deny run_services if it leaked into the tick.
+      // A reader token in scope would deny run_services if it leaked into the tick.
       const outcome = await runWithScope(
-        { source: "token", userId: viewerId, grantId: "g", scope: { role: "read-only" } },
+        { source: "token", userId: viewerId, grantId: "g", scope: { role: "reader" } },
         () => app.server.scheduler.fire(created.body.id),
       );
       expect(outcome.kind).toBe("started");
@@ -653,16 +653,16 @@ describeEachAdapter("schedules", (adapter) => {
   });
 
   describe("authoring from an OAuth token", () => {
-    // A member-scoped login that can run services can schedule them: every
+    // An editor-scoped login that can run services can schedule them: every
     // fire re-checks the owner's run_services, so no wider role is needed.
-    it("lets a member-scoped token create, change, re-enable and delete its owner's schedule over REST", async () => {
-      const { access_token, scope } = await connectApp(app.baseUrl, bobKey, "role:member");
-      expect(scope).toBe("role:member");
+    it("lets an editor-scoped token create, change, re-enable and delete its owner's schedule over REST", async () => {
+      const { access_token, scope } = await connectApp(app.baseUrl, bobKey, "role:editor");
+      expect(scope).toBe("role:editor");
       await expectOwnScheduleLifecycleOverRest(apiClient(app.baseUrl, access_token), bobId);
     });
 
-    it("lets a member-scoped token do the same over MCP", async () => {
-      const { access_token } = await connectApp(app.baseUrl, bobKey, "role:member");
+    it("lets an editor-scoped token do the same over MCP", async () => {
+      const { access_token } = await connectApp(app.baseUrl, bobKey, "role:editor");
       const agent = await connectMcp(app.baseUrl, access_token);
       try {
         await expectOwnScheduleLifecycleOverMcp(agent, bobId);
@@ -671,8 +671,8 @@ describeEachAdapter("schedules", (adapter) => {
       }
     });
 
-    it("still refuses a read-only token, which cannot run services", async () => {
-      const { access_token } = await connectApp(app.baseUrl, bobKey, "role:read-only");
+    it("still refuses a reader token, which cannot run services", async () => {
+      const { access_token } = await connectApp(app.baseUrl, bobKey, "role:reader");
       const res = await apiClient(app.baseUrl, access_token).post(`/v1/bundles/${bundleId}/schedules`, {
         service: "jobs",
         action: "tick",

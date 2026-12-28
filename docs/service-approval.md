@@ -87,7 +87,7 @@ A provider login is the stronger proof that a person approved: an agent holding 
 
 ### Known limit
 
-An agent that holds a full (unscoped) access key itself (a key pasted into its MCP configuration, a script that runs with one) can open the page and approve with that key, and enter secrets on a form with it. That is discouraged, not prevented. The way to prevent it is to give the agent a scoped key instead (`POST /v1/keys` with `{"scope": {"role": ...}}`): even a scoped `admin` key, which masks no capability, is refused here and on the secret form. Passkeys and a separate approval key were considered and not taken. The MCP help says this plainly. Switching key login off ([key-login.md](key-login.md)) closes this gap altogether: no key is accepted on the page.
+An agent that holds a full (unscoped) access key itself (a key pasted into its MCP configuration, a script that runs with one) can open the page and approve with that key, and enter secrets on a form with it. That is discouraged, not prevented. The way to prevent it is to give the agent a scoped key instead (`POST /v1/keys` with `{"scope": {"role": ...}}`): even a scoped `manager` key, which masks no capability, is refused here and on the secret form. Passkeys and a separate approval key were considered and not taken. The MCP help says this plainly. Switching key login off ([key-login.md](key-login.md)) closes this gap altogether: no key is accepted on the page.
 
 ### Approving what was shown
 
