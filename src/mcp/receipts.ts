@@ -8,6 +8,7 @@
  * This is the MCP transport's choice only. The core keeps returning full
  * records, and REST and the service drivers pass them through unchanged.
  */
+import type { Artifact } from "../core/artifacts.js";
 import { YapError } from "../core/errors.js";
 
 export type ReturnMode = "ref" | "full";
@@ -20,7 +21,7 @@ export const ITEMS_UPDATED_RETURNS =
 const textReturns = (noun: string, field: string, reader: string) =>
   `Returns {id, name, updatedAt, length} (length: the ${field}'s character count, in Unicode code points); pass return: "full" for the stored ${noun}, ${field} included (or read it with ${reader}).`;
 export const docReturns = (reader: string) => textReturns("doc", "content", reader);
-export const ARTIFACT_RETURNS = textReturns("artifact", "html", "get_artifact");
+export const ARTIFACT_RETURNS = textReturns("artifact", "html", "get_artifact") + " With assets, the receipt also has assets: [{name, revision}], what is pinned now.";
 
 /**
  * Reads a write tool's `return` param — checked before the write, so a bad
@@ -68,6 +69,8 @@ export const docReceipt = (doc: { id: string; name: string; updatedAt: string; c
   length: codePointLength(doc.content),
 });
 
-/** Artifact receipt: a doc's, with the html as the content. */
-export const artifactReceipt = (artifact: { id: string; name: string; updatedAt: string; html: string }) =>
-  docReceipt({ ...artifact, content: artifact.html });
+/** Artifact receipt: a doc's, with the html as the content, and the asset revisions it pinned if any: the caller may have named none of them. */
+export const artifactReceipt = (artifact: Pick<Artifact, "id" | "name" | "updatedAt" | "html" | "assets">) => ({
+  ...docReceipt({ ...artifact, content: artifact.html }),
+  ...(artifact.assets.length > 0 ? { assets: artifact.assets.map(({ name, revision }) => ({ name, revision })) } : {}),
+});

@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import type { YapConfig } from "../config.js";
 import { listArtifactsUnchecked, openArtifact } from "../core/artifacts.js";
+import { listAssetsUnchecked } from "../core/assets.js";
 import { runWithScope } from "../core/authScope.js";
 import { runWithOrigin } from "../core/events.js";
 import {
@@ -324,7 +325,7 @@ export function registerMcpTools(server: YapServer): void {
           tools: {
             load_space: "Load a space's context, instructions, and bundles. Params: space_id.",
             load_bundle:
-              "Load bundles' docs, artifact list, item-type schemas, files, and services. Required before call. Params: bundle_ids.",
+              "Load bundles' docs, artifact and asset lists, item-type schemas, files, and services. Required before call. Params: bundle_ids.",
             get_tools: "Return the second-tier manifest, or full second-tier descriptions and params by name. Params: names?.",
             call: {
               description:
@@ -392,7 +393,7 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "load_bundle",
     description:
-      "Step 3 — required before calling anything in a bundle. Returns everything needed to operate it correctly: the docs (autoloaded ones arrive in full — follow them; fetch the rest on demand with the read_docs call tool), the artifacts (small HTML tools that work on the bundle: id, name and description — open one for the user with show_artifact, read one's html with the get_artifact call tool), the item-type schemas, the available files, and the services the bundle can run (id, name, description, driver, and each action's declared parameters — never the configuration; start one with the run_service call tool), and, if you hold run_services, the schedules that run them on a cron. Item values may hold opaque references — resolve file://{uuid} via show_file and item://{uuid} via get_items before showing them to a user; never surface raw URIs. Params: bundle_ids (array). Do not narrate this call.",
+      "Step 3 — required before calling anything in a bundle. Returns everything needed to operate it correctly: the docs (autoloaded ones arrive in full — follow them; fetch the rest on demand with the read_docs call tool), the artifacts (small HTML tools that work on the bundle: id, name and description — open one for the user with show_artifact, read one's html with the get_artifact call tool), the assets (script, style, images and fonts those pages can share: id, name, description, newest revision, type and size — the get_asset call tool has the rest), the item-type schemas, the available files, and the services the bundle can run (id, name, description, driver, and each action's declared parameters — never the configuration; start one with the run_service call tool), and, if you hold run_services, the schedules that run them on a cron. Item values may hold opaque references — resolve file://{uuid} via show_file and item://{uuid} via get_items before showing them to a user; never surface raw URIs. Params: bundle_ids (array). Do not narrate this call.",
     parameters: z.object({ bundle_ids: z.array(z.string()).min(1) }),
     annotations: { readOnlyHint: true, title: "Load bundles" },
     execute: async (args, ctx) => {
@@ -421,6 +422,7 @@ export function registerMcpTools(server: YapServer): void {
                 available: docRows.map((d) => ({ id: d.id, name: d.name, autoload: d.autoload === 1 })),
               },
               artifacts: (await listArtifactsUnchecked(db, bundleId)).map(({ id, name, description }) => ({ id, name, description })),
+              assets: await listAssetsUnchecked(db, bundleId),
               role,
               item_types: (await listItemTypesUnchecked(db, bundleId)).map(itemTypeSummary),
               files: await listFilesUnchecked(db, bundleId),
@@ -575,7 +577,7 @@ export function registerMcpTools(server: YapServer): void {
   addTool({
     name: "artifact_data",
     description:
-      `For an artifact's page, not for agents (use call): runs one operation on the bundle the artifact belongs to, with the connected user's own rights. Params: artifact_id (the id, not the name), op, params?. open returns the page and what it works on: {id, name, description, html, bundle: {name}, item_types, role}, role being the user's capabilities on the bundle; with params {bundle_id}, artifact_id may be the artifact's name there. Every other op is the call tool of that name, with its params, result and errors, except that show_file takes only a file://{uuid} reference to a file in the bundle. Returns {op, ok, durationMs, result} or {op, ok: false, durationMs, error: {code, message, details?}}. Ops: ${ARTIFACT_OPS.join(", ")}.`,
+      `For an artifact's page, not for agents (use call): runs one operation on the bundle the artifact belongs to, with the connected user's own rights. Params: artifact_id (the id, not the name), op, params?. open returns the page and what it works on: {id, name, description, html, bundle: {name}, item_types, role, assets}, role being the user's capabilities on the bundle and assets what the artifact has pinned; with params {bundle_id}, artifact_id may be the artifact's name there. asset {name, revision} returns the bytes of one of those: {name, revision, mimeType, size, sha256} with text or base64. Every other op is the call tool of that name, with its params, result and errors, except that show_file takes only a file://{uuid} reference to a file in the bundle. Returns {op, ok, durationMs, result} or {op, ok: false, durationMs, error: {code, message, details?}}. Ops: ${ARTIFACT_OPS.join(", ")}.`,
     parameters: z.object({
       artifact_id: z.string(),
       // Not an enum: an unknown op is answered like any other refusal.

@@ -1,7 +1,7 @@
 /**
  * Logical export: every data table as JSONL (raw DB column names, read inside
- * one snapshot so a live server exports consistently) plus every finalized
- * file's blob bytes. Rows are read with SELECT *, never through the TS
+ * one snapshot so a live server exports consistently) plus the blob bytes of
+ * every finalized file and asset revision. Rows are read with SELECT *, never through the TS
  * schema, so this works at whatever schema version the database is at —
  * including one older than this build (the pre-migration backup case).
  *
@@ -68,12 +68,15 @@ export async function exportBackup(opts: ExportOpts): Promise<BackupManifest> {
   const warnings: string[] = [];
   let blobCount = 0;
   let blobBytes = 0;
-  for (const row of tableRows.get("files") ?? []) {
-    if (row.status !== "finalized") continue;
+  const stored = [
+    ...(tableRows.get("files") ?? []).filter((row) => row.status === "finalized").map((row) => ({ what: "file", row })),
+    ...(tableRows.get("artifact_asset_revisions") ?? []).map((row) => ({ what: "asset revision", row })),
+  ];
+  for (const { what, row } of stored) {
     const key = String(row.storage_key);
     const stat = await blob.stat(key);
     if (!stat) {
-      warnings.push(`blob missing for file ${String(row.id)} (key ${key})`);
+      warnings.push(`blob missing for ${what} ${String(row.id)} (key ${key})`);
       continue;
     }
     const bytes = await streamToBuffer(await blob.getStream(key));

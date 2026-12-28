@@ -31,6 +31,7 @@ context (root)
     └── bundle       (many per space)
         ├── docs        (one or more; autoloaded binding instructions and read-on-demand docs)
         ├── artifacts   (small HTML tools that work on the bundle)
+        ├── assets      (script, style, images and fonts those tools share)
         ├── item-types  (one or more schemas; each holds many items)
         ├── files       (many static files)
         └── services    (many named, driver-backed capabilities agents can run)
@@ -583,7 +584,7 @@ not found, and comes up on the new code at its next restart.
 | `YAP_OIDC_<NAME>_PRESET` / `_EMAIL_CLAIM` / `_TRUST_EMAIL` / `_SUBJECT_CLAIM` | `generic` (`google` for Google's issuer, `yap` for Yap Login's) | How a provider's ID token is read: a preset (`generic`, `google`, `entra`, `yap`; `yap` also supplies the issuer) and per-claim overrides ([docs/oidc-login.md](docs/oidc-login.md#provider-presets)) |
 | `YAP_OIDC_GRANT_MAX_DAYS` / `YAP_OIDC_SIGNUP` / `YAP_OIDC_ALLOW` | 30 / `false` / *(empty)* | Lifetime of a grant made after a provider login; sign-up on a first login; the sign-up allowlist (addresses and `@domain`) |
 | `YAP_KEY_LOGIN` | `true` | `false` switches access-key login off for the whole instance: pages offer only the providers, no user key can be made, and user keys are refused on `/v1` and `/mcp`. Needs a provider, or startup fails ([docs/key-login.md](docs/key-login.md)) |
-| `YAP_SIDELOAD_ENABLED` | `true` | `false` turns off sideloading (the server fetching a caller-supplied URL into a bundle) for the whole instance |
+| `YAP_SIDELOAD_ENABLED` | `true` | `false` turns off sideloading (the server fetching a caller-supplied URL into a bundle) for the whole instance, for files and for artifact assets |
 | `YAP_SIDELOAD_TIMEOUT_MS` | 60000 | Wall-clock budget for one sideload: DNS, every redirect and the body |
 | `YAP_HTTP_TIMEOUT_MS` | 30000 | The http driver's per-call timeout (no automatic retries) |
 | `YAP_EGRESS_ALLOW_HOSTS` | *(empty)* | Comma list of exact host names and IP addresses that may reach private addresses through any driver's egress (the SSRF guard's exceptions). No wildcards or CIDR ranges: an entry with `*` or `/` stops startup. An allowed name stands for every address it resolves to, private and metadata addresses included, so list only names you control. The older names `YAP_HOOK_TIMEOUT_MS` and `YAP_HOOK_ALLOW_HOSTS` are still read when the new one is unset, with a warning at startup |
@@ -666,11 +667,12 @@ An archive's manifest records the version that wrote it (`yapVersion`, and
 `yap backup list` for archives on local disk; for an S3 sink the list leaves
 it out, since reading it means downloading the archive.
 
+The bytes of files and of artifact assets are both in the archive.
 Backups include the change log (see below), and a restore keeps its ids.
 
 ## Change log
 
-Every change to bundle content (items, files, docs, artifacts, item-types and their
+Every change to bundle content (items, files, docs, artifacts, assets, item-types and their
 properties, services, schedules, runs) and to bundles and spaces is written as
 one row of an append-only `events` table, in the same transaction as the
 change. An event names what changed and never its values: its `kind`, `op`
@@ -719,7 +721,8 @@ metadata and descending only into the relevant branch:
 - **`load`** → reachable spaces (id, name, description, keywords, role) +
   autoloading user docs + a lightweight second-tier tool manifest
 - **`load_space`** → the space's instructions and bundles
-- **`load_bundle`** → binding docs, the artifacts by name and description,
+- **`load_bundle`** → binding docs, the artifacts by name and description, the
+  assets their pages can share,
   item-type schemas, files, services (plus a
   legacy `hooks` projection — see [Files, services, widgets](#files-services-widgets))
   (required before calling into a bundle)
@@ -733,6 +736,8 @@ metadata and descending only into the relevant branch:
   `create_doc`, `update_doc`, `patch_doc`, `delete_doc`,
   `get_artifact`, `create_artifact`, `update_artifact`, `patch_artifact`,
   `delete_artifact`,
+  `list_assets`, `get_asset`, `read_asset`, `create_asset`, `update_asset`,
+  `sideload_asset`, `share_asset`, `import_asset`, `delete_asset`,
   `list_files`, `show_file`, `upload_request`, `upload_complete`, `sideload_file`,
   `update_file`, `delete_file`,
   `run_service`, `get_run`, `list_runs`, `create_schedule`, `update_schedule`,
@@ -810,6 +815,7 @@ therefore not secret: data belongs in the bundle's items, never in the page.
 that renders widgets. The page runs in a locked frame without network and gets
 one object, `yap`: `yap.call(op, params)` to read and write the bundle,
 `yap.dataURL(ref)` for an image to show, `yap.file(ref)` for a file's bytes and
+`yap.script`, `yap.style` and `yap.assetURL` for its assets, and
 `yap.context` for the schema, the viewer's capabilities and the theme. The guide
 to writing a page, with two examples, is [docs/artifacts.md](docs/artifacts.md);
 an agent gets it over MCP with `help {topic: "artifacts"}`. How the page is held
@@ -825,12 +831,13 @@ looked up from the artifact, never taken from the caller. The ops:
 
 | Op | Does |
 |---|---|
-| `open` | the page and what it works on: `{id, name, description, html, bundle: {name}, item_types, role}`. `role` is the user's capabilities on the bundle. With params `{bundle_id}`, `artifact_id` may be the artifact's name in that bundle. For the widget: a page cannot call it |
+| `open` | the page and what it works on: `{id, name, description, html, bundle: {name}, item_types, role, assets}`. `role` is the user's capabilities on the bundle, `assets` what the artifact has pinned: `[{name, revision, mimeType}]`. With params `{bundle_id}`, `artifact_id` may be the artifact's name in that bundle. For the widget: a page cannot call it |
+| `asset` | the bytes of one of those, with params `{name, revision}`: `{name, revision, mimeType, size, sha256}` with `text` (script and style) or `base64`. Another revision than the pinned one is `conflict`, any other asset `not_found`. For the widget: a page cannot call it |
 | `query_items`, `get_items`, `create_items`, `update_items`, `delete_items` | the bundle's items |
 | `get_doc`, `read_docs` | the bundle's docs |
 | `list_files`, `show_file` | the bundle's files; `show_file` takes only a `file://` reference to a file in this bundle, never a web address |
 
-Each op after `open` is the `call` tool of the same name, with its params,
+Each op after those two is the `call` tool of the same name, with its params,
 results and errors. The answer is `{op, ok, durationMs, result}`, or
 `{op, ok: false, durationMs, error: {code, message, details?}}`. Anything else
 (services, schema, roles, doc and file writes) is refused as an unknown op, and
@@ -842,6 +849,64 @@ its own. The tool is declared with `_meta.ui.visibility: ["app"]`, which asks
 the host to keep it from the model. That is a hint, not protection, and nothing
 in the tool rests on it: it never gives more than the user already has. Every
 other tool is declared `["model"]`, asking the host to refuse it to a widget.
+
+### Assets
+
+An **asset** is script, style, an image or a font that a bundle publishes for the
+pages of its artifacts, so that several can share one library or logo without
+holding a copy each. It has a `name`, unique in the bundle and fixed, and
+numbered **revisions**. A revision never changes: its bytes are stored apart
+from the bundle's files, also when they were taken from one, and are checked
+against a recorded size and SHA-256 on every read. Bytes that do not match are
+refused.
+
+An artifact names its assets in `assets` when it is created or changed, and pins
+the revision of each. Its page can load those and no others. A new revision moves
+no page: an edit keeps what is pinned unless `assets` says otherwise. A pinned
+revision cannot be deleted (`conflict`).
+
+| Over MCP (`call`) | REST | Needs |
+|---|---|---|
+| `list_assets` | `GET /v1/bundles/:id/assets` | any capability on the bundle |
+| `get_asset` | `GET /v1/bundles/:id/assets/:ref` | any capability |
+| `read_asset` | `GET /v1/bundles/:id/assets/:ref/revisions/:n` | any capability |
+| `create_asset` | `POST /v1/bundles/:id/assets` | `edit_bundles`; from a file also `read_files` |
+| `update_asset` | `PATCH /v1/bundles/:id/assets/:ref` | the same |
+| `sideload_asset` | `POST /v1/bundles/:id/assets/sideload` with `{"url", "name", "integrity"?, "mime_type"?, "description"?, "upgrade"?}` | `edit_bundles` |
+| `share_asset` | `PATCH /v1/bundles/:id/assets/:ref/revisions/:n` with `{"shareable"}` | `edit_bundles` |
+| `import_asset` | `POST /v1/bundles/:id/assets/import` | `edit_bundles` here, `read_files` on the source |
+| `delete_asset` | `DELETE /v1/bundles/:id/assets/:ref`, or `…/revisions/:n` | `edit_bundles` |
+
+`:ref` is the name or id. `load_bundle` and `GET /v1/bundles/:id` carry the list.
+
+- **Publishing makes the bytes readable** by everyone who can open the bundle,
+  also those without `read_files`. Script runs with the rights of whoever opens
+  a page that loads it. That is why `edit_files` alone cannot publish.
+- **A sideload** publishes a file straight from an `https` URL, under the
+  rules of [file sideloading](#files-services-widgets): the guarded egress on each
+  redirect, which must stay on `https`, the time budget, the type allowlist and
+  `YAP_SIDELOAD_ENABLED`. No file is made, and pages never load the URL. Script
+  must come with `integrity`, a digest of the exact file (`sha256-`, `sha384-` or
+  `sha512-` and base64), and nothing is published unless the bytes match it. The
+  URL is kept without its query and shown to those with `edit_bundles`.
+- **Content is checked against its type** on every publish: the signature of an
+  image or font, UTF-8 for script and style, and that they are not an HTML page.
+- **A revision is imported only if its bundle allows it.** `shareable` is off for
+  every new revision and every copy. It gives nobody access: whoever imports must
+  already be able to read files in the source, and a source out of reach is
+  answered as one that does not exist.
+- **An import is a copy**, at one revision, made on request and never updated by
+  itself. It keeps working when the source is changed, no longer shareable, out
+  of reach or deleted; those stop later imports only. `upgrade: true` adds a
+  later revision to a copy, and the artifacts are then moved to it.
+- **Where a copy came from is shown only to those who may read files in the
+  source at that moment.** Everyone else sees `imported: true`. The change log
+  does not hold it. Whoever can read the database or a backup can see its ids.
+- **Limits:** 1 MB an asset, or `YAP_MAX_FILE_SIZE_BYTES` if that is less; 20 assets
+  and 4 MB together for one artifact. `YAP_MIME_ALLOWLIST` holds for assets too.
+
+Loading them in a page, the types and an example of each step are in
+[docs/artifacts.md](docs/artifacts.md#assets).
 
 ## Items & schemas
 
@@ -927,9 +992,9 @@ connected apps) use the same four:
 
 | Role | Includes |
 |---|---|
-| **reader** | `read_items`, `read_files`: see items, files, docs and artifacts |
+| **reader** | `read_items`, `read_files`: see items, files, docs, artifacts and assets |
 | **writer** | reader, and `edit_items`, `edit_files`, `run_services`: fill the bundle, run and schedule its services |
-| **editor** | writer, and `edit_docs`, `edit_services`, `edit_bundles`, `create_bundles`: write docs and artifacts, change item types, set up services, make new bundles |
+| **editor** | writer, and `edit_docs`, `edit_services`, `edit_bundles`, `create_bundles`: write docs and artifacts, publish and import assets, change item types, set up services, make new bundles |
 | **manager** | editor, and `delete_bundles`, `manage_roles`, `manage_space` |
 
 A person is given one on a space or on a bundle, by user id or email, by

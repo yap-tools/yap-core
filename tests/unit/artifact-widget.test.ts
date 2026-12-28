@@ -15,7 +15,7 @@ type Any = any;
 const PAGE = { id: "a1", name: "Day", description: "d", html: "<h1>Page</h1>", bundle: { name: "Days" }, item_types: [], role: ["read_items"] };
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
-function openWidget(theme: string | undefined = "dark") {
+function openWidget(theme: string | undefined = "dark", page: Any = PAGE) {
   const element = (tag: string): Any => ({ tag, style: {}, attributes: {} as Any, setAttribute(k: string, v: string) { this.attributes[k] = v; }, contentWindow: tag === "iframe" ? {} : undefined });
   const root: Any = { children: [], replaceChildren(...c: Any[]) { this.children = c; } };
   const head: Any[] = [];
@@ -40,7 +40,7 @@ function openWidget(theme: string | undefined = "dark") {
       call.answer = (body: unknown) => resolve({ content: [{ type: "text", text: JSON.stringify(body) }] });
       call.reply = resolve;
       call.reject = reject;
-      if (call.args.op === "open") call.answer(call.args.artifact_id === "gone" ? { ok: false, error: { code: "not_found", message: "artifact gone not found" } } : { ok: true, result: PAGE });
+      if (call.args.op === "open") call.answer(call.args.artifact_id === "gone" ? { ok: false, error: { code: "not_found", message: "artifact gone not found" } } : { ok: true, result: page });
     });
   });
   const announceHeight = vi.fn();
@@ -83,8 +83,8 @@ function fakeChannel() {
 }
 
 /** Opens a1 and runs the frame's own script joined to the widget: what a page has as `yap`. */
-async function openPage(readOutcome: "load" | "error" | "abort" = "load") {
-  const w = openWidget();
+async function openPage(readOutcome: "load" | "error" | "abort" = "load", page: Any = PAGE) {
+  const w = openWidget(undefined, page);
   w.deliver({ artifact_id: "a1" });
   await flush();
   w.calls.length = 0;
@@ -103,9 +103,16 @@ async function openPage(readOutcome: "load" | "error" | "abort" = "load") {
   const window: Any = {};
   const observer = class { observe() {} };
   const script = /<script>([\s\S]*?)<\/script>/.exec(w.frame().srcdoc)![1]!;
-  new Function("window", "parent", "document", "innerWidth", "addEventListener", "requestAnimationFrame", "MessageChannel", "ResizeObserver", "MutationObserver", "FileReader", script)(
+  // The page's document: what is put in its head, a script "running" as it goes in.
+  const inserted: Any[] = [];
+  const listeners = new Set<Any>();
+  const document: Any = {
+    createElement: (tag: string) => ({ tag }),
+    head: { appendChild(el: Any) { inserted.push(el); if (/^throw /.test(el.textContent)) [...listeners].forEach((l) => l({ message: `Uncaught Error: ${el.textContent.slice(6)}` })); } },
+  };
+  new Function("window", "parent", "document", "innerWidth", "addEventListener", "removeEventListener", "requestAnimationFrame", "MessageChannel", "ResizeObserver", "MutationObserver", "FileReader", script)(
     window, { postMessage: (m: Any, _origin: string, [port]: Any[]) => w.post(w.frame().contentWindow, m, port) },
-    {}, 400, () => {}, () => {}, fakeChannel, observer, observer, FileReader,
+    document, 400, (type: string, l: Any) => { if (type === "error") listeners.add(l); }, (_type: string, l: Any) => listeners.delete(l), () => {}, fakeChannel, observer, observer, FileReader,
   );
   /** Answers the newest call for a file; without bytes, the fetch of them fails. */
   const serveFile = async (bytes: Uint8Array | null, mime_type?: string) => {
@@ -113,7 +120,7 @@ async function openPage(readOutcome: "load" | "error" | "abort" = "load") {
     await flush();
     w.calls.at(-1)!.answer({ ok: true, result: { url: "https://files.example/x", mime_type } });
   };
-  return { ...w, yap: window.yap, FileReader, reads, serveFile };
+  return { ...w, yap: window.yap, FileReader, reads, serveFile, inserted, raise: (message: string) => [...listeners].forEach((l) => l({ message })) };
 }
 
 beforeEach(() => void vi.useFakeTimers());
@@ -377,5 +384,77 @@ describe("artifact page: files", () => {
     await p.serveFile(PNG, "image/png");
     expect(await url).toBe(`data:image/png;base64,${PNG.toString("base64")}`);
     expect(await run({ dataURL: async (ref: string) => `own ${ref}` })).toBe("own f1");
+  });
+});
+
+describe("artifact page: assets", () => {
+  const asset = (name: string, mimeType: string, body: Any = {}) => ({ name, revision: 3, mimeType, ...body });
+  const page = { ...PAGE, assets: [asset("lib.js", "text/javascript"), asset("base.css", "text/css"), asset("dot.png", "image/png"), asset("face.woff2", "font/woff2")] };
+  const open = () => openPage("load", page);
+  /** Answers the calls waiting for `name`. */
+  const give = async (p: Any, body: Any) => {
+    await flush();
+    p.calls.at(-1)!.answer(body.error ? { ok: false, ...body } : { ok: true, result: body });
+    await flush();
+  };
+
+  it("runs a script once, inline, however often it is asked for, from one call for the pinned revision", async () => {
+    const p = await open();
+    const both = Promise.all([p.yap.script("lib.js"), p.yap.script("lib.js")]);
+    await give(p, asset("lib.js", "text/javascript", { text: "answer = 1 // </script>" }));
+    await both;
+    await p.yap.script("lib.js");
+    expect(p.inserted).toEqual([{ tag: "script", textContent: "answer = 1 // </script>" }]);
+    expect(p.calls.map((c: Any) => c.args)).toEqual([{ artifact_id: "a1", op: "asset", params: { name: "lib.js", revision: 3 } }]);
+    expect(p.fetch).not.toHaveBeenCalled();
+  });
+
+  it("puts a style in once, and gives images and fonts as data addresses", async () => {
+    const p = await open();
+    const style = p.yap.style("base.css");
+    await give(p, asset("base.css", "text/css", { text: "p{}" }));
+    await style;
+    await p.yap.style("base.css");
+    expect(p.inserted).toEqual([{ tag: "style", textContent: "p{}" }]);
+    for (const [name, type] of [["dot.png", "image/png"], ["face.woff2", "font/woff2"]] as const) {
+      const url = p.yap.assetURL(name);
+      await give(p, asset(name, type, { base64: "QUJD" }));
+      expect(await url).toBe(`data:${type};base64,QUJD`);
+      expect(await p.yap.assetURL(name)).toBe(await url);
+    }
+    expect(p.calls).toHaveLength(3);
+    expect(p.fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a name the artifact did not declare without asking, and an asset of the wrong kind", async () => {
+    const p = await open();
+    for (const name of ["other.js", "__proto__", "constructor", undefined]) {
+      await expect(p.yap.script(name), String(name)).rejects.toMatchObject({ name: "YapError", code: "not_found" });
+    }
+    for (const op of ["asset", "open"]) await expect(p.yap.call(op, { name: "lib.js", revision: 3 })).rejects.toMatchObject({ code: "invalid_request" });
+    expect(p.calls).toHaveLength(0);
+    const wrong = expect(p.yap.script("dot.png")).rejects.toMatchObject({ code: "invalid_request", message: expect.stringContaining("yap.assetURL") });
+    await give(p, asset("dot.png", "image/png", { base64: "QUJD" }));
+    await wrong;
+    expect(p.inserted).toEqual([]);
+    // The older page, saved without assets.
+    await expect((await openPage()).yap.style("base.css")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("can try a failed load again, but never runs a script that failed a second time", async () => {
+    const p = await open();
+    const lost = expect(p.yap.script("lib.js")).rejects.toMatchObject({ code: "internal", message: "damaged" });
+    await give(p, { error: { code: "internal", message: "damaged" } });
+    await lost;
+    const threw = expect(p.yap.script("lib.js")).rejects.toMatchObject({ code: "script_failed", message: "asset lib.js: Error: no" });
+    await give(p, asset("lib.js", "text/javascript", { text: "throw no" }));
+    await threw;
+    await expect(p.yap.script("lib.js")).rejects.toMatchObject({ code: "script_failed" });
+    expect(p.inserted).toHaveLength(1);
+    // Told to the page, not above it; errors after it are shown again.
+    expect(p.text()).toBe("");
+    p.raise("later");
+    await flush();
+    expect(p.text()).toBe("The page has an error: later");
   });
 });
