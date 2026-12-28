@@ -1,6 +1,6 @@
 /**
  * The change log: an append-only `events` table with one row per change to
- * bundle content (items, files, docs, item-types, services, schedules, runs)
+ * bundle content (items, files, docs, artifacts, item-types, services, schedules, runs)
  * and to the bundles and spaces that hold it. A client that wants to react to
  * changes reads it with a cursor instead of polling every list.
  *
@@ -54,7 +54,7 @@ import { and, asc, getTableColumns, inArray, lte, max, min, or, sql, type SQL } 
 import type { Db, DbClient } from "../db/index.js";
 import { nowIso } from "./util.js";
 
-export const EVENT_KINDS = ["item", "file", "doc", "item_type", "service", "schedule", "run", "bundle", "space"] as const;
+export const EVENT_KINDS = ["item", "file", "doc", "artifact", "item_type", "service", "schedule", "run", "bundle", "space"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 export type EventOp = "create" | "update" | "delete" | "status";
 /** Where a change came from. The CLI talks to the server over HTTP, so it arrives as `rest`. */

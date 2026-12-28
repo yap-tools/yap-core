@@ -457,6 +457,72 @@ describe("bridge: spec-compliant handshake", () => {
   });
 });
 
+describe("bridge: only the host is listened to", () => {
+  // Run the page's real script (the bridge, with the widget's own render cut
+  // out) against a minimal window, and deliver messages from a chosen source.
+  type Win = Record<string, any>;
+  function openBridge(standalone = false) {
+    const html = widgetHtml("media-card", "client");
+    const script = /<script>\n(\(function \(\) \{.*?)<\/script>/s.exec(html)![1]!.replace(WIDGETS["media-card"]!.render, () => "");
+    const sent: any[] = [];
+    const listeners: ((e: { source: unknown; data: unknown }) => void)[] = [];
+    const win: Win = {
+      addEventListener: (type: string, cb: (typeof listeners)[number]) => { if (type === "message") listeners.push(cb); },
+      postMessage: (m: unknown) => sent.push(m),
+    };
+    const host: Win = standalone ? win : { postMessage: (m: unknown) => sent.push(m) };
+    win.parent = host;
+    const doc = { documentElement: { getAttribute: () => "client", scrollWidth: 0, scrollHeight: 0 } };
+    new Function("window", "document", "parent", "requestAnimationFrame", script)(win, doc, host, () => {});
+    const deliver = (source: unknown, data: object) => listeners.forEach((l) => l({ source, data: { jsonrpc: "2.0", ...data } }));
+    return { win, host, sent, deliver };
+  }
+  const toolResult = (a: string) => ({ method: "ui/notifications/tool-result", params: { structuredContent: { a } } });
+
+  it("a forged reply from another window does not settle a pending request", async () => {
+    const { win, host, sent, deliver } = openBridge();
+    const reply = win.request("ui/open-link", {});
+    const { id } = sent.at(-1);
+    deliver({}, { id, result: "forged" });
+    deliver({}, { id, error: { message: "forged" } });
+    deliver(null, { id, result: "forged" });
+    deliver(win, { id, result: "forged" });
+    deliver(host, { id, result: "real" });
+    await expect(reply).resolves.toBe("real");
+  });
+
+  it("forged data from another window does not reach the widget; the host's does", () => {
+    const { win, host, deliver } = openBridge();
+    const got: unknown[] = [];
+    win.onData((d: unknown) => got.push(d));
+    const messages = [
+      toolResult("x"),
+      { method: "ui/notifications/tool-input", params: { arguments: { widget: "media-card", params: { a: "x" } } } },
+      { method: "ui/render-data", params: { data: { a: "x" } } },
+    ];
+    for (const m of messages) deliver({}, m);
+    expect(got).toEqual([]);
+    for (const m of messages) deliver(host, m);
+    expect(got).toEqual([{ a: "x" }, { widget: "ui://yap/media-card", params: { a: "x" } }, { a: "x" }]);
+  });
+
+  it("a page that is its own parent still hears itself", () => {
+    const { win, deliver } = openBridge(true);
+    const got: unknown[] = [];
+    win.onData((d: unknown) => got.push(d));
+    deliver({}, toolResult("forged"));
+    deliver(win, toolResult("own"));
+    expect(got).toEqual([{ a: "own" }]);
+  });
+
+  it("the bridge holds the only message listener, so no widget listens unchecked", () => {
+    for (const [name, def] of Object.entries(WIDGETS)) {
+      expect(def.render, name).not.toMatch(/addEventListener\(\s*["']message["']|\bonmessage\b/);
+      expect(widgetHtml(name, "client").match(/addEventListener\("message"/g), name).toHaveLength(1);
+    }
+  });
+});
+
 describe("widget recovery mounts in place (no nested iframe)", () => {
   it("the shell never spawns a nested iframe (strict hosts block frame-src)", () => {
     const shell = widgetHtml("shell", "client");

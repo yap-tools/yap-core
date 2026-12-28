@@ -20,6 +20,7 @@ The code lives in `src/core/events.ts`.
 | `item` | `create`, `update`, `delete` | creating, updating and deleting items, one event per item (a batch of 50 writes 50 events); a driver's write-back |
 | `file` | `create`, `update`, `delete` | a file becoming usable (a direct write, a sideload, or an upload when it is completed), a rename, a delete |
 | `doc` | `create`, `update`, `delete` | creating, updating, patching and deleting a bundle doc |
+| `artifact` | `create`, `update`, `delete` | creating, updating, patching and deleting an artifact; an update names `name`, `description` or `html` |
 | `item_type` | `create`, `update`, `delete` | creating, renaming and deleting an item-type; adding, changing or deleting one of its properties (an `update` of the item-type) |
 | `service` | `create`, `update`, `delete` | authoring a service; approving it (`fields: ["approved"]`); entering its secrets through a secret form (`fields: ["secrets"]`) |
 | `schedule` | `create`, `update`, `delete` | authoring a schedule; the scheduler's own bookkeeping when it fires, skips or disables one |
@@ -50,7 +51,7 @@ The code lives in `src/core/events.ts`.
   they can have gaps (a write that rolled back took an id and gave it up).
 - `at` is when the change was written (ISO-8601, UTC).
 - `spaceId` is always set. `bundleId` is null for a `space` event.
-- `entityId` is the id of what changed: the item, file, doc, item-type,
+- `entityId` is the id of what changed: the item, file, doc, artifact, item-type,
   service, schedule, run, bundle or space.
 - `itemTypeId` is set on `item` events only.
 - `fields` is set on `update` events: the names of the fields that changed, or
@@ -76,7 +77,7 @@ not see, provided it is filtered by what the reader can reach.
 Deleting a bundle, a space or an item-type deletes everything under it through
 the database's foreign keys. The log records **one event, for the parent**
 (`kind: "bundle" | "space" | "item_type"`, `op: "delete"`), and nothing for
-each item, file, doc, service, schedule or run that went with it. A client that
+each item, file, doc, artifact, service, schedule or run that went with it. A client that
 receives one must drop everything it holds under that bundle, space or
 item-type.
 

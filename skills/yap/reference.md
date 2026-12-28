@@ -25,6 +25,21 @@ Space and bundle reads (`GET /v1/spaces`, `GET /v1/spaces/:id`, `GET /v1/spaces/
 | `GET/POST /v1/user-docs` | create: `{"name", "content"?, "autoload"?}` |
 | `GET/PATCH/DELETE /v1/user-docs/:id` | PATCH: `{"name"?, "content"?, "autoload"?}` or `{"edits": [EditOp, ...]}` |
 
+### Artifacts
+| Method & path | Body |
+|---|---|
+| `GET /v1/bundles/:id/artifacts` | list, without the HTML: `{id, name, description, createdAt, updatedAt}`; `GET /v1/bundles/:id` carries the same list as `artifacts` |
+| `POST /v1/bundles/:id/artifacts` | create: `{"name", "description", "html"}`, all required |
+| `GET/PATCH/DELETE /v1/bundles/:id/artifacts/:artifactRef` | read (HTML included), update (`{"name"?, "description"?, "html"?}`), or delete by id or name; PATCH takes `{"edits": [EditOp, ...]}` alone instead, for surgical edits to the HTML |
+
+An artifact is a small HTML tool that works on its bundle: one self-contained page, stored as given. `name` is unique in the bundle; `description` may not be empty. Reading needs any capability on the bundle; creating, changing and deleting need `edit_bundles`. The HTML may be 1 MB (1,048,576 bytes as UTF-8) at most, after a patch too; over it is `413` `payload_too_large` and nothing changes. It is not secret: data belongs in items, never in the page. MCP (via `call`): `get_artifact {id}`, `create_artifact {name, description, html}`, `update_artifact {id, name?, description?, html?}`, `patch_artifact {id, edits}`, `delete_artifact {id}`, where `id` is the name or id; `load_bundle` lists each artifact's id, name and description.
+
+**Showing one.** First-tier MCP tool `show_artifact {space_id, bundle_id, artifact}` (name or id) opens the page for the user as a widget in the chat. The result holds ids, name and description, never the HTML. On a host without widgets it only says what the artifact is: tell the user it needs one that shows widgets. No REST version.
+
+**Writing a page.** Read the guide first: MCP `help {topic: "artifacts"}` (`docs/artifacts.md`) has the rules, what each call returns, what to do when one is refused, and two examples. In short: the page gets one object, `yap`. `await yap.call(op, params)` runs an op below (not `open`) and rejects with an error carrying `code` and `message`; `await yap.file(id)` gives a file of the bundle as a `Blob` (id or `file://` reference; show it with `URL.createObjectURL`); `yap.context` is `{name, description, bundle: {name}, item_types, role, theme}`, `theme` being `light` or `dark`. Script and style inline, images and fonts from `data:` or `blob:`; no network, browser storage, outside scripts or fonts, form submits, `alert` or `confirm`. The frame follows the page's height. At most 20 calls at once and 120 a minute, files included, then `too_many_requests`. An uncaught error shows as a line above the page; work inside `async` functions, since WebKit hides the text of other errors. A page can still send data out in ways browsers do not close (WebRTC), so keep artifacts to bundles where everyone holding `edit_bundles` is trusted. How the page is held: `docs/artifact-frame.md`.
+
+**What a page can do.** Behind `yap` is one first-tier MCP tool, `artifact_data {artifact_id, op, params?}`, meant for the page and not for agents (use `call`). `artifact_id` is the id, not the name; the bundle is always the artifact's own. Ops: `open` (for the widget; takes `{bundle_id}` to accept the artifact's name; → `{id, name, description, html, bundle: {name}, item_types, role}`, `role` being the viewer's capabilities on the bundle), `query_items`, `get_items`, `create_items`, `update_items`, `delete_items`, `get_doc`, `read_docs`, `list_files`, `show_file`. Each op after `open` takes the params and gives the results and errors of the `call` tool of that name, except that `show_file` takes only a `file://` reference to a file in the bundle. Answers `{op, ok, durationMs, result}` or `{op, ok: false, durationMs, error: {code, message, details?}}`. Any other op is `invalid_request`; an artifact out of reach is `not_found`. It runs with the viewer's role and their connection's scope, so design a page to cope with a viewer who may not read or edit items. No REST version.
+
 ### Item-types & properties
 | Method & path | Body |
 |---|---|
@@ -56,7 +71,7 @@ Schemas are freely mutable (EAV): renames touch no values, removals drop values,
 | `PATCH /v1/items/:id` | `{"set"?: {"prop": value}, "edits"?: {"textProp": [EditOp, ...]}}` — at least one required; `set` replaces values, `edits` applies surgical ops to text properties |
 | `DELETE /v1/items/:id` | |
 
-**EditOp** — surgical edit operations (used in `edits` on doc and item PATCH endpoints, and in the MCP `patch_doc` / `patch_user_doc` / `update_items` tools):
+**EditOp** — surgical edit operations (used in `edits` on doc, artifact and item PATCH endpoints, and in the MCP `patch_doc` / `patch_artifact` / `patch_user_doc` / `update_items` tools):
 
 | `op` | Required fields | Notes |
 |---|---|---|
@@ -71,7 +86,7 @@ Each op takes exactly the fields in its row (plus `op`). The whole array is chec
 
 **MCP-only doc tools** (via `call`): `get_doc {id}` — read a single bundle doc by name or id. `patch_doc {id, edits}` — surgical edits on a bundle doc. First-tier: `get_user_doc {id}`, `patch_user_doc {id, edits}`.
 
-**MCP write receipts.** Over MCP a successful write answers with a short receipt, not the stored record: `create_items` → `{created: [{id, createdAt}]}` (input order), `update_items` → `{updated: [{id, updatedAt}]}`, and `create_doc` / `update_doc` / `patch_doc` / `create_user_doc` / `update_user_doc` / `patch_user_doc` → `{id, name, updatedAt, length}` (`length` is the content's character count). Pass `return: "full"` to get the stored record instead, exactly as REST returns it (`return: "ref"` is the default; any other value is a refused `invalid_request` and writes nothing), or read it afterwards with `get_items` / `get_doc` / `get_user_doc`. REST writes always return the full record.
+**MCP write receipts.** Over MCP a successful write answers with a short receipt, not the stored record: `create_items` → `{created: [{id, createdAt}]}` (input order), `update_items` → `{updated: [{id, updatedAt}]}`, and `create_doc` / `update_doc` / `patch_doc` / `create_user_doc` / `update_user_doc` / `patch_user_doc` / `create_artifact` / `update_artifact` / `patch_artifact` → `{id, name, updatedAt, length}` (`length` is the character count of the content or HTML). Pass `return: "full"` to get the stored record instead, exactly as REST returns it (`return: "ref"` is the default; any other value is a refused `invalid_request` and writes nothing), or read it afterwards with `get_items` / `get_doc` / `get_artifact` / `get_user_doc`. REST writes always return the full record.
 
 Query parameters: `itemType` (required unless `ids=`; use the exact name from the item-types listing), `filters` (URL-encoded JSON array), `sort=<property>`, `direction=asc|desc`, `cursor`, `limit`.
 

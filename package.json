@@ -30,6 +30,7 @@
   "files": [
     "dist",
     "drizzle",
+    "docs/artifacts.md",
     ".env.example"
   ],
   "scripts": {

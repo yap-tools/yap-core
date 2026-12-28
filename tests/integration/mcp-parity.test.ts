@@ -38,6 +38,17 @@ describe("capability coverage (drift guard)", () => {
     expect(tool!.params!.name!.required).toBe(true);
   });
 
+  it("artifacts: written under edit_bundles, read with any access to the bundle", () => {
+    for (const name of ["create_artifact", "update_artifact", "patch_artifact", "delete_artifact"]) {
+      expect(secondTier[name]?.capability, name).toBe("edit_bundles");
+    }
+    expect(secondTier.get_artifact!.capability).toBe(secondTier.get_doc!.capability);
+    // The html is readable by everyone on the bundle, so whoever writes it is told.
+    for (const name of ["create_artifact", "update_artifact", "patch_artifact"]) {
+      expect(secondTier[name]!.description, name).toContain("Data belongs in the bundle's items");
+    }
+  });
+
   it("run_services is reachable through the run family, with fire_hook only as an alias", () => {
     for (const name of ["run_service", "get_run", "list_runs"]) {
       expect(secondTier[name], `${name} should be in the second-tier catalog`).toBeTruthy();
@@ -111,6 +122,7 @@ describeEachAdapter("MCP management parity", (adapter) => {
       const writes = [
         { tool: "create_items", params: { item_type: "note", items: [{ title: "no" }] } },
         { tool: "create_doc", params: { name: "no" } },
+        { tool: "create_artifact", params: { name: "no", description: "no", html: "no" } },
         { tool: "update_bundle", params: { name: "no" } },
         { tool: "create_service", params: { name: "no", settings: { url: "https://example.com/x", method: "GET" } } },
         { tool: "grant_role", params: { user_id: bobId, capabilities: ["read_items"], effect: "allow" } },

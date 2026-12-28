@@ -7,9 +7,10 @@
  *
  * The host bridge abstracts the render target: in-client, data arrives via
  * postMessage JSON-RPC after the iframe loads and events flow back the same
- * way; origin-hosted, data is embedded at serve time (window.__YAP_DATA__)
- * and there is no event channel — effects land directly in the system and
- * the agent observes the state change.
+ * way; messages from any window but the parent are ignored. Origin-hosted,
+ * data is embedded at serve time (window.__YAP_DATA__) and there is no event
+ * channel — effects land directly in the system and the agent observes the
+ * state change.
  */
 
 export const UI_SCHEME_PREFIX = "ui://yap/";
@@ -318,6 +319,10 @@ const BRIDGE_JS = `
     });
   }
   window.addEventListener("message", function (e) {
+    // Only the host speaks to the bridge. Any other window (a frame inside the
+    // widget, say) could forge a reply, since request ids are sequential, or a
+    // tool result. A standalone page is its own parent.
+    if (e.source !== window.parent) return;
     var m = e.data;
     if (!m || m.jsonrpc !== "2.0") return;
     if (m.id !== undefined && pending[m.id]) {
@@ -326,6 +331,8 @@ const BRIDGE_JS = `
       if (m.error) p.reject(m.error); else p.resolve(m.result);
       return;
     }
+    // For a widget that needs more of what the host says than its data.
+    if (m.method && window.__yapOnHost) window.__yapOnHost(m.method, m.params);
     // Internal channel: the shell pushes a nested widget's data this way.
     if (m.method === "ui/render-data" || m.method === "ui/notifications/render-data") {
       var d = (m.params && m.params.data) || m.params || {};
@@ -380,7 +387,10 @@ const BRIDGE_JS = `
       appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
       protocolVersion: "2026-01-26",
     })
-      .then(function () { send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }); })
+      .then(function (r) {
+        window.__yapHostContext = r && r.hostContext;
+        send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+      })
       .catch(function () {});
     send({ jsonrpc: "2.0", method: "ui/ready" });
   }
@@ -1100,7 +1110,7 @@ export const WIDGETS: Record<string, WidgetDef> = {
   },
 };
 
-function escapeForInlineJson(json: string): string {
+export function escapeForInlineJson(json: string): string {
   return json.replace(/</g, "\\u003c");
 }
 
@@ -1115,11 +1125,16 @@ const clientHtmlCache = new Map<string, string>();
  * embedded at serve time and there is no event channel.
  */
 export function widgetHtml(name: string, mode: "client" | "origin", data?: unknown, baseUrl?: string): string {
-  const cacheKey = `${name}\n${baseUrl ?? ""}`;
-  const cached = mode === "client" ? clientHtmlCache.get(cacheKey) : undefined;
-  if (cached) return cached;
   const def = WIDGETS[name];
   if (!def) throw new Error(`unknown widget ${name}`);
+  return renderWidget(def, mode, data, baseUrl);
+}
+
+/** widgetHtml for a definition in hand, registered in WIDGETS or not. */
+export function renderWidget(def: WidgetDef, mode: "client" | "origin", data?: unknown, baseUrl?: string): string {
+  const cacheKey = `${def.name}\n${baseUrl ?? ""}`;
+  const cached = mode === "client" ? clientHtmlCache.get(cacheKey) : undefined;
+  if (cached) return cached;
   // The instance this page was served by, baked in by the server. A widget
   // that sends a person's input (a secret, an access key) or shows what they
   // approve talks to this and nothing else, never to a URL in its data: in a

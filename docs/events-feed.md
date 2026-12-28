@@ -29,7 +29,7 @@ Last-Event-ID: <cursor>
 |---|---|
 | `space` | A space to follow: every event in it, its own and each of its bundles'. Repeat it for several. |
 | `bundle` | A bundle to follow. Repeat it for several. At least one `space` or `bundle`, at most 100 together. |
-| `kinds` | Comma list of event kinds to keep (`item`, `file`, `doc`, `item_type`, `service`, `schedule`, `run`, `bundle`, `space`). All kinds when left out. |
+| `kinds` | Comma list of event kinds to keep (`item`, `file`, `doc`, `artifact`, `item_type`, `service`, `schedule`, `run`, `bundle`, `space`). All kinds when left out. |
 | `after` | The cursor: the id of the last event the client has. Events after it are replayed first. |
 | `Last-Event-ID` header | The same cursor; wins over `after`. A reconnecting SSE client sends it. |
 | `wait` | Long-poll only: how long to wait for an event, in ms (at most 25000; default 0). |
@@ -84,7 +84,7 @@ capability its kind needs:
 | `item` | `read_items` |
 | `file` | `read_files` |
 | `run` | `run_services` (what `get_run` needs) |
-| `doc`, `item_type`, `service`, `schedule`, `bundle` | any capability on the bundle |
+| `doc`, `artifact`, `item_type`, `service`, `schedule`, `bundle` | any capability on the bundle |
 | `space` | any capability on the space itself |
 
 The capabilities are the caller's effective ones, so an OAuth token's role and

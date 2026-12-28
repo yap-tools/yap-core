@@ -3,7 +3,7 @@
  * short receipt (ids and timestamps) instead of the stored record: the caller
  * just sent the values, so echoing them back only spends tokens. A caller that
  * wants the stored record passes `return: "full"`, or reads it afterwards with
- * get_items / get_doc / get_user_doc.
+ * get_items / get_doc / get_artifact / get_user_doc.
  *
  * This is the MCP transport's choice only. The core keeps returning full
  * records, and REST and the service drivers pass them through unchanged.
@@ -17,8 +17,10 @@ export const ITEMS_CREATED_RETURNS =
   'Returns {created: [{id, createdAt}]}, one per item in input order; pass return: "full" for the stored items instead (or read them with get_items).';
 export const ITEMS_UPDATED_RETURNS =
   'Returns {updated: [{id, updatedAt}]}; pass return: "full" for the stored items instead (or read them with get_items).';
-export const docReturns = (reader: string) =>
-  `Returns {id, name, updatedAt, length} (length: the content's character count, in Unicode code points); pass return: "full" for the stored doc, content included (or read it with ${reader}).`;
+const textReturns = (noun: string, field: string, reader: string) =>
+  `Returns {id, name, updatedAt, length} (length: the ${field}'s character count, in Unicode code points); pass return: "full" for the stored ${noun}, ${field} included (or read it with ${reader}).`;
+export const docReturns = (reader: string) => textReturns("doc", "content", reader);
+export const ARTIFACT_RETURNS = textReturns("artifact", "html", "get_artifact");
 
 /**
  * Reads a write tool's `return` param — checked before the write, so a bad
@@ -65,3 +67,7 @@ export const docReceipt = (doc: { id: string; name: string; updatedAt: string; c
   updatedAt: doc.updatedAt,
   length: codePointLength(doc.content),
 });
+
+/** Artifact receipt: a doc's, with the html as the content. */
+export const artifactReceipt = (artifact: { id: string; name: string; updatedAt: string; html: string }) =>
+  docReceipt({ ...artifact, content: artifact.html });

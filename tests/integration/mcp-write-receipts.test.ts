@@ -1,6 +1,6 @@
 /**
  * MCP write receipts: create_items, update_items, create_doc, update_doc,
- * patch_doc and the user-doc writes answer with a short receipt by default,
+ * patch_doc, the artifact writes and the user-doc writes answer with a short receipt by default,
  * the stored record with return: "full", and refuse any other return value
  * without writing. REST keeps answering with the full record.
  */
@@ -122,6 +122,26 @@ describeEachAdapter("MCP write receipts", (adapter) => {
     });
   });
 
+  describe("artifacts", () => {
+    it("create, update and patch return {id, name, updatedAt, length}, length counting the html", async () => {
+      const created = await one("create_artifact", { name: "board", description: "d", html: "<p>😀" });
+      expect(created.result).toEqual({ id: expect.any(String), name: "board", updatedAt: ISO, length: 4 });
+      const id = created.result.id;
+      expect((await one("update_artifact", { id, name: "day" })).result).toEqual({ id, name: "day", updatedAt: ISO, length: 4 });
+      const patched = await one("patch_artifact", { id, edits: [{ op: "append", content: "!" }] });
+      expect(patched.result).toEqual({ id, name: "day", updatedAt: ISO, length: 5 });
+    });
+
+    it("return: \"full\" returns the stored artifact", async () => {
+      const created = await one("create_artifact", { name: "full", description: "d", html: "a", return: "full" });
+      expect(created.result).toEqual({ id: expect.any(String), name: "full", description: "d", html: "a", createdAt: ISO, updatedAt: ISO });
+      const id = created.result.id;
+      expect((await one("update_artifact", { id, description: "e", return: "full" })).result).toMatchObject({ id, description: "e", html: "a" });
+      const patched = await one("patch_artifact", { id, edits: [{ op: "append", content: "b" }], return: "full" });
+      expect(patched.result).toMatchObject({ id, html: "ab" });
+    });
+  });
+
   describe("user docs", () => {
     it("create, update and patch return the doc receipt by default", async () => {
       const created = await mcp.call("create_user_doc", { name: "prefs", content: "abc" });
@@ -149,6 +169,7 @@ describeEachAdapter("MCP write receipts", (adapter) => {
     it("is refused by every call write, naming the two values, and nothing is written", async () => {
       const id = (await one("create_items", { item_type: "task", items: [{ title: "F", log: "keep" }] })).result.created[0].id;
       const docId = (await one("create_doc", { name: "keep", content: "keep" })).result.id;
+      const artifactId = (await one("create_artifact", { name: "keep", description: "d", html: "keep" })).result.id;
       for (const value of BAD) {
         for (const [tool, params] of [
           ["create_items", { item_type: "task", items: [{ title: "never" }] }],
@@ -156,6 +177,9 @@ describeEachAdapter("MCP write receipts", (adapter) => {
           ["create_doc", { name: `never-${String(value)}` }],
           ["update_doc", { id: docId, content: "changed" }],
           ["patch_doc", { id: docId, edits: [{ op: "append", content: "changed" }] }],
+          ["create_artifact", { name: `never-${String(value)}`, description: "d", html: "h" }],
+          ["update_artifact", { id: artifactId, html: "changed" }],
+          ["patch_artifact", { id: artifactId, edits: [{ op: "append", content: "changed" }] }],
         ] as const) {
           const r = await one(tool, { ...params, return: value });
           expect(r.ok, `${tool} ${JSON.stringify(value)}`).toBe(false);
@@ -167,6 +191,8 @@ describeEachAdapter("MCP write receipts", (adapter) => {
       expect(titles).not.toContain("never");
       expect((await one("get_items", { ids: [id] })).result[0].values.log).toBe("keep");
       expect((await one("get_doc", { id: docId })).result.content).toBe("keep");
+      expect((await one("get_artifact", { id: artifactId })).result.html).toBe("keep");
+      expect((await alice.get(`/v1/bundles/${bundleId}/artifacts`)).body.data.some((a: any) => a.name.startsWith("never"))).toBe(false);
       expect((await one("read_docs", {})).result.data.some((d: any) => d.name.startsWith("never"))).toBe(false);
     });
 

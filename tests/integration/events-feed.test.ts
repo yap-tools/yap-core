@@ -154,7 +154,7 @@ describe("capabilitiesAllow", () => {
     expect(capabilitiesAllow("item", docsOnly)).toBe(false);
     expect(capabilitiesAllow("file", docsOnly)).toBe(false);
     expect(capabilitiesAllow("run", docsOnly)).toBe(false);
-    for (const kind of ["doc", "item_type", "service", "schedule", "bundle", "space"] as const) {
+    for (const kind of ["doc", "artifact", "item_type", "service", "schedule", "bundle", "space"] as const) {
       expect(capabilitiesAllow(kind, docsOnly)).toBe(true);
       expect(capabilitiesAllow(kind, new Set())).toBe(false);
     }

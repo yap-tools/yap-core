@@ -39,6 +39,7 @@ import {
   tooLarge,
   unsupportedMediaType,
 } from "./errors.js";
+import { FILE_REF_PREFIX } from "./fileRefs.js";
 import type { Resolver } from "./ssrf.js";
 import { newId, nowIso } from "./util.js";
 
@@ -740,8 +741,8 @@ export interface ShowFileResult {
  * location is never exposed.
  */
 export async function showFile(env: FileEnv, userId: string, ref: string): Promise<ShowFileResult> {
-  if (ref.startsWith("file://")) {
-    const fileId = ref.slice("file://".length);
+  if (ref.startsWith(FILE_REF_PREFIX)) {
+    const fileId = ref.slice(FILE_REF_PREFIX.length);
     const minted = await mintDownloadLink(env, userId, fileId);
     const download = await mintDownloadLink(env, userId, fileId, { download: true });
     const viewToken = signToken(
@@ -764,6 +765,25 @@ export async function showFile(env: FileEnv, userId: string, ref: string): Promi
     return { kind: "file", url: ref };
   }
   throw invalid(`show_file expects a file://{uuid} reference or an http(s) URL, got ${JSON.stringify(ref)}`);
+}
+
+/**
+ * show_file held to one bundle, for a caller that may only see that bundle: a
+ * direct URL is refused, and a file of another bundle is not found even when
+ * the user could read it there. Everything else is showFile's to decide.
+ */
+export async function showBundleFile(
+  env: FileEnv,
+  userId: string,
+  bundleId: string,
+  ref: unknown,
+): Promise<ShowFileResult> {
+  if (typeof ref !== "string" || !ref.startsWith(FILE_REF_PREFIX)) {
+    throw invalid(`show_file expects a file://{uuid} reference to a file in this bundle, got ${JSON.stringify(ref)}`);
+  }
+  const fileId = ref.slice(FILE_REF_PREFIX.length);
+  if ((await getFileRow(env.db, fileId)).bundleId !== bundleId) throw notFound("file", fileId);
+  return showFile(env, userId, ref);
 }
 
 /** Data builders for origin-hosted widget pages (token-authorized; the
