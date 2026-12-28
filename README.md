@@ -583,6 +583,7 @@ not found, and comes up on the new code at its next restart.
 | `YAP_OIDC_<NAME>_PRESET` / `_EMAIL_CLAIM` / `_TRUST_EMAIL` / `_SUBJECT_CLAIM` | `generic` (`google` for Google's issuer, `yap` for Yap Login's) | How a provider's ID token is read: a preset (`generic`, `google`, `entra`, `yap`; `yap` also supplies the issuer) and per-claim overrides ([docs/oidc-login.md](docs/oidc-login.md#provider-presets)) |
 | `YAP_OIDC_GRANT_MAX_DAYS` / `YAP_OIDC_SIGNUP` / `YAP_OIDC_ALLOW` | 30 / `false` / *(empty)* | Lifetime of a grant made after a provider login; sign-up on a first login; the sign-up allowlist (addresses and `@domain`) |
 | `YAP_KEY_LOGIN` | `true` | `false` switches access-key login off for the whole instance: pages offer only the providers, no user key can be made, and user keys are refused on `/v1` and `/mcp`. Needs a provider, or startup fails ([docs/key-login.md](docs/key-login.md)) |
+| `YAP_MCP_LEGACY_ONLY` | `false` | `true` makes `/mcp` serve only the protocol revisions before 2026-07-28, for when a client has trouble with the new one (see [Protocol revisions](#protocol-revisions)) |
 | `YAP_SIDELOAD_ENABLED` | `true` | `false` turns off sideloading (the server fetching a caller-supplied URL into a bundle) for the whole instance |
 | `YAP_SIDELOAD_TIMEOUT_MS` | 60000 | Wall-clock budget for one sideload: DNS, every redirect and the body |
 | `YAP_HTTP_TIMEOUT_MS` | 30000 | The http driver's per-call timeout (no automatic retries) |
@@ -785,6 +786,24 @@ REST-only is the **operator/account actions** that aren't role capabilities
 (user provisioning via the sysadmin key, and access-key management), and
 authoring a service on a driver without a config schema. The REST API under
 `/v1` also remains the full management plane.
+
+### Protocol revisions
+
+`/mcp` speaks MCP 2026-07-28 and the revisions before it: 2025-11-25,
+2025-06-18, 2025-03-26, 2024-11-05 and 2024-10-07. The client picks one when it
+connects, and the tools, widgets and instructions are the same on all of them.
+The transport is streamable HTTP without sessions: every request is
+authenticated and answered on its own, and `GET` and `DELETE` answer `405`. A
+request body may be up to 12 MiB; a larger one gets a `413`.
+
+If a client has trouble with 2026-07-28, set `YAP_MCP_LEGACY_ONLY=true` and
+restart. A client that asks for it is then refused, and falls back to an older
+revision.
+
+Two known gaps against 2026-07-28, which it asks servers to close: `/mcp` does
+not check the `Origin` header, and it accepts an access key in the address
+(`?key=`). `/mcp` takes no cookies, so a web page on another origin gets
+nothing it does not already hold a credential for.
 
 ## Artifacts
 
@@ -1450,6 +1469,7 @@ be the instance's externally reachable origin (https except on loopback).
 npm run dev          # tsx, no build step
 npm run typecheck
 npm test             # SQLite matrix
+npm run test:mcp     # the MCP tests again, on protocol revision 2026-07-28
 YAP_TEST_PG_URL=postgres://user@host/db npm test   # + Postgres matrix
 npm run db:generate  # regenerate drizzle migrations after schema changes
 ```

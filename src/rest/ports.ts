@@ -27,8 +27,8 @@ export async function retryOnPortInUse<T>(attempt: () => Promise<T>): Promise<T>
 
 /**
  * Runs `start`, rejecting if the listener it opens on `port` fails to bind.
- * fastmcp's listener has no error handler, so a bind error there is an uncaught
- * exception and `start()` never settles. Node's listen channel (22.3 and later)
+ * A listener without an error handler turns a bind error into an uncaught
+ * exception, and `start()` never settles. Node's listen channel (22.3 and later)
  * hands over the server before it binds, which is where the handler goes on.
  */
 async function startListening(port: number, start: (port: number) => Promise<void>): Promise<void> {

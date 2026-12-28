@@ -24,6 +24,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: npm run test:mcp
       - run: npm pack
       - run: mv yap-core-*.tgz yap-core.tgz
       - run: npm run pack:cli

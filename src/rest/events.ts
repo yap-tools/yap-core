@@ -10,13 +10,14 @@
  *   for clients that cannot stream.
  *
  * The stream is written straight to the Node response, not returned as a
- * body: fastmcp's bridge copies a body chunk by chunk and never cancels it
- * when the client goes away, and mcp-proxy answers 404 on any response still
- * open when the handler returns. So the handler holds until the stream has
- * ended, and always ends it, whatever goes wrong after the headers are out.
+ * body, so this file sees the socket back up, drain and close for itself. The
+ * handler holds until the stream has ended, and always ends it, whatever goes
+ * wrong after the headers are out; what it returns only tells the HTTP adapter
+ * that the response is already sent.
  */
 import type { ServerResponse } from "node:http";
 
+import { RESPONSE_ALREADY_SENT } from "@hono/node-server/utils/response";
 import type { Context } from "hono";
 
 import { currentScope } from "../core/authScope.js";
@@ -177,24 +178,24 @@ async function stream(
       const oldestId = await session.missedPruned();
       if (oldestId !== null) {
         await send(resetFrame(oldestId));
-        return c.body(null);
+        return RESPONSE_ALREADY_SENT;
       }
       const page = await session.replayPage();
       if (page === null) break;
       for (const event of page) {
         // Asked again just before writing: a grant may have gone while the socket was backed up.
         if (!(await session.access.allows(event))) continue;
-        if (!(await send(changeFrame(event)))) return c.body(null);
+        if (!(await send(changeFrame(event)))) return RESPONSE_ALREADY_SENT;
       }
     }
     for (let event = await session.nextLive(); event; event = await session.nextLive()) {
       if (!(await send(changeFrame(event)))) break;
     }
-    return c.body(null);
+    return RESPONSE_ALREADY_SENT;
   } catch (err) {
     // The headers are out: the only way to report a failure now is to end the stream.
     server.logger.error("event feed: stream failed", err);
-    return c.body(null);
+    return RESPONSE_ALREADY_SENT;
   } finally {
     for (const timer of timers) clearInterval(timer);
     const reason = session.sub.closed;

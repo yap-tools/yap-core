@@ -4,7 +4,6 @@
  * authoring (space_create, bundle_create), identity, help, and user-doc tools.
  * Every tool is a thin adapter over the core; capability gates live in the core.
  */
-import { UserError } from "fastmcp";
 import { z } from "zod";
 
 import type { YapConfig } from "../config.js";
@@ -37,10 +36,11 @@ import { nowIso } from "../core/util.js";
 import type { SessionAuth, YapServer } from "../server.js";
 import { ARTIFACT_WIDGET } from "../widgets/artifact.js";
 import { renderWidget, UI_SCHEME_PREFIX, WIDGET_PERMISSIONS, WIDGETS, type WidgetDef } from "../widgets/registry.js";
-import { executeCall, INTERNAL_ERROR_MESSAGE, offeredSecondTier, type PerCallResult } from "./call.js";
+import { executeCall, offeredSecondTier, type PerCallResult } from "./call.js";
 import { ARTIFACT_OPS, runArtifactOp } from "./artifactData.js";
 import { HELP_TOPICS, helpText, helpTopic } from "./help.js";
 import { docReceipt, docReturns, parseReturnMode } from "./receipts.js";
+import { ToolError, type AddTool, type ToolWithArgs, type ToolWithoutArgs } from "./surface.js";
 import { itemTypeSummary } from "./views.js";
 
 /**
@@ -57,14 +57,9 @@ function asJson(value: unknown): string {
 /** Translates domain errors into agent-facing tool errors. */
 function rethrow(err: unknown): never {
   if (err instanceof YapError) {
-    throw new UserError(`${err.code}: ${err.message}${err.details ? ` ${JSON.stringify(err.details)}` : ""}`);
+    throw new ToolError(`${err.code}: ${err.message}${err.details ? ` ${JSON.stringify(err.details)}` : ""}`);
   }
   throw err;
-}
-
-function sessionUser(session: SessionAuth | undefined): string {
-  if (!session?.userId) throw new UserError("unauthorized: no authenticated user on this session");
-  return session.userId;
 }
 
 /**
@@ -117,8 +112,8 @@ function blobOrigin(blob: Extract<YapConfig["blob"], { driver: "s3" }>): string 
  * reach every origin the registered widgets touch: media-card loads file bytes,
  * upload-dropzone PUTs bytes and POSTs the finalize call, secret-input POSTs
  * its form. Per-call origins
- * aren't knowable here — fastmcp forwards only a static, tool-level _meta (a
- * result-level _meta is rejected) — but they're fixed per deployment: the
+ * aren't knowable here, since the CSP is declared once, when the tools are
+ * registered, but they're fixed per deployment: the
  * server's own base URL always, plus the S3 store's origin when blobs are
  * presigned off-origin. Declared in both connect and resource scopes since a
  * given origin may be fetched (upload) or loaded as media (show_file).
@@ -147,31 +142,26 @@ export function registerMcpTools(server: YapServer): void {
   // Every tool executes inside the session's scope context (if the session
   // authenticated with an OAuth token or a scoped access key) so capability
   // resolution deep in core sees the clamp. Unscoped-key sessions run unscoped.
-  const rawAddTool = mcp.addTool.bind(mcp);
-  const addTool: typeof mcp.addTool = (tool) => {
+  const addTool: AddTool = (tool: ToolWithArgs<z.ZodObject> | ToolWithoutArgs) => {
     // Asks the host to refuse a widget that calls the tool. Only artifact_data
     // says otherwise: it is what an artifact's page works through, and the
     // widget passes on nothing else. This is the host's half of that rule.
-    const ui: { resourceUri?: string; visibility: string[] } = { visibility: ["model"], ...tool._meta?.ui };
-    rawAddTool({
-      ...tool,
+    const ui = { visibility: ["model"], ...tool._meta?.ui };
+    const execute = tool.execute as ToolWithArgs<z.ZodObject>["execute"];
+    mcp.addTool({
+      ...(tool as ToolWithArgs<z.ZodObject>),
       _meta: { ...tool._meta, ui },
       execute: async (args, ctx) => {
-        const scopedAuth = ctx.session?.scopedAuth;
+        const { scopedAuth, userId } = ctx.session;
         // Changes a tool makes are logged as MCP's, by the session's user.
-        const origin = { source: "mcp", actorUserId: ctx.session?.userId ?? null } as const;
-        const run = () => runWithOrigin(origin, () => tool.execute(args, ctx));
+        const origin = { source: "mcp", actorUserId: userId } as const;
+        const run = () => runWithOrigin(origin, () => execute(args, ctx));
         try {
           return await (scopedAuth ? runWithScope(scopedAuth, run) : run());
         } catch (err) {
-          // A UserError is meant for the caller. Anything else (a storage
-          // error from an index or constraint, a bug) would reach the caller
-          // as its raw message, which can name tables, indexes and values:
-          // log it for the operator and report a bare internal error.
-          if (err instanceof UserError) throw err;
-          if (err instanceof YapError) rethrow(err);
-          logger.error("unhandled MCP tool error", err);
-          throw new UserError(`internal: ${INTERNAL_ERROR_MESSAGE}`);
+          // Only a domain error is put into words here; the surface hides
+          // whatever else is thrown.
+          rethrow(err);
         }
       },
     });
@@ -214,20 +204,11 @@ export function registerMcpTools(server: YapServer): void {
   // without it the host's default CSP blocks the dropzone's connect-src and the
   // media-card's img-src, so the widget renders but its bytes never load. No
   // resourceUri: call has no single shell — the widget to render travels
-  // per-result in _meta, so this only supplies the CSP envelope. fastmcp forwards
-  // _meta verbatim but types ui as { resourceUri? }; we annotate resourceUri as a
-  // permitted (here unset) key so the value is assignable, and the csp rides
-  // along — same trick as showWidgetMeta below, minus the resourceUri itself.
+  // per-result in _meta, so this only supplies the CSP envelope.
   // The spec reads permissions from the resource (below), not the tool; they
   // are mirrored here because hosts that take the CSP from the tool may take the
   // iframe's allow list from the same place.
-  const callMeta: {
-    ui: {
-      resourceUri?: string;
-      csp: { connectDomains: string[]; resourceDomains: string[] };
-      permissions: typeof WIDGET_PERMISSIONS;
-    };
-  } = {
+  const callMeta = {
     ui: { csp: { connectDomains: cspDomains, resourceDomains: cspDomains }, permissions: WIDGET_PERMISSIONS },
   };
 
@@ -257,13 +238,7 @@ export function registerMcpTools(server: YapServer): void {
       // MCP Apps (SEP-1865) requires this exact profile on a UI resource;
       // hosts use it to decide a resource is a renderable app.
       mimeType: "text/html;profile=mcp-app",
-      // _meta isn't in fastmcp's ResourceResult type, but its resources/read
-      // handler spreads the load() result verbatim — the cast lets the CSP _meta
-      // ride through to the read result, where the host reads it.
-      load: async () => {
-        const result = { text: renderWidget(def, "client", undefined, config.baseUrl), _meta: meta };
-        return result as { text: string };
-      },
+      load: async () => ({ text: renderWidget(def, "client", undefined, config.baseUrl), _meta: meta }),
     });
 
   for (const def of Object.values(WIDGETS)) {
@@ -288,7 +263,7 @@ export function registerMcpTools(server: YapServer): void {
     annotations: { readOnlyHint: true, title: "Load context" },
     execute: async (_args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const { items: reachable, truncated } = await drainPages((cursor) =>
           listSpacesWithRole(db, userId, { cursor, limit: 200 }),
         );
@@ -349,7 +324,7 @@ export function registerMcpTools(server: YapServer): void {
     annotations: { readOnlyHint: true, title: "Who am I" },
     execute: async (_args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         // The build is a server-surface fact, not user identity — merged here
         // rather than in core whoami so the core stays a pure DB lookup.
         return asJson({ ...(await usersCore.whoami(db, userId)), ...build });
@@ -367,7 +342,7 @@ export function registerMcpTools(server: YapServer): void {
     annotations: { readOnlyHint: true, title: "Load space" },
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const space = await getSpaceRow(db, args.space_id);
         if (!(await canReachSpace(db, userId, space))) {
           throw new YapError("not_found", `space ${args.space_id} not found`);
@@ -397,7 +372,7 @@ export function registerMcpTools(server: YapServer): void {
     annotations: { readOnlyHint: true, title: "Load bundles" },
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const results = [];
         for (const bundleId of args.bundle_ids) {
           try {
@@ -493,9 +468,8 @@ export function registerMcpTools(server: YapServer): void {
       "The service drivers installed on this instance: each one's name, description, actions (with their parameters), whether it reaches the network or reads/writes bundle data, and its configSchema — a JSON Schema for the service config plus the paths in it that hold secrets (each with a label and description), or null when the driver publishes none. Never any service's config values. Read-only; useful for explaining what a service can be built from. Optional names narrows the list.",
     parameters: z.object({ names: z.array(z.string()).min(1).optional() }),
     annotations: { readOnlyHint: true, title: "List drivers" },
-    execute: async (args, ctx) => {
+    execute: async (args) => {
       try {
-        sessionUser(ctx.session);
         const drivers = args.names
           ? args.names.map((name) => describeDriver(registry.get(name)))
           : registry.describeAll();
@@ -531,7 +505,7 @@ export function registerMcpTools(server: YapServer): void {
     _meta: callMeta,
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const space = await getSpaceRow(db, args.space_id);
         if (!(await canReachSpace(db, userId, space))) {
           throw new YapError("not_found", `space ${args.space_id} not found`);
@@ -554,8 +528,8 @@ export function registerMcpTools(server: YapServer): void {
         // JS and the headless flow both read. We deliberately do NOT attach a
         // resource_link content item — it's an MCP 2025-06-18 content type, and
         // a client that negotiated an older protocol rejects the entire result
-        // ("not a valid CallToolResult"). fastmcp 4.x doesn't expose the
-        // negotiated version to a tool, so we can't gate it; text-only content
+        // ("not a valid CallToolResult"). Without sessions, a tool can't tell
+        // which older version was negotiated, so we can't gate it; text-only content
         // is portable to every client. Capable hosts still render via the
         // in-band _meta and show_widget's tool-level _meta.ui template.
         const durationMs = Math.round(performance.now() - t0);
@@ -568,9 +542,8 @@ export function registerMcpTools(server: YapServer): void {
 
   // Asks the host to keep the tool from the model and leave it to the app. A
   // hint, not a guard: the server cannot tell the two apart, and need not, as
-  // the tool gives a caller nothing they could not do through `call`. Typed like
-  // callMeta above, since fastmcp's ui names only resourceUri.
-  const appOnlyMeta: { ui: { resourceUri?: string; visibility: string[] } } = { ui: { visibility: ["app"] } };
+  // the tool gives a caller nothing they could not do through `call`.
+  const appOnlyMeta = { ui: { visibility: ["app"] } };
 
   addTool({
     name: "artifact_data",
@@ -584,16 +557,13 @@ export function registerMcpTools(server: YapServer): void {
     }),
     annotations: { title: "Artifact data" },
     _meta: appOnlyMeta,
-    execute: async (args, ctx) => asJson(await runArtifactOp({ ...env, userId: sessionUser(ctx.session) }, args)),
+    execute: async (args, ctx) => asJson(await runArtifactOp({ ...env, userId: ctx.session.userId }, args)),
   });
 
   // ---- Display -------------------------------------------------------------------
 
   // Static tool template for MCP Apps prefetch. The CSP lets the shell reach the
-  // origins the widgets touch — fastmcp only forwards a static, tool-level _meta
-  // (built once from config, not per call). fastmcp's _meta.ui type models only
-  // resourceUri; it forwards _meta verbatim, so building this as a plain object
-  // lets the spec's ui.csp ride along.
+  // origins the widgets touch; it is built once from config, not per call.
   const showWidgetMeta = {
     ui: {
       resourceUri: `${UI_SCHEME_PREFIX}shell`,
@@ -622,7 +592,7 @@ export function registerMcpTools(server: YapServer): void {
       const name = args.widget.replace(UI_SCHEME_PREFIX, "");
       const def = WIDGETS[name];
       if (!def) {
-        throw new UserError(`unknown widget ${args.widget} (registered: ${Object.keys(WIDGETS).join(", ")})`);
+        throw new ToolError(`unknown widget ${args.widget} (registered: ${Object.keys(WIDGETS).join(", ")})`);
       }
       // Two channels, no resource_link (see the note in `call`):
       //  - text content: the {widget, params} JSON, readable by any client.
@@ -656,7 +626,7 @@ export function registerMcpTools(server: YapServer): void {
     annotations: { readOnlyHint: true, title: "Show artifact" },
     _meta: showArtifactMeta,
     execute: async (args, ctx) => {
-      const { artifact, bundle } = await openArtifact(db, sessionUser(ctx.session), args.artifact, args.bundle_id);
+      const { artifact, bundle } = await openArtifact(db, ctx.session.userId, args.artifact, args.bundle_id);
       if (bundle.spaceId !== args.space_id) throw notFound("artifact", args.artifact);
       const { id, name, description } = artifact;
       return {
@@ -688,7 +658,7 @@ export function registerMcpTools(server: YapServer): void {
     }),
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const space = await createSpace(db, userId, args);
         return asJson({ id: space.id, name: space.name });
       } catch (err) {
@@ -735,7 +705,7 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
     }),
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const bundle = await createBundle(db, userId, args.space_id, {
           name: args.name,
           description: args.description,
@@ -757,7 +727,7 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
     annotations: { readOnlyHint: true, title: "List user docs" },
     execute: async (_args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const docs = await userDocsCore.listUserDocs(db, userId);
         return asJson({ data: docs.map((d) => ({ ...d, autoload: d.autoload === 1 })) });
       } catch (err) {
@@ -773,7 +743,7 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
     annotations: { readOnlyHint: true, title: "Load user docs" },
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         return asJson({ data: await userDocsCore.loadUserDocs(db, userId, args.refs) });
       } catch (err) {
         rethrow(err);
@@ -788,7 +758,7 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
     annotations: { readOnlyHint: true, title: "Get user doc" },
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         return asJson(await userDocsCore.getUserDoc(db, userId, args.id));
       } catch (err) {
         rethrow(err);
@@ -809,7 +779,7 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
     }),
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const { return: rawMode, ...input } = args;
         const mode = parseReturnMode(rawMode);
         const doc = await userDocsCore.createUserDoc(db, userId, input);
@@ -834,7 +804,7 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
     }),
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const { id, return: rawMode, ...patch } = args;
         const mode = parseReturnMode(rawMode);
         const doc = await userDocsCore.updateUserDoc(db, userId, id, patch);
@@ -856,7 +826,7 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
     }),
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         const mode = parseReturnMode(args.return);
         const doc = await userDocsCore.patchUserDoc(db, userId, args.id, args.edits);
         return asJson(mode === "full" ? doc : docReceipt(doc));
@@ -872,7 +842,7 @@ Datatypes: text, number, boolean, date, plus item (a reference to another item i
     parameters: z.object({ id: z.string() }),
     execute: async (args, ctx) => {
       try {
-        const userId = sessionUser(ctx.session);
+        const userId = ctx.session.userId;
         await userDocsCore.deleteUserDoc(db, userId, args.id);
         return asJson({ deleted: true });
       } catch (err) {

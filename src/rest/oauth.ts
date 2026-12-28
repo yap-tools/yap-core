@@ -379,8 +379,7 @@ function privatePage(c: Context, html: string, status: ContentfulStatusCode = 20
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function registerOAuthRoutes(server: YapServer): void {
-  const app = server.mcp.getApp();
-  const { db, config, logger, blob, registry } = server;
+  const { app, db, config, logger, blob, registry } = server;
   const baseUrl = config.baseUrl;
   const logins = loginOptions(config);
 

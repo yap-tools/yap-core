@@ -287,6 +287,7 @@ A failure leaves stdout empty. With `--json` it prints one line on stderr, `{"er
 | `YAP_MIME_ALLOWLIST` | `*` | comma list, `type/*` patterns |
 | `YAP_SIDELOAD_ENABLED` / `YAP_SIDELOAD_TIMEOUT_MS` | `true` / 60000 | `false` turns sideloading off instance-wide / time budget for one sideload |
 | `YAP_KEY_LOGIN` | `true` | `false` switches access-key login off instance-wide: user keys are refused on pages, `/v1` and `/mcp` (`401`, `details.reason: "key_login_off"`) and none can be made; needs a login provider |
+| `YAP_MCP_LEGACY_ONLY` | `false` | `true` makes `/mcp` serve only the MCP revisions before 2026-07-28; a newer client falls back to one of them |
 | `YAP_UPLOAD_TTL_SECONDS` / `YAP_DOWNLOAD_TTL_SECONDS` / `YAP_WIDGET_TOKEN_TTL_SECONDS` / `YAP_SECRET_REQUEST_TTL_SECONDS` | 600 / 14400 / 600 / 600 | link/token lifetimes; the last is how long a secret form or a service approve page stays open |
 | `YAP_HTTP_TIMEOUT_MS` / `YAP_EGRESS_ALLOW_HOSTS` | 30000 / empty | http driver timeout / SSRF allowlist of exact hosts and IPs |
 | `YAP_RUN_WAIT_CAP_MS` | 25000 | ceiling on a caller's `wait_ms` when starting a run |
