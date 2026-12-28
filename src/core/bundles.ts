@@ -375,7 +375,7 @@ export async function deleteBundle(
 ): Promise<void> {
   const ctx = await getBundleContext(db, bundleId);
   await requireBundleReadAccess(db, userId, ctx);
-  await requireCapability(db, userId, "edit_bundles", bundleCapabilityCtx(ctx));
+  await requireCapability(db, userId, "delete_bundles", bundleCapabilityCtx(ctx));
   const { bundles, grants, files } = db.tables;
   // The database side is one transaction: capture the blob keys before the
   // file rows cascade away (FK), delete the bundle, and clean up its grant

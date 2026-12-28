@@ -14,7 +14,7 @@ import type { Context } from "hono";
 
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-import type { OAuthRole, OidcProviderConfig } from "../config.js";
+import type { OidcProviderConfig } from "../config.js";
 import { signToken, verifyToken } from "../crypto.js";
 import { requireAccountCapability } from "../core/accountCapabilities.js";
 import { YapError } from "../core/errors.js";
@@ -31,6 +31,7 @@ import {
   type FinishedLogin,
   type LoginOptions,
 } from "../core/oidc.js";
+import { parsePermission, permissionCovers, PERMISSIONS, type Permission } from "../core/permissions.js";
 import { identifyPerson, loginRefusedMessage, type KeyLoginRefusalWords } from "../core/personLogin.js";
 import { secretPageData } from "../core/secretRequests.js";
 import { approvalPageData } from "../core/serviceApprovals.js";
@@ -116,36 +117,35 @@ ${body}
 </html>`;
 }
 
-const ROLE_OPTIONS: Array<{ value: OAuthRole; title: string; summary: string }> = [
-  { value: "read-only", title: "Read-only", summary: "Read items and files. No writes of any kind." },
+const ROLE_OPTIONS: Array<{ value: Permission; title: string; summary: string }> = [
+  { value: "read", title: "Read", summary: "Read items and files. No writes of any kind." },
   {
-    value: "member",
-    title: "Member",
-    summary: "Read and edit items, docs, artifacts, and files, and run services. No credential, role, or space management.",
+    value: "write",
+    title: "Write",
+    summary:
+      "Read and edit items, docs, artifacts, and files, run services, and build: item types, services, and new bundles. No deleting bundles, and no credential, role, or space management.",
   },
   {
-    value: "admin",
-    title: "Admin",
+    value: "manage",
+    title: "Manage",
     summary: "Act fully as you, including managing access keys, roles, spaces, and connected apps.",
   },
 ];
 
-const ROLE_RANK: Record<OAuthRole, number> = { "read-only": 0, member: 1, admin: 2 };
-
 /** The roles the consent screen offers: all of them, or up to YAP_OAUTH_MAX_ROLE. Where key
- * login is off, nobody manages access keys, so the admin role does not mention them. */
-function offeredRoles(max: OAuthRole | undefined, keyLogin: boolean): typeof ROLE_OPTIONS {
-  const roles = max === undefined ? ROLE_OPTIONS : ROLE_OPTIONS.filter((r) => ROLE_RANK[r.value] <= ROLE_RANK[max]);
+ * login is off, nobody manages access keys, so manage does not mention them. */
+function offeredRoles(max: Permission | undefined, keyLogin: boolean): typeof ROLE_OPTIONS {
+  const roles = max === undefined ? ROLE_OPTIONS : ROLE_OPTIONS.filter((r) => permissionCovers(max, r.value));
   return keyLogin
     ? roles
     : roles.map((r) =>
-        r.value === "admin" ? { ...r, summary: "Act fully as you, including managing roles, spaces, and connected apps." } : r,
+        r.value === "manage" ? { ...r, summary: "Act fully as you, including managing roles, spaces, and connected apps." } : r,
       );
 }
 
 /** A role no higher than the cap. */
-function capRole(role: OAuthRole, max: OAuthRole | undefined): OAuthRole {
-  return max !== undefined && ROLE_RANK[role] > ROLE_RANK[max] ? max : role;
+function capRole(role: Permission, max: Permission | undefined): Permission {
+  return max !== undefined && !permissionCovers(max, role) ? max : role;
 }
 
 /** The person a provider login identified, on the page rendered after it. */
@@ -396,7 +396,7 @@ export function registerOAuthRoutes(server: YapServer): void {
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
-    scopes_supported: ["role:admin", "role:member", "role:read-only"],
+    scopes_supported: PERMISSIONS.map((permission) => `role:${permission}`),
   };
   const protectedResourceDoc = {
     resource: `${baseUrl}/mcp`,
@@ -492,7 +492,7 @@ export function registerOAuthRoutes(server: YapServer): void {
     c: Context,
     client: oauth.OAuthClient,
     params: AuthorizeParams,
-    selectedRole?: string,
+    selectedRole?: Permission,
     error?: string,
     login?: PageLogin,
   ): Response {
@@ -509,7 +509,7 @@ export function registerOAuthRoutes(server: YapServer): void {
     const html = consentPage({
       clientName: client.name || "An unnamed app",
       params,
-      selectedRole: capRole((selectedRole ?? scope.role) as OAuthRole, config.oauthMaxRole),
+      selectedRole: capRole(selectedRole ?? scope.role, config.oauthMaxRole),
       restrictionNote,
       roles: offeredRoles(config.oauthMaxRole, config.keyLogin),
       logins,
@@ -548,10 +548,8 @@ export function registerOAuthRoutes(server: YapServer): void {
       // is a preselection, not a contract. RFC 6749 §3.3 allows granting a
       // scope other than the requested one; the token response echoes it.
       const scope = oauth.parseScopeParam(params.scope);
-      const chosenRole = formValue(form, "role");
-      if (chosenRole === "admin" || chosenRole === "member" || chosenRole === "read-only") {
-        scope.role = chosenRole;
-      }
+      // A page rendered before an upgrade posts a role by its old name.
+      scope.role = parsePermission(formValue(form, "role")) ?? scope.role;
       // YAP_OAUTH_MAX_ROLE caps what the screen offers and what it grants, whichever way the person logged in.
       scope.role = capRole(scope.role, config.oauthMaxRole);
 

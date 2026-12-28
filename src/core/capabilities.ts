@@ -16,16 +16,9 @@ import { and, eq, inArray, or } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { currentScope, type TokenScope } from "./authScope.js";
 import { forbidden } from "./errors.js";
+import { KNOWN_CAPABILITIES, PERMISSION_CAPABILITIES } from "./permissions.js";
 
-export const CONTENT_CAPABILITIES = [
-  "read_items",
-  "edit_items",
-  "edit_docs",
-  "read_files",
-  "edit_files",
-  "run_services",
-  "edit_services",
-] as const;
+export { CONTAINER_CAPABILITIES, CONTENT_CAPABILITIES, KNOWN_CAPABILITIES } from "./permissions.js";
 
 /** Legacy capability names accepted at API boundaries (pre-rename hook
  * capabilities). Grant writes and capability checks normalize through this
@@ -41,12 +34,6 @@ const LEGACY_CAPABILITY_ALIASES: Record<string, string> = {
 export function normalizeCapability(name: string): string {
   return LEGACY_CAPABILITY_ALIASES[name] ?? name;
 }
-
-/** Container capabilities manage the space itself; they cascade mechanically
- * like any capability but gate space-level actions, not bundle content. */
-export const CONTAINER_CAPABILITIES = ["create_bundles", "edit_bundles", "manage_roles", "manage_space"] as const;
-
-export const KNOWN_CAPABILITIES: readonly string[] = [...CONTENT_CAPABILITIES, ...CONTAINER_CAPABILITIES];
 
 /** The set is open-ended and extensible: any slug-shaped name is a valid capability. */
 export const CAPABILITY_NAME_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
@@ -64,26 +51,18 @@ export type Decision =
   | { allowed: false; decidedBy: "default_deny" }
   | { allowed: false; decidedBy: "token_scope" | "key_scope" };
 
-/** Capability masks behind the spec's named roles. Admin is the absence of a
- * mask: full delegation, clamped only by the user's live grants. */
-const ROLE_MASKS: Record<string, readonly string[] | null> = {
-  admin: null,
-  member: [...CONTENT_CAPABILITIES, "create_bundles", "edit_bundles"],
-  "read-only": ["read_items", "read_files"],
-};
-
 /**
  * Does the request's scope (if any — an OAuth token's or a scoped access
  * key's) permit this capability on this resource? Evaluated ahead of grant
- * resolution AND ahead of the personal-owner shortcut — a read-only token or
- * key stays read-only even in the holder's own personal space.
+ * resolution AND ahead of the personal-owner shortcut — a read token or
+ * key stays at read even in the holder's own personal space.
  * `allowed = liveGrants ∧ mask ∧ restriction`; a key scope has no restriction.
  */
 export function scopeAllows(scope: TokenScope, capability: string, ctx: CapabilityContext): boolean {
   const cap = normalizeCapability(capability);
-  const mask = ROLE_MASKS[scope.role];
-  if (mask === undefined) return false; // unknown role carries no authority
-  if (mask !== null && !mask.includes(cap)) return false;
+  // Manage is the absence of a mask: full delegation, clamped only by the
+  // user's live grants. Anything else, an unknown role included, gets its set.
+  if (scope.role !== "manage" && !PERMISSION_CAPABILITIES[scope.role]?.includes(cap)) return false;
   if (scope.spaces?.length || scope.bundles?.length) {
     const inSpaces = scope.spaces?.includes(ctx.space.id) ?? false;
     const inBundles = (ctx.bundleId !== undefined && scope.bundles?.includes(ctx.bundleId)) ?? false;

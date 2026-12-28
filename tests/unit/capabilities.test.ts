@@ -209,10 +209,10 @@ describe("resolveCapability (db-backed)", () => {
     it("clamps by the role mask ahead of the personal-owner shortcut, naming the key as the reason", async () => {
       const { db } = await setup();
       const ctx = { space: space(1), bundleId: "bn1" };
-      const decision = await runWithScope(keyAuth("read-only"), () => resolveCapability(db, "u1", "edit_items", ctx));
+      const decision = await runWithScope(keyAuth("read"), () => resolveCapability(db, "u1", "edit_items", ctx));
       expect(decision).toEqual({ allowed: false, decidedBy: "key_scope" });
-      expect((await runWithScope(keyAuth("read-only"), () => resolveCapability(db, "u1", "read_items", ctx))).allowed).toBe(true);
-      expect(await runWithScope(keyAuth("read-only"), () => effectiveCapabilities(db, "u1", ctx))).toEqual(["read_files", "read_items"]);
+      expect((await runWithScope(keyAuth("read"), () => resolveCapability(db, "u1", "read_items", ctx))).allowed).toBe(true);
+      expect(await runWithScope(keyAuth("read"), () => effectiveCapabilities(db, "u1", ctx))).toEqual(["read_files", "read_items"]);
       await db.close();
     });
 
@@ -220,23 +220,24 @@ describe("resolveCapability (db-backed)", () => {
       const { db, insertGrant } = await setup();
       await insertGrant("space", "sp1", "read_items", "allow");
       const ctx = { space: space(), bundleId: "bn1" };
-      const admin = await runWithScope(keyAuth("admin"), () => effectiveCapabilities(db, "u1", ctx));
-      expect(admin).toEqual(["read_items"]);
-      const member = await runWithScope(keyAuth("member"), () => resolveCapability(db, "u1", "edit_items", ctx));
-      expect(member.allowed).toBe(false);
-      expect(member.decidedBy).toBe("default_deny");
+      const manage = await runWithScope(keyAuth("manage"), () => effectiveCapabilities(db, "u1", ctx));
+      expect(manage).toEqual(["read_items"]);
+      const write = await runWithScope(keyAuth("write"), () => resolveCapability(db, "u1", "edit_items", ctx));
+      expect(write.allowed).toBe(false);
+      expect(write.decidedBy).toBe("default_deny");
       await db.close();
     });
 
-    it("member masks the container capabilities that manage a space, admin masks nothing", async () => {
+    it("write masks deleting bundles and managing the space, manage masks nothing", async () => {
       const { db } = await setup();
       const ctx = { space: space(1) };
-      const member = await runWithScope(keyAuth("member"), () => effectiveCapabilities(db, "u1", ctx));
-      expect(member).toContain("edit_services");
-      expect(member).toContain("edit_bundles");
-      expect(member).not.toContain("manage_roles");
-      expect(member).not.toContain("manage_space");
-      expect(await runWithScope(keyAuth("admin"), () => effectiveCapabilities(db, "u1", ctx))).toEqual(
+      const write = await runWithScope(keyAuth("write"), () => effectiveCapabilities(db, "u1", ctx));
+      expect(write).toContain("edit_services");
+      expect(write).toContain("edit_bundles");
+      expect(write).not.toContain("delete_bundles");
+      expect(write).not.toContain("manage_roles");
+      expect(write).not.toContain("manage_space");
+      expect(await runWithScope(keyAuth("manage"), () => effectiveCapabilities(db, "u1", ctx))).toEqual(
         await effectiveCapabilities(db, "u1", ctx),
       );
       await db.close();

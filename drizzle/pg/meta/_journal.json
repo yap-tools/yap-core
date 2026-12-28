@@ -155,6 +155,13 @@
       "when": 1798211766792,
       "tag": "0021_artifacts",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798458957380,
+      "tag": "0022_delete_bundles",
+      "breakpoints": true
     }
   ]
 }

@@ -38,7 +38,7 @@ export async function createSpace(
 ): Promise<Space> {
   // Space creation is account-level (no granted-capability gate), so the
   // scope clamp has to be asserted here rather than in capability
-  // resolution: no read-only scope, and a scoped key only at role admin. The
+  // resolution: no read scope, and a scoped key only at role manage. The
   // operator's `create_spaces` denial is its own check: the scope rule also
   // guards user docs (assertAccountWrite), which a denial must not touch.
   assertCanCreateSpaces();

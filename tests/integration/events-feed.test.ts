@@ -370,7 +370,7 @@ describeEachAdapter("event feed", (adapter) => {
     });
 
     it("a token limited to one bundle gets only that bundle, even asking for its space", async () => {
-      const { access_token } = await connectApp(app.baseUrl, aliceKey, `role:member bundle:${notesId}`);
+      const { access_token } = await connectApp(app.baseUrl, aliceKey, `role:write bundle:${notesId}`);
       expect((await longPoll(access_token, `bundle=${otherId}`)).status).toBe(404);
       const f = await feed(access_token, `space=${spaceId}`);
       await f.waitFor((fr) => fr.event === "ready");
@@ -382,8 +382,8 @@ describeEachAdapter("event feed", (adapter) => {
       await f.close();
     });
 
-    it("a read-only token sees items but not runs", async () => {
-      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:read-only");
+    it("a read token sees items but not runs", async () => {
+      const { access_token } = await connectApp(app.baseUrl, aliceKey, "role:read");
       const f = await feed(access_token, `bundle=${notesId}`);
       await f.waitFor((fr) => fr.event === "ready");
       const svc = await servicesCore.createService(env(), aliceId, notesId, { name: "noop-ro", driver: "feed-noop", config: {} });

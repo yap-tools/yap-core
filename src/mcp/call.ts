@@ -267,11 +267,6 @@ const ARTIFACT_DATA_RULE =
 const ARTIFACT_PAGE_RULE =
   "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), gets a file as a Blob with await yap.file(id), and finds the item types, the viewer's role and the theme in yap.context. The guide, help {topic: \"artifacts\"}, has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
 
-/** The single canonical `capabilities` param accepts a scalar or an array — normalized here; core rejects an empty list. */
-function toCapabilityList(value: unknown): string[] {
-  return Array.isArray(value) ? value.map(String) : [String(value)];
-}
-
 export const secondTier: Record<string, SecondTierTool> = {
   query_items: {
     description:
@@ -848,39 +843,51 @@ export const secondTier: Record<string, SecondTierTool> = {
   // manage_roles (space- or bundle-scoped — targets the bundle if bundle_id is given)
   list_grants: {
     description:
-      "List the grant rows on the target resource (the bundle if bundle_id is given, else the space). Returns role assignments as (user, capability, effect) rows; each row names its grantee with userId, userName and userEmail (null when the user has no email).",
+      "List who has access through the target resource (the bundle if bundle_id is given, else the space). Returns {data, people}. people has one entry per person: {userId, userName, userEmail, permission}, permission being read, write, manage, or custom when their rows match none of the three. data holds the rows behind it, (user, capability, effect), each naming its grantee with userId, userName and userEmail (null when the user has no email). On a bundle only the bundle's own rows count: what a person inherits from the space is listed on the space.",
     capability: "manage_roles",
     params: noParams,
     targets: ["bundle", "space"],
     handler: async (env) => ({
-      result: { data: await grantsCore.listGrants(env.db, env.userId, await grantTargetFor(env)) },
+      result: await grantsCore.listGrants(env.db, env.userId, await grantTargetFor(env)),
     }),
   },
   grant_role: {
     description:
-      "Grant a role (capabilities) to a user on the target resource (bundle if bundle_id is given, else space). Params: the grantee as exactly one of user_id or email (matched case-insensitively; a user invited by email who has not logged in yet counts, and no user is created: an unknown address is not_found), capabilities (a capability name or an array of them), effect (\"allow\" | \"deny\"). Returns the new rows, shaped like list_grants rows.",
+      "Give a user access to the target resource (bundle if bundle_id is given, else space). Params: the grantee as exactly one of user_id or email (matched case-insensitively; a user invited by email who has not logged in yet counts, and no user is created: an unknown address is not_found), and permission: \"read\" (read items and files), \"write\" (also edit content, run and edit services, create and change bundles) or \"manage\" (everything, also deleting bundles, managing roles and the space). It replaces what the user had there; on a bundle it holds whatever the space gives them, higher or lower. Advanced, instead of permission: capabilities (a capability name or an array of them) with effect (\"allow\" | \"deny\") adds an exception to what is there; setting a permission again clears it. An allow does not lift a deny already there: to allow what a bundle's permission leaves out, first remove its deny row (revoke_grant with the row's id). Returns the new rows, shaped like list_grants rows.",
     capability: "manage_roles",
-    params: { user_id: {}, email: {}, capabilities: { required: true }, effect: { required: true } },
+    params: { user_id: {}, email: {}, permission: {}, capabilities: {}, effect: {} },
     targets: ["bundle", "space"],
     handler: async (env, params) => ({
       result: {
-        data: await grantsCore.createGrants(env.db, env.userId, await grantTargetFor(env), {
+        data: await grantsCore.grantAccess(env.db, env.userId, await grantTargetFor(env), {
           userId: params.user_id,
           email: params.email,
-          capabilities: toCapabilityList(params.capabilities),
-          effect: params.effect as "allow" | "deny",
+          permission: params.permission,
+          capabilities: params.capabilities,
+          effect: params.effect,
         }),
       },
     }),
   },
   revoke_grant: {
     description:
-      "Delete a grant row by id on the target resource (bundle if bundle_id is given, else space). Params: id (the grant id).",
+      "Remove access on the target resource (bundle if bundle_id is given, else space). Params: exactly one of user_id or email (removes everything that user has there; on a bundle they are back to what the space gives them) or id (deletes one grant row).",
     capability: "manage_roles",
-    params: { id: { required: true } },
+    params: { id: {}, user_id: {}, email: {} },
     targets: ["bundle", "space"],
     handler: async (env, params) => {
-      await grantsCore.deleteGrant(env.db, env.userId, await grantTargetFor(env), String(params.id));
+      if (params.id == null && params.user_id == null && params.email == null) {
+        throw new YapError("invalid_request", "give user_id or email (everything that user has here), or id (one grant row)");
+      }
+      const target = await grantTargetFor(env);
+      if (params.id == null) {
+        await grantsCore.removeAccess(env.db, env.userId, target, { userId: params.user_id, email: params.email });
+      } else {
+        if (params.user_id != null || params.email != null) {
+          throw new YapError("invalid_request", "give either id (one grant row) or a user, not both");
+        }
+        await grantsCore.deleteGrant(env.db, env.userId, target, String(params.id));
+      }
       return { result: { deleted: true } };
     },
   },
@@ -899,7 +906,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   delete_bundle: {
     description: "Delete the targeted bundle and everything in it (docs, artifacts, item-types, items, files, services).",
-    capability: "edit_bundles",
+    capability: "delete_bundles",
     params: noParams,
     handler: async (env) => {
       await bundlesCore.deleteBundle(env.db, env.userId, env.bundleId, env.blob, env.logger);

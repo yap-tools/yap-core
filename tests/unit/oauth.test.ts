@@ -14,24 +14,24 @@ import { verifyPkceS256 } from "../../src/crypto.js";
 const space = { id: "sp1", ownerId: "u1", personal: 0 };
 
 describe("scope wire format", () => {
-  it("defaults to role:member when nothing is requested", () => {
-    expect(parseScopeParam(undefined)).toEqual({ role: "member" });
-    expect(parseScopeParam("")).toEqual({ role: "member" });
+  it("defaults to role:write when nothing is requested", () => {
+    expect(parseScopeParam(undefined)).toEqual({ role: "write" });
+    expect(parseScopeParam("")).toEqual({ role: "write" });
   });
 
   it("parses role, space, and bundle entries and round-trips", () => {
-    const scope = parseScopeParam("role:read-only space:sp1 bundle:b1 bundle:b2");
-    expect(scope).toEqual({ role: "read-only", spaces: ["sp1"], bundles: ["b1", "b2"] });
-    expect(formatScope(scope)).toBe("role:read-only space:sp1 bundle:b1 bundle:b2");
+    const scope = parseScopeParam("role:read space:sp1 bundle:b1 bundle:b2");
+    expect(scope).toEqual({ role: "read", spaces: ["sp1"], bundles: ["b1", "b2"] });
+    expect(formatScope(scope)).toBe("role:read space:sp1 bundle:b1 bundle:b2");
   });
 
   it("ignores unknown entries and unknown roles (RFC 6749 narrowing)", () => {
-    expect(parseScopeParam("openid profile role:owner role:admin claudeai")).toEqual({ role: "admin" });
+    expect(parseScopeParam("openid profile role:owner role:manage claudeai")).toEqual({ role: "manage" });
   });
 
-  it("resolves multiple requested roles to member (clients often request every advertised scope)", () => {
-    expect(parseScopeParam("role:admin role:member role:read-only")).toEqual({ role: "member" });
-    expect(parseScopeParam("role:admin role:read-only")).toEqual({ role: "member" });
+  it("resolves multiple requested roles to write (clients often request every advertised scope)", () => {
+    expect(parseScopeParam("role:manage role:write role:read")).toEqual({ role: "write" });
+    expect(parseScopeParam("role:manage role:read")).toEqual({ role: "write" });
   });
 });
 
@@ -51,23 +51,23 @@ describe("redirectUriMatches", () => {
 });
 
 describe("scopeAllows (the token clamp)", () => {
-  it("admin scope never clamps capabilities", () => {
-    const scope: TokenScope = { role: "admin" };
+  it("manage scope never clamps capabilities", () => {
+    const scope: TokenScope = { role: "manage" };
     for (const cap of ["read_items", "edit_items", "manage_roles", "custom_cap"]) {
       expect(scopeAllows(scope, cap, { space })).toBe(true);
     }
   });
 
-  it("member scope allows content but not management", () => {
-    const scope: TokenScope = { role: "member" };
+  it("write scope allows content but not management", () => {
+    const scope: TokenScope = { role: "write" };
     expect(scopeAllows(scope, "edit_items", { space })).toBe(true);
     expect(scopeAllows(scope, "create_bundles", { space })).toBe(true);
     expect(scopeAllows(scope, "manage_roles", { space })).toBe(false);
     expect(scopeAllows(scope, "manage_space", { space })).toBe(false);
   });
 
-  it("read-only scope allows only reads", () => {
-    const scope: TokenScope = { role: "read-only" };
+  it("read scope allows only reads", () => {
+    const scope: TokenScope = { role: "read" };
     expect(scopeAllows(scope, "read_items", { space })).toBe(true);
     expect(scopeAllows(scope, "read_files", { space })).toBe(true);
     expect(scopeAllows(scope, "edit_items", { space })).toBe(false);
@@ -75,7 +75,7 @@ describe("scopeAllows (the token clamp)", () => {
   });
 
   it("resource restriction covers a listed space and a listed bundle, nothing else", () => {
-    const scope: TokenScope = { role: "member", spaces: ["sp1"], bundles: ["b9"] };
+    const scope: TokenScope = { role: "write", spaces: ["sp1"], bundles: ["b9"] };
     expect(scopeAllows(scope, "read_items", { space })).toBe(true); // sp1 listed
     expect(scopeAllows(scope, "read_items", { space: { ...space, id: "sp2" } })).toBe(false);
     expect(scopeAllows(scope, "read_items", { space: { ...space, id: "sp2" }, bundleId: "b9" })).toBe(true);
@@ -83,7 +83,7 @@ describe("scopeAllows (the token clamp)", () => {
   });
 
   it("runWithScope exposes the auth to the wrapped function only", async () => {
-    const auth: TokenAuth = { source: "token", userId: "u1", grantId: "g1", scope: { role: "member" } as TokenScope };
+    const auth: TokenAuth = { source: "token", userId: "u1", grantId: "g1", scope: { role: "write" } as TokenScope };
     const { currentScope } = await import("../../src/core/authScope.js");
     expect(currentScope()).toBeUndefined();
     const seen = runWithScope(auth, () => currentScope());

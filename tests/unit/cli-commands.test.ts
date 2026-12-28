@@ -126,7 +126,7 @@ describe("command table", () => {
       "users update <id> [--email <a> | --clear-email] [--deny <cap,cap> | --clear-deny]",
       "users delete <id> --yes",
       "users keys list <id>",
-      "users keys issue <id> <name> [--role admin|member|read-only]",
+      "users keys issue <id> <name> [--role read|write|manage]",
       "users keys revoke <id> <keyId>",
       "users connections list <id>",
       "users connections revoke <id> <grantId>",

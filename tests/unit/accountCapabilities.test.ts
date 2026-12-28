@@ -12,10 +12,11 @@ import {
   assertCanManageCredentials,
   runWithScope,
   type ScopedAuth,
-  type TokenRole,
+
 } from "../../src/core/authScope.js";
 import { YapError } from "../../src/core/errors.js";
 import { checkKeyScope } from "../../src/core/keys.js";
+import type { Permission } from "../../src/core/permissions.js";
 
 describe("account capabilities", () => {
   it("knows exactly manage_keys and create_spaces", () => {
@@ -62,8 +63,8 @@ describe("account capabilities", () => {
 });
 
 describe("account-level checks under a scope", () => {
-  const key = (role: TokenRole): ScopedAuth => ({ source: "key", userId: "u1", keyId: "k1", scope: { role } });
-  const token = (role: TokenRole): ScopedAuth => ({ source: "token", userId: "u1", grantId: "g1", scope: { role } });
+  const key = (role: Permission): ScopedAuth => ({ source: "key", userId: "u1", keyId: "k1", scope: { role } });
+  const token = (role: Permission): ScopedAuth => ({ source: "token", userId: "u1", grantId: "g1", scope: { role } });
   const passes = (auth: ScopedAuth | undefined, check: () => void): boolean => {
     try {
       if (auth) runWithScope(auth, check);
@@ -75,33 +76,33 @@ describe("account-level checks under a scope", () => {
     }
   };
 
-  it("credential management: unscoped keys and admin tokens yes, scoped keys never", () => {
+  it("credential management: unscoped keys and manage tokens yes, scoped keys never", () => {
     expect(passes(undefined, assertCanManageCredentials)).toBe(true);
-    expect(passes(token("admin"), assertCanManageCredentials)).toBe(true);
-    expect(passes(token("member"), assertCanManageCredentials)).toBe(false);
-    for (const role of ["admin", "member", "read-only"] as const) {
+    expect(passes(token("manage"), assertCanManageCredentials)).toBe(true);
+    expect(passes(token("write"), assertCanManageCredentials)).toBe(false);
+    for (const role of ["manage", "write", "read"] as const) {
       expect(passes(key(role), assertCanManageCredentials), role).toBe(false);
     }
   });
 
-  it("create_spaces: a scoped key only at admin; tokens keep their rule (anything but read-only)", () => {
+  it("create_spaces: a scoped key only at manage; tokens keep their rule (anything but read)", () => {
     const createSpace = () => {
       assertAccountWrite();
       assertCanCreateSpaces();
     };
     expect(passes(undefined, createSpace)).toBe(true);
-    expect(passes(key("admin"), createSpace)).toBe(true);
-    expect(passes(key("member"), createSpace)).toBe(false);
-    expect(passes(key("read-only"), createSpace)).toBe(false);
-    expect(passes(token("admin"), createSpace)).toBe(true);
-    expect(passes(token("member"), createSpace)).toBe(true);
-    expect(passes(token("read-only"), createSpace)).toBe(false);
+    expect(passes(key("manage"), createSpace)).toBe(true);
+    expect(passes(key("write"), createSpace)).toBe(false);
+    expect(passes(key("read"), createSpace)).toBe(false);
+    expect(passes(token("manage"), createSpace)).toBe(true);
+    expect(passes(token("write"), createSpace)).toBe(true);
+    expect(passes(token("read"), createSpace)).toBe(false);
   });
 
-  it("account writes are refused to a read-only scope of either kind", () => {
-    expect(passes(key("read-only"), assertAccountWrite)).toBe(false);
-    expect(passes(token("read-only"), assertAccountWrite)).toBe(false);
-    expect(passes(key("member"), assertAccountWrite)).toBe(true);
+  it("account writes are refused to a read scope of either kind", () => {
+    expect(passes(key("read"), assertAccountWrite)).toBe(false);
+    expect(passes(token("read"), assertAccountWrite)).toBe(false);
+    expect(passes(key("write"), assertAccountWrite)).toBe(true);
   });
 });
 
@@ -109,11 +110,11 @@ describe("checkKeyScope", () => {
   it("absent or null is unscoped; a known role is kept and nothing else", () => {
     expect(checkKeyScope(undefined)).toBeNull();
     expect(checkKeyScope(null)).toBeNull();
-    for (const role of ["admin", "member", "read-only"]) expect(checkKeyScope({ role })).toEqual({ role });
+    for (const role of ["manage", "write", "read"]) expect(checkKeyScope({ role })).toEqual({ role });
   });
 
   it("refuses location, unknown fields, unknown roles and non-objects", () => {
-    for (const bad of [{ role: "member", spaces: [] }, { role: "member", bundles: ["b"] }, { role: "member", extra: 1 }, { role: "owner" }, {}, "member", ["member"], 1]) {
+    for (const bad of [{ role: "write", spaces: [] }, { role: "write", bundles: ["b"] }, { role: "write", extra: 1 }, { role: "owner" }, {}, "member", ["member"], 1]) {
       expect(() => checkKeyScope(bad), JSON.stringify(bad)).toThrow(YapError);
     }
   });

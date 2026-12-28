@@ -33,10 +33,11 @@ import {
 } from "../crypto.js";
 import type { Db } from "../db/index.js";
 import { requireAccountCapability } from "./accountCapabilities.js";
-import { assertCanManageCredentials, isTokenRole, type TokenAuth, type TokenScope } from "./authScope.js";
+import { assertCanManageCredentials, type TokenAuth, type TokenScope } from "./authScope.js";
 import { notFound } from "./errors.js";
 import { keyRefusal, type KeyLoginConfig } from "./keyLogin.js";
 import { lockedProviderLoginOnly } from "./keys.js";
+import { parsePermission } from "./permissions.js";
 import { getUser } from "./users.js";
 import { newId, nowIso } from "./util.js";
 
@@ -60,34 +61,63 @@ export class OAuthError extends Error {
 // ---- Scope wire format ------------------------------------------------------
 
 /**
- * Scope strings are space-delimited entries: `role:<admin|member|read-only>`,
- * `space:<id>`, `bundle:<id>`. Unknown entries are ignored (RFC 6749 §3.3
- * allows the server to narrow). Anything but exactly one requested role —
- * none, or several (clients commonly request every advertised scope) —
- * resolves to `member`: content work is possible, credential/role/space
- * management is not. The consent screen lets the user pick a different role
- * either way; the granted scope is echoed in the token response per §3.3.
+ * Scope strings are space-delimited entries: `role:<read|write|manage>` (or
+ * its old name, permissions.ts), `space:<id>`, `bundle:<id>`. Unknown entries
+ * are ignored (RFC 6749 §3.3 allows the server to narrow). Anything but
+ * exactly one requested role — none, or several (clients commonly request
+ * every advertised scope) — resolves to `write`: content work is possible,
+ * deleting bundles and credential/role/space management is not. The consent
+ * screen lets the user pick a different role either way; the granted scope is
+ * echoed in the token response per §3.3.
  */
 export function parseScopeParam(raw: string | undefined | null): TokenScope {
-  const scope: TokenScope = { role: "member" };
-  const roles: TokenScope["role"][] = [];
+  const scope: TokenScope = { role: "write" };
+  const roles = new Set<TokenScope["role"]>();
   const spaces: string[] = [];
   const bundles: string[] = [];
   for (const entry of (raw ?? "").split(/\s+/).filter(Boolean)) {
     if (entry.startsWith("role:")) {
-      const role = entry.slice("role:".length);
-      if (isTokenRole(role)) roles.push(role);
+      const role = parsePermission(entry.slice("role:".length));
+      if (role) roles.add(role);
     } else if (entry.startsWith("space:")) {
       spaces.push(entry.slice("space:".length));
     } else if (entry.startsWith("bundle:")) {
       bundles.push(entry.slice("bundle:".length));
     }
   }
-  if (roles.length === 1) scope.role = roles[0]!;
+  if (roles.size === 1) scope.role = [...roles][0]!;
   if (spaces.length > 0) scope.spaces = spaces;
   if (bundles.length > 0) scope.bundles = bundles;
   return scope;
 }
+
+/**
+ * Reads a stored code's or grant's scope back, with a role stored under its
+ * old name as the current one. Null for a scope this version cannot read: the
+ * caller refuses it, rather than running it with a role no check knows.
+ */
+export function parseStoredScope(stored: string): TokenScope | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(stored);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "object" || raw === null) return null;
+  const { role: storedRole, spaces, bundles } = raw as Record<string, unknown>;
+  const role = parsePermission(storedRole);
+  if (!role) return null;
+  // A place limit that cannot be read must not become no limit.
+  if (spaces !== undefined && !isIdList(spaces)) return null;
+  if (bundles !== undefined && !isIdList(bundles)) return null;
+  return { role, ...(spaces ? { spaces } : {}), ...(bundles ? { bundles } : {}) };
+}
+
+function isIdList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((id) => typeof id === "string");
+}
+
+const SCOPE_UNREADABLE = "this authorization's scope cannot be read: connect the app again";
 
 export function formatScope(scope: TokenScope): string {
   return [
@@ -312,7 +342,8 @@ export async function exchangeAuthCode(
     throw new OAuthError("invalid_grant", "PKCE verification failed");
   }
 
-  const scope: TokenScope = JSON.parse(row.scope);
+  const scope = parseStoredScope(row.scope);
+  if (!scope) throw new OAuthError("invalid_grant", SCOPE_UNREADABLE);
   const grantId = newId();
   const now = nowIso();
   const grant = {
@@ -320,7 +351,7 @@ export async function exchangeAuthCode(
     userId: row.userId,
     keyId: row.keyId,
     clientId: row.clientId,
-    scope: row.scope,
+    scope: JSON.stringify(scope),
     createdAt: now,
     lastUsedAt: now,
     expiresAt: row.grantExpiresAt,
@@ -377,8 +408,10 @@ export async function refreshTokens(
   if (isExpired(row.expiresAt)) throw new OAuthError("invalid_grant", "refresh token expired");
   // The refresh token is left as it is: switching key login back on makes it work again.
   if (keyBackedRefused(config, row.keyId, row.providerLoginOnly)) throw new OAuthError("invalid_grant", KEY_GRANT_REFUSED);
+  const scope = parseStoredScope(row.scope);
+  if (!scope) throw new OAuthError("invalid_grant", SCOPE_UNREADABLE);
   await db.client.update(oauthTokens).set({ revokedAt: nowIso() }).where(eq(oauthTokens.id, row.tokenId));
-  return issueTokenPair(db, config, row.grantId, JSON.parse(row.scope), row.grantExpiresAt);
+  return issueTokenPair(db, config, row.grantId, scope, row.grantExpiresAt);
 }
 
 /**
@@ -423,8 +456,10 @@ export async function authenticateToken(db: Db, config: KeyLoginConfig, presente
   // grant whose end was moved earlier since.
   if (row.grantExpiresAt !== null && isExpired(row.grantExpiresAt)) return null;
   if (keyBackedRefused(config, row.keyId, row.providerLoginOnly)) return null;
+  const scope = parseStoredScope(row.scope);
+  if (!scope) return null;
   await db.client.update(oauthGrants).set({ lastUsedAt: nowIso() }).where(eq(oauthGrants.id, row.grantId));
-  return { source: "token", userId: row.userId, grantId: row.grantId, scope: JSON.parse(row.scope) };
+  return { source: "token", userId: row.userId, grantId: row.grantId, scope };
 }
 
 // ---- Grant management (the "connected apps" view) ---------------------------
@@ -460,14 +495,18 @@ async function selectGrants(db: Db, userId: string): Promise<GrantInfo[]> {
     .from(oauthGrants)
     .innerJoin(oauthClients, eq(oauthGrants.clientId, oauthClients.id))
     .where(eq(oauthGrants.userId, userId));
-  return rows.map((r) => ({
-    id: r.id,
-    client: { id: r.clientId, name: r.clientName },
-    scope: formatScope(JSON.parse(r.scope)),
-    createdAt: r.createdAt,
-    lastUsedAt: r.lastUsedAt,
-    expiresAt: r.expiresAt,
-  }));
+  return rows.map((r) => {
+    const scope = parseStoredScope(r.scope);
+    return {
+      id: r.id,
+      client: { id: r.clientId, name: r.clientName },
+      // An unreadable scope lets the app do nothing; the grant is still listed, so it can be disconnected.
+      scope: scope ? formatScope(scope) : "",
+      createdAt: r.createdAt,
+      lastUsedAt: r.lastUsedAt,
+      expiresAt: r.expiresAt,
+    };
+  });
 }
 
 /** Disconnects one client: the grant and all its tokens die; the authorizing
