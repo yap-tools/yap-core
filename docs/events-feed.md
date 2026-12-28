@@ -6,15 +6,16 @@ that it is allowed to read, as it is committed. It is one-way and plain HTTP:
 Server-Sent Events for clients that can hold a stream open, and a long-poll
 answer on the same endpoint for those that cannot.
 
-Agents that work over MCP read the same log through two tools instead (see
-[Over MCP](#over-mcp)).
+Agents that work over MCP get the same events by subscribing (see
+[MCP Events](#mcp-events)), or read the log through two tools (see
+[The tools](#the-tools)).
 
 Events carry no values, only what changed (see [the event](change-log.md#the-event)).
 A client that needs the new state fetches it through the normal API, which
 applies its permissions again.
 
-The code lives in `src/rest/events.ts` (HTTP) and `src/core/eventFeed.ts`
-(reading, fan-out and filtering).
+The code lives in `src/rest/events.ts` (HTTP), `src/mcp/events.ts` (MCP Events)
+and `src/core/eventFeed.ts` (reading, fan-out and filtering).
 
 ## Request
 
@@ -123,8 +124,98 @@ starting cursor. A pruned cursor answers
 
 ## Over MCP
 
-Over MCP the transport is stateless here: a client cannot hold a stream, and
-there is no event store to resume one. The log is therefore offered as two
+### MCP Events
+
+A client that supports the MCP Events extension (`io.modelcontextprotocol/events`,
+protocol revision 2026-07-28 or later) can subscribe, and wake its agent when
+something changes. `events/list` describes three event types:
+
+| Event type | Tells of | Optional arguments |
+|---|---|---|
+| `yap.run.finished` | A run that succeeded or failed, whoever or whatever started it | `run` |
+| `yap.item.changed` | Items created, updated or deleted | `item_types` (ids), `ops` (`create`, `update`, `delete`), `item`, `exclude_own` |
+| `yap.change` | Anything in the change log | `kinds`, `entity`, `exclude_own` |
+
+Each takes `spaces` and `bundles`, two lists of ids: at least one id, at most
+100 together. Deleting an item-type or a bundle logs [one event for the
+parent](change-log.md#cascades), so `yap.item.changed` says nothing of the items
+that went with it. An approval, a rejection and a filled-in secret form are
+`yap.change` events of kind `service`, with `approved`, `approval_rejected` or
+`secrets` in `fields`.
+
+The log names users, not agents. An agent is therefore woken by its own changes
+too, and `exclude_own: true` leaves out every change made as the same user, those
+of the user's other agents included. A change without an actor is never the
+caller's own.
+
+**Payload.** `data` is [the event](change-log.md#the-event) as the feed sends it,
+plus `bundleName`, `itemTypeName`, `serviceName` (for a run or a service) and
+`action` (for a run). The names are looked up when the event is delivered, after
+the access check, and are null when the thing is gone. An item's title or values,
+a run's result and an error message are never in it: the agent reads those with
+the tools.
+
+**Delivery.** Both poll (`events/poll`; the suggested interval is 5 seconds) and
+push (`events/stream`). A stream sends `active` when it opens, then each change
+within about a second. There are no webhooks.
+
+**Cursors.** The cursor is an event id, as everywhere else in the feed. One older
+than the oldest event kept, or ahead of the newest (as after a backup was
+restored), is answered with `truncated: true`, and delivery goes on from the
+oldest event kept. The cursor also moves past events that are not sent, and a
+stream's heartbeat carries it, so a quiet subscription does not fall behind
+retention.
+
+**Access** is what [Who sees what](#who-sees-what) says, asked when subscribing
+and again for every event:
+
+- A space or bundle that does not exist, or that the caller cannot read, is
+  `forbidden`, with the same message for both. So is an event type the caller
+  lacks the capability for in every target.
+- When access to some of the targets goes, the others carry on. When it is gone
+  for all of them the subscription ends with `forbidden`. A deleted bundle's or
+  space's own delete event comes first.
+- A stream that reconnects is a new subscription, and so is a poll after five
+  minutes without one: every target must be readable again.
+- A stream's credential is checked again within every 60 s. A revoked one ends the
+  subscription. An expired OAuth token only closes the stream: the client signs
+  in again and resumes from its cursor. A server that shuts down closes it the
+  same way.
+- Between two polls nothing watches the caller's grants. If one is taken away and
+  its bundle or space deleted before the next poll, that poll still brings the
+  delete event, without a name.
+
+An open stream, and a poll while it is answered, count against [the
+limits](#limits), and a user may poll for at most 100 subscriptions at once; beyond
+either the answer is `resourceExhausted`.
+
+`YAP_MCP_EVENTS=false` turns the extension off. The SDK calls its events API
+experimental, so `package.json` pins the exact version of
+`@modelcontextprotocol/server`.
+
+**From Claude Code.** Events are a beta there, off by default (version 2.1.345 or
+later; [its requirements](https://code.claude.com/docs/en/mcp)). Add the server by
+hand, since claude.ai connectors do not carry events yet, and start with events
+on:
+
+```sh
+claude mcp add --transport http yap https://<your instance>/mcp \
+  --header "Authorization: Bearer <access key>"
+CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude
+```
+
+Then ask for it in words:
+
+> Subscribe to yap.item.changed for the Todos in my Household bundle, leaving out
+> my own changes. When one is added, tell me what it is.
+
+Claude looks up the ids, asks for permission and subscribes with
+`{"bundles": ["<bundle id>"], "item_types": ["<item-type id>"], "exclude_own": true}`.
+`/tasks` shows the subscription and stops it.
+
+### The tools
+
+For clients without MCP Events the log is offered as two
 second-tier tools, answered through the same long-poll as above. The code is
 `pollFeed` in `src/core/eventFeed.ts`, which the HTTP route and the tools
 both call, with the same `FeedSession`, so a caller sees exactly what
@@ -242,8 +333,8 @@ SQLite has one process and uses the in-process signal alone.
 ## Limits
 
 `YAP_EVENTS_MAX_CONNECTIONS` (default 500) and `YAP_EVENTS_MAX_PER_USER`
-(default 20) cap the open feed connections, streams and waiting long-polls
-alike. A connection beyond either is refused with 429. Both count per
+(default 20) cap the open feed connections: streams and waiting long-polls,
+over HTTP and MCP together. A connection beyond either is refused with 429. Both count per
 process: several processes sharing a database each allow that many.
 
 ## Proxies

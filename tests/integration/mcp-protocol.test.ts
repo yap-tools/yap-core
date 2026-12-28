@@ -108,11 +108,15 @@ describe("MCP protocol revisions", () => {
     expect((await initialize(app, MODERN, key)).body.result.protocolVersion).toBe("2025-11-25");
   });
 
-  it("server/discover offers 2026-07-28 with the same capabilities and instructions", async () => {
+  it("server/discover offers 2026-07-28 with the same capabilities, plus events, and the same instructions", async () => {
     const { status, body } = await modern(app, "server/discover", {}, { key });
     expect(status).toBe(200);
     expect(body.result.supportedVersions).toEqual([MODERN]);
-    expect(body.result.capabilities).toEqual({ tools: { listChanged: false }, resources: { listChanged: false } });
+    expect(body.result.capabilities).toEqual({
+      tools: { listChanged: false },
+      resources: { listChanged: false },
+      extensions: { "io.modelcontextprotocol/events": {} },
+    });
     expect(body.result.instructions).toContain("Yap serves navigable context");
   });
 

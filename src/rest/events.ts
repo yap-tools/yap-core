@@ -21,7 +21,7 @@ import { RESPONSE_ALREADY_SENT } from "@hono/node-server/utils/response";
 import type { Context } from "hono";
 
 import { currentScope } from "../core/authScope.js";
-import { resolveCredential, type CredentialOutcome } from "../core/credential.js";
+import { resolveCredential, samePrincipal, type CredentialOutcome } from "../core/credential.js";
 import { FeedSession, parseCursor, parseKinds, pollFeed, type FeedRequest } from "../core/eventFeed.js";
 import type { ChangeEvent, EventKind } from "../core/events.js";
 import { invalid, YapError } from "../core/errors.js";
@@ -51,13 +51,6 @@ function parseRequest(c: Context): FeedRequest {
     kinds = parseKinds(rawKinds.split(","));
   }
   return { spaceIds, bundleIds, kinds };
-}
-
-/** Whether a credential checked again still names the same principal through the same grant or key. */
-function samePrincipal(before: CredentialOutcome, now: CredentialOutcome): boolean {
-  if (before.kind === "token") return now.kind === "token" && now.tokenAuth.grantId === before.tokenAuth.grantId && now.userId === before.userId;
-  if (before.kind === "user") return now.kind === "user" && now.userId === before.userId && now.keyAuth?.keyId === before.keyAuth?.keyId;
-  return false;
 }
 
 function frame(event: string, data: unknown, id?: number): string {

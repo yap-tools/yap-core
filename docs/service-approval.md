@@ -105,7 +105,7 @@ The [change log](change-log.md) records it in the same transaction as the decisi
 
 ### Waiting for the decision
 
-Take a cursor with `list_events` before giving out the link, then call `wait_events` with `kinds: ["service"]`, `entity` set to the service id and that cursor as `after`, sending `next` back each time, until an event's `fields` say `approved` or `approval_rejected`. Stop when `expires_in` has passed.
+Take a cursor with `list_events` before giving out the link, then call `wait_events` with `kinds: ["service"]`, `entity` set to the service id and that cursor as `after`, sending `next` back each time, until an event's `fields` say `approved` or `approval_rejected`. Stop when `expires_in` has passed. An agent whose client supports [MCP Events](events-feed.md#mcp-events) can subscribe to `yap.change` with `kinds: ["service"]` and the same `entity` instead.
 
 ## Destinations
 

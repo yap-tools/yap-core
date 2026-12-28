@@ -178,6 +178,13 @@ items), static files, and services.
   passed. approval_rejected means a request was rejected, not that the
   service is off. A secret_request is waited for the same way, until fields
   says secrets.
+- **Events** — if your client supports MCP Events, you can subscribe to the
+  change log and be woken instead of waiting in a call: yap.run.finished (a
+  run succeeded or failed), yap.item.changed (items created, updated or
+  deleted) and yap.change (anything in the log). Give the space and bundle
+  ids to follow. Your own changes wake you too; exclude_own leaves them out,
+  and with them those of the user's other agents. If you have no way to
+  subscribe, use wait_events.
 - **User doc** — account-level guidance attached to you, available across all
   your spaces. Docs flagged autoload are returned by load at session start.
 - **Widget** — an interactive panel some results render inline (file cards,

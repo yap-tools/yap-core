@@ -14,7 +14,7 @@ import { Hono } from "hono";
 import type { BlobStore } from "./blob/index.js";
 import type { YapConfig } from "./config.js";
 import type { ScopedAuth } from "./core/authScope.js";
-import { bearerToken, resolveCredential, scopeOf } from "./core/credential.js";
+import { bearerToken, credentialStanding, resolveCredential, scopeOf } from "./core/credential.js";
 import { createHttpDriver } from "./core/drivers/http.js";
 import { createMailDriver } from "./core/drivers/mail/index.js";
 import { DriverRegistry } from "./core/drivers/registry.js";
@@ -24,7 +24,8 @@ import type { Db } from "./db/index.js";
 import { displayVersion, ownBuildInfo, type BuildInfo } from "./instance/version.js";
 import { createLogger, type YapLogger } from "./logger.js";
 import { INTERNAL_ERROR_MESSAGE } from "./mcp/call.js";
-import { createMcpSurface, type McpSurface } from "./mcp/surface.js";
+import { createMcpEvents } from "./mcp/events.js";
+import { createMcpSurface, type McpCaller, type McpSurface } from "./mcp/surface.js";
 import { registerMcpTools } from "./mcp/tools.js";
 import { createEdgeServer } from "./rest/edge.js";
 import { registerOAuthRoutes } from "./rest/oauth.js";
@@ -55,7 +56,7 @@ export interface YapServer {
   scheduler: Scheduler;
   /** The running server's build, as both surfaces report it. */
   build: BuildInfo;
-  /** The live event feed's shared reader (GET /v1/events). */
+  /** The live event feed's shared reader (GET /v1/events, and MCP Events). */
   events: EventHub;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -73,7 +74,7 @@ export interface YapServer {
  *
  * Resolves to the caller, or to the 401 to answer with.
  */
-async function authenticateMcp(request: Request, db: Db, config: YapConfig): Promise<SessionAuth | Response> {
+async function authenticateMcp(request: Request, db: Db, config: YapConfig): Promise<McpCaller | Response> {
   const deny = (message: string): Response =>
     new Response(JSON.stringify({ error: { code: "unauthorized", message } }), {
       status: 401,
@@ -90,7 +91,11 @@ async function authenticateMcp(request: Request, db: Db, config: YapConfig): Pro
     case "user":
     case "token": {
       const scopedAuth = scopeOf(auth);
-      return scopedAuth ? { userId: auth.userId, scopedAuth } : { userId: auth.userId };
+      return {
+        session: scopedAuth ? { userId: auth.userId, scopedAuth } : { userId: auth.userId },
+        // A credential that resolved was presented.
+        credentialStanding: () => credentialStanding(db, config, key!, auth),
+      };
     }
     case "missing":
       return deny(
@@ -134,6 +139,7 @@ export function buildServer(
   registry: DriverRegistry = createDriverRegistry(config),
   build: BuildInfo = ownBuildInfo(),
 ): YapServer {
+  const events = new EventHub(db, logger, { maxConnections: config.eventsMaxConnections, maxPerUser: config.eventsMaxPerUser }, db.url);
   const mcp = createMcpSurface({
     name: "yap",
     version: displayVersion(build),
@@ -155,6 +161,7 @@ If several spaces or bundles could match the user's intent, ask the user rather 
 Stored references are opaque — resolve before showing them to a user: file://{uuid} via show_file (returns an expiring link), item://{uuid} via get_items. Never surface raw reference URIs, durable storage locations, or a service's destination. When reporting results, refer to items by their item-type name (e.g. "3 Todos"), never as "items".`,
     logger,
     legacyOnly: config.mcpLegacyOnly,
+    ...(config.mcpEvents ? { extensions: (currentCall) => [createMcpEvents({ db, hub: events, logger, currentCall })] } : {}),
   });
 
   const app = new Hono();
@@ -182,7 +189,7 @@ Stored references are opaque — resolve before showing them to a user: file://{
     logger,
     scheduler: createScheduler({ db, blob, config, registry, logger }),
     build,
-    events: new EventHub(db, logger, { maxConnections: config.eventsMaxConnections, maxPerUser: config.eventsMaxPerUser }, db.url),
+    events,
     start: async () => {
       // The app on loopback; the edge proxy owns the public port.
       const internalPort = await startOnLoopbackPort(

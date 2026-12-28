@@ -108,9 +108,14 @@ caches items of that type should refetch them.
 `readEvents(db, { after, limit, filter })` returns events with an id above
 `after`, oldest first, at most `limit` (default 100, at most 1000). `filter`
 narrows it: `spaceIds` (every event in those spaces), `bundleIds` (every event
-in those bundles; an event matching either list passes) and `kinds`.
+in those bundles; an event matching either list passes), `kinds`, `entityId`,
+`itemTypeIds`, `ops`, `statuses` and `notActorUserId` (leaves out one user's
+changes, and keeps those without an actor). `matchesFilter(event, filter)` gives
+the same answer for an event already read, which is how the live feed filters.
 `oldestEventId(db)` is the lowest id still kept: a cursor below it has missed
-pruned events and has to start over from a fresh read.
+pruned events and has to start over from a fresh read. `newestEventId(db)` is the
+highest id committed: a cursor above it is from another log, such as the one a
+restored backup replaced.
 
 In the same process, `onEvents(db, listener)` calls the listener with the new
 ids once a write has committed, never before, so a listener that reads back
@@ -125,8 +130,9 @@ anything: just below the first event whose writer is not yet past the horizon
 described below, or the newest id.
 
 Over HTTP the log is served live, filtered per caller, at `GET /v1/events`:
-see [events-feed.md](events-feed.md). Agents read it over MCP with
-`list_events` and `wait_events`, described there too.
+see [events-feed.md](events-feed.md). Over MCP, agents subscribe to it with
+[MCP Events](events-feed.md#mcp-events), or read it with `list_events` and
+`wait_events`, described there too.
 
 ### Ordering when several processes share Postgres
 

@@ -584,6 +584,7 @@ not found, and comes up on the new code at its next restart.
 | `YAP_OIDC_GRANT_MAX_DAYS` / `YAP_OIDC_SIGNUP` / `YAP_OIDC_ALLOW` | 30 / `false` / *(empty)* | Lifetime of a grant made after a provider login; sign-up on a first login; the sign-up allowlist (addresses and `@domain`) |
 | `YAP_KEY_LOGIN` | `true` | `false` switches access-key login off for the whole instance: pages offer only the providers, no user key can be made, and user keys are refused on `/v1` and `/mcp`. Needs a provider, or startup fails ([docs/key-login.md](docs/key-login.md)) |
 | `YAP_MCP_LEGACY_ONLY` | `false` | `true` makes `/mcp` serve only the protocol revisions before 2026-07-28, for when a client has trouble with the new one (see [Protocol revisions](#protocol-revisions)) |
+| `YAP_MCP_EVENTS` | `true` | `false` turns off the MCP Events extension, with which agents subscribe to changes ([docs/events-feed.md](docs/events-feed.md#mcp-events)) |
 | `YAP_SIDELOAD_ENABLED` | `true` | `false` turns off sideloading (the server fetching a caller-supplied URL into a bundle) for the whole instance |
 | `YAP_SIDELOAD_TIMEOUT_MS` | 60000 | Wall-clock budget for one sideload: DNS, every redirect and the body |
 | `YAP_HTTP_TIMEOUT_MS` | 30000 | The http driver's per-call timeout (no automatic retries) |
@@ -592,8 +593,8 @@ not found, and comes up on the new code at its next restart.
 | `YAP_RUN_TIMEOUT_CAP_MS` | *(unset = uncapped)* | Operator ceiling on any driver action's own `timeoutMs` |
 | `YAP_RUN_RETENTION_DAYS` | 7 | Terminal runs (`succeeded`/`failed`) older than this are pruned |
 | `YAP_EVENT_RETENTION_DAYS` | 7 | Change-log events older than this are pruned, in batches, on the sweep interval; `0` keeps them forever ([docs/change-log.md](docs/change-log.md)) |
-| `YAP_EVENTS_MAX_CONNECTIONS` | 500 | Open event-feed connections (`GET /v1/events`) one process serves at once; beyond it, 429 ([docs/events-feed.md](docs/events-feed.md)) |
-| `YAP_EVENTS_MAX_PER_USER` | 20 | Open event-feed connections one user may hold on one process; beyond it, 429 |
+| `YAP_EVENTS_MAX_CONNECTIONS` | 500 | Open event-feed connections (`GET /v1/events` and MCP Events streams) one process serves at once; beyond it, 429, or `resourceExhausted` over MCP ([docs/events-feed.md](docs/events-feed.md)) |
+| `YAP_EVENTS_MAX_PER_USER` | 20 | Open event-feed connections one user may hold on one process; beyond it, the same refusal |
 | `YAP_SCHEDULER` | `on` | Whether this process fires service schedules: `on` or `off`. Turn it on in exactly one process per database (see *Schedules*) |
 | `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup; the interval also paces run and change-log retention |
 | `YAP_BACKUP_BEFORE_MIGRATE` | `true` | Snapshot automatically before pending schema migrations |
@@ -708,8 +709,10 @@ events `run_services`, the rest any capability on the bundle. The stream, the
 long-poll, a client example and how it works across several processes are in
 [docs/events-feed.md](docs/events-feed.md).
 
-Agents, which cannot hold a stream open over MCP, read the same log with the
-`list_events` and `wait_events` tools (see [The MCP surface](#the-mcp-surface)).
+Agents subscribe to the same log over MCP, with the MCP Events extension, and are
+woken when something changes. Those whose client does not support it read the log
+with the `list_events` and `wait_events` tools (see
+[The MCP surface](#the-mcp-surface)).
 
 ## The MCP surface
 
@@ -744,7 +747,7 @@ metadata and descending only into the relevant branch:
   `wait_events` with `kinds: ["run"]` and `entity` set to a run id returns on
   each status change of that run, so waiting for a run is one call in a loop
   rather than `get_run` polling. Same filtering as `GET /v1/events`
-  ([docs/events-feed.md](docs/events-feed.md#over-mcp)). Service authoring (`edit_services`): `get_service`,
+  ([docs/events-feed.md](docs/events-feed.md#the-tools)). Service authoring (`edit_services`): `get_service`,
   `create_service`, `update_service`, `delete_service`, `secret_request` and
   `approval_request`.
   Management (gated by the matching capability): `update_space` /
@@ -787,11 +790,23 @@ REST-only is the **operator/account actions** that aren't role capabilities
 authoring a service on a driver without a config schema. The REST API under
 `/v1` also remains the full management plane.
 
+### Events
+
+On protocol revision 2026-07-28 `/mcp` also offers the MCP Events extension, by
+poll and by push. A client that supports it can subscribe to three event types and
+wake its agent: `yap.run.finished`, `yap.item.changed` and `yap.change` (anything
+in the change log). An event says what changed, by id and name, never a value, and
+reaches only those who may read it. Arguments, access rules and how to subscribe
+from Claude Code are in
+[docs/events-feed.md](docs/events-feed.md#mcp-events). `YAP_MCP_EVENTS=false`
+turns it off.
+
 ### Protocol revisions
 
 `/mcp` speaks MCP 2026-07-28 and the revisions before it: 2025-11-25,
 2025-06-18, 2025-03-26, 2024-11-05 and 2024-10-07. The client picks one when it
-connects, and the tools, widgets and instructions are the same on all of them.
+connects, and the tools, widgets and instructions are the same on all of them;
+only [events](#events) need 2026-07-28.
 The transport is streamable HTTP without sessions: every request is
 authenticated and answered on its own, and `GET` and `DELETE` answer `405`. A
 request body may be up to 12 MiB; a larger one gets a `413`.

@@ -10,6 +10,8 @@
  * It is also the last stop before a client: an error a tool or a resource did
  * not mean for the caller is logged here and answered as a bare internal error.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import {
   createMcpHandler,
   legacyStatelessFallback,
@@ -18,6 +20,7 @@ import {
   ProtocolErrorCode,
   type AuthInfo,
   type CallToolResult,
+  type ServerExtension,
   type ToolAnnotations,
 } from "@modelcontextprotocol/server";
 import type { z } from "zod";
@@ -31,6 +34,18 @@ export const MAX_MCP_REQUEST_BYTES = 12 * 1024 * 1024;
 
 /** A tool error whose message is meant for the caller: it becomes the text of an `isError` result. */
 export class ToolError extends Error {}
+
+/** One /mcp request, as handlers the SDK gives no request to find it (mcp/events.ts). */
+export interface McpCall {
+  session: SessionAuth;
+  /** Checks the request's credential again: `expired` can sign in again, `revoked` cannot. */
+  credentialStanding(): Promise<"valid" | "expired" | "revoked">;
+  /** Ends the response where it is, without a result. The client sees the connection close. */
+  close(): void;
+}
+
+/** What authentication resolved for one request. */
+export type McpCaller = Pick<McpCall, "session" | "credentialStanding">;
 
 export interface ToolContext {
   /** Who is calling: what authentication resolved for this request. */
@@ -79,13 +94,15 @@ export interface McpSurfaceOptions {
   logger: YapLogger;
   /** Serve only the revisions before 2026-07-28; a newer client falls back to one of them. */
   legacyOnly: boolean;
+  /** Protocol extensions to serve, given the way to the request being handled. */
+  extensions?(currentCall: () => McpCall): ServerExtension[];
 }
 
 export interface McpSurface {
   addTool: AddTool;
   addResource(resource: ResourceDefinition): void;
   /** Answers one request whose caller is already authenticated. */
-  handle(request: Request, session: SessionAuth): Promise<Response>;
+  handle(request: Request, caller: McpCaller): Promise<Response>;
   close(): Promise<void>;
 }
 
@@ -105,6 +122,12 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   const { logger } = options;
   const tools: (ToolWithArgs<z.ZodObject> | ToolWithoutArgs)[] = [];
   const resources: ResourceDefinition[] = [];
+  const calls = new AsyncLocalStorage<McpCall>();
+  const extensions = options.extensions?.(() => {
+    const call = calls.getStore();
+    if (!call) throw new Error("no MCP request is being handled");
+    return call;
+  });
 
   async function runTool(execute: () => Promise<ToolResult>): Promise<CallToolResult> {
     try {
@@ -138,8 +161,12 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
         // The lists are fixed while the server runs.
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
         logger,
+        ...(extensions ? { extensions } : {}),
       },
     );
+    const call = calls.getStore();
+    // Each request has a server of its own, so closing it ends that request alone.
+    if (call) call.close = () => void server.close().catch((err) => logger.error("closing an MCP request failed", err));
     for (const tool of tools) {
       const { name, description, annotations, _meta } = tool;
       const config = { description, annotations, _meta };
@@ -166,7 +193,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   return {
     addTool: (tool: ToolWithArgs<z.ZodObject> | ToolWithoutArgs) => void tools.push(tool),
     addResource: (resource) => void resources.push(resource),
-    handle: (request, session) => handler.fetch(request, { authInfo: toAuthInfo(session) }),
+    handle: (request, caller) => calls.run({ ...caller, close: () => {} }, () => handler.fetch(request, { authInfo: toAuthInfo(caller.session) })),
     close: () => handler.close(),
   };
 }

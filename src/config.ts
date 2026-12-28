@@ -194,6 +194,8 @@ export interface YapConfig {
    *  (YAP_MCP_LEGACY_ONLY=true). A client that asks for the newer one then
    *  falls back to an older. */
   mcpLegacyOnly: boolean;
+  /** Whether /mcp offers the MCP Events extension (off with YAP_MCP_EVENTS=false). */
+  mcpEvents: boolean;
   maxFileSizeBytes: number;
   /** "*" allows all MIME types. */
   mimeAllowlist: string[] | "*";
@@ -596,6 +598,7 @@ export function loadConfig(env: Env = process.env): YapConfig {
     oidc,
     keyLogin,
     mcpLegacyOnly: boolEnv(env, "YAP_MCP_LEGACY_ONLY", false),
+    mcpEvents: boolEnv(env, "YAP_MCP_EVENTS", true),
     maxFileSizeBytes: intEnv(env, "YAP_MAX_FILE_SIZE_BYTES", 50 * 1024 * 1024),
     mimeAllowlist,
     sideloadEnabled: env.YAP_SIDELOAD_ENABLED !== "false",
