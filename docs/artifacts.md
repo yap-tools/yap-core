@@ -2,7 +2,7 @@
 
 An artifact is a small HTML tool that belongs to a bundle and works on it: a day sheet, a board, a checklist, a chart over its items. It is one self-contained page, stored under a name. Whoever opens it sees it in the chat and works on the bundle's own data, with their own rights.
 
-An agent gets this guide over MCP with `help {topic: "artifacts"}`.
+An agent gets this guide over MCP with `help {topic: "artifacts"}`. Read it before writing a page or editing one: what tool descriptions and other docs say about pages is only a summary of it.
 
 ## Making one
 
@@ -31,7 +31,8 @@ One object, `yap`, is there before the page's own script runs.
 | | |
 |---|---|
 | `yap.call(op, params)` | Runs one op on the bundle and resolves with its result |
-| `yap.file(id)` | A file of the bundle as a `Blob`, by its id or the `file://` reference an item holds. Show it with `img.src = URL.createObjectURL(blob)` |
+| `yap.dataURL(ref)` | A file of the bundle as a `data:` address, by its id or the `file://` reference an item holds. This is how to show an image: see [Images](#images) |
+| `yap.file(ref)` | The same file as a `Blob`, for reading what is in it: `await blob.text()` |
 | `yap.context` | `{name, description, bundle: {name}, item_types, role, theme}`. `item_types` is `[{id, name, properties: [{id, name, datatype, required, multi, config?}]}]`, `role` the viewer's capabilities as an array of strings, `theme` `"light"` or `"dark"` as it was when the page opened |
 
 The ops are the `call` tools of the same names, with the same params and results. No bundle or space id is given: the bundle is always the artifact's own.
@@ -45,7 +46,7 @@ The ops are the `call` tools of the same names, with the same params and results
 | `delete_items` | `{ids}` | `{deleted}`, how many |
 | `get_doc`, `read_docs` | `{id}`, `{ids?}` | a doc with its `content`, `{data: [doc]}` |
 | `list_files` | `{}` | `{data: [{id, name, mimeType, size, status, createdAt}]}` |
-| `show_file` | `{ref: "file://<id>"}`, a file in this bundle | an expiring link, which the page cannot open: use `yap.file` |
+| `show_file` | `{ref: "file://<id>"}`, a file in this bundle | an expiring link, which the page cannot open: use `yap.dataURL` or `yap.file` |
 
 - **An item** is `{id, itemType, createdAt, updatedAt, values}`, and `values` goes by property name. A property without a value is missing from `values`, so an unticked box may be `undefined` rather than `false`. A `multi` property is an array. In `set`, `null` clears a property.
 - **Filters** are `[{property, op, value}]`, all of which must hold; `op` is `eq`, `neq`, `contains`, `gt`, `gte`, `lt`, `lte` or `in`. An item without a value matches none of them, `neq` included, so to find what is not done, get the items and look in the page. **Sort** is one `{property, direction}`, direction `"asc"` or `"desc"`.
@@ -55,9 +56,42 @@ The ops are the `call` tools of the same names, with the same params and results
 
 Several items can go in one `create_items`, `update_items` or `delete_items`. Do that rather than one call each.
 
+## Images
+
+`ref` is a file's id or the `file://` reference an item holds. Handle both ways it can fail: the file does not come, or the browser does not show it.
+
+```js
+async function showImage(img, ref) {
+  const failed = (why) => { message.textContent = "The image could not be shown" + why; };
+  img.onerror = () => failed(".");
+  try {
+    img.src = await yap.dataURL(ref);
+  } catch (e) {
+    failed(e.code === "forbidden" ? ": you may not read files here." : ": " + e.message);
+  }
+}
+```
+
+- **Do not use `URL.createObjectURL` for images.** A host puts its own rules around the page, and they differ. In ChatGPT an image from a `blob:` address has come up empty where the same file showed from a `data:` address. No address is certain to work in every host, so keep the `onerror`.
+- **A `data:` address is about a third larger than the file**, since it is base64, and the page holds all of it as text. Get the images on show rather than every one in the bundle, and keep the address in a variable if the image is drawn again. Each `yap.dataURL` fetches the file anew and counts as one call. Never write the address into an item or the HTML.
+- **An older server has no `yap.dataURL`.** If the page may run on one, make the address from `yap.file`, and use `imageAddress(ref)` in place of `yap.dataURL(ref)`:
+
+```js
+async function imageAddress(ref) {
+  if (yap.dataURL) return yap.dataURL(ref);
+  const blob = await yap.file(ref);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(new Error("the file could not be read"));
+    reader.readAsDataURL(blob);
+  });
+}
+```
+
 ## When a call is refused
 
-`yap.call` and `yap.file` reject with an `Error` that has a `code` and a `message`, and sometimes `details`. Catch it, tell the viewer in a short line in the page, and put the control back to what is stored.
+`yap.call`, `yap.file` and `yap.dataURL` reject with an `Error` that has a `code` and a `message`, and sometimes `details`. Catch it, tell the viewer in a short line in the page, and put the control back to what is stored.
 
 | `code` | What it means | What the page does |
 |---|---|---|
@@ -65,14 +99,14 @@ Several items can go in one `create_items`, `update_items` or `delete_items`. Do
 | `not_found` | The item, doc or file is gone, or the viewer lost access | Load the data again |
 | `invalid_request` | A value or param was not accepted | Show the `message`: it names the property |
 | `too_many_requests` | Too many calls | Wait, then try again |
-| anything else | The server, or the way to it, failed | Say it did not work and offer to try again. A write may have gone through, so load the data first |
+| anything else | The server, or the way to it, failed. `bad_gateway`: a file's bytes could not be fetched. `internal` from `yap.dataURL`: they came, but `the file could not be read` | Say it did not work and offer to try again. A write may have gone through, so load the data first |
 
 An error the page does not catch is shown as a line above it. Work inside `async` functions: Safari, and every browser on iPhone, hides the text of an error thrown anywhere else.
 
 ## Limits
 
 - The HTML is at most 1 MB.
-- Script and style must be inline. Images and fonts come from `data:` or `blob:` addresses. Nothing is loaded from the network, so no libraries and no outside fonts: draw a chart with elements or inline SVG.
+- Script and style must be inline. Images and fonts come from `data:` or `blob:` addresses; for images use `data:`, as [Images](#images) says. Nothing is loaded from the network, so no libraries and no outside fonts: draw a chart with elements or inline SVG.
 - Not available: `fetch`, browser storage, cookies, `eval`, workers, frames, form submits, `alert`, `confirm`, `prompt`, links that open a page, and new windows.
 - What must be kept goes in an item. What is lost when the page closes can be a variable.
 - At most 20 calls run at once and 120 start in any 60 seconds, files included. Over that a call rejects with `too_many_requests`.

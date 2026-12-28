@@ -24,4 +24,4 @@ A host that mounts the widget again may replay only the tool's input. The widget
 
 - **A page can still send data out.** WebRTC is not covered by any policy browsers enforce today, and WebKit opens a connection for `<link rel="preconnect">`, which can carry data in a host name. An artifact can read whatever its viewer can read in the bundle. Use artifacts in bundles where you trust everyone who holds `edit_bundles`.
 - **Messages to the host's window.** A page can post a message to the window of the host itself. Whether that is ignored depends on the host.
-- **S3 storage.** `yap.file` fetches from the store's own origin, so the store must allow cross-origin `GET`, and the host must let the widget reach it.
+- **S3 storage.** `yap.file` and `yap.dataURL` fetch from the store's own origin, so the store must allow cross-origin `GET`, and the host must let the widget reach it.

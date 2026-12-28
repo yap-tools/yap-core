@@ -51,14 +51,15 @@ items), static files, and services.
   html is therefore not secret: data belongs in items, never in the page.
   show_artifact opens one for the user, as a widget in the chat.
 - **Writing an artifact's page** — call help with {topic: "artifacts"} before
-  the first one: the whole guide, with two examples to start from. In short:
-  the page gets one object, yap. await yap.call(op, params) runs query_items,
-  get_items, create_items, update_items, delete_items, get_doc, read_docs,
-  list_files or show_file on the bundle, as the viewer, and rejects with an
-  error carrying code and message; await yap.file(id) gives a file as a Blob;
-  yap.context holds the item types, the viewer's capabilities (role) and the
-  theme. Script and style must be inline; there is no network, browser
-  storage, form submit, alert or confirm. At most ${ARTIFACT_LIMITS.atOnce} calls run at once and
+  you write or edit one: the whole guide, with two examples to start from. In
+  short: the page gets one object, yap. await yap.call(op, params) runs
+  query_items, get_items, create_items, update_items, delete_items, get_doc,
+  read_docs, list_files or show_file on the bundle, as the viewer, and rejects
+  with an error carrying code and message; img.src = await yap.dataURL(ref) shows an
+  image, by its file id or file:// reference; await yap.file(ref) gives any
+  other file as a Blob; yap.context holds the item types, the viewer's
+  capabilities (role) and the theme. Script and style must be inline; there is
+  no network, browser storage, form submit, alert or confirm. At most ${ARTIFACT_LIMITS.atOnce} calls run at once and
   ${ARTIFACT_LIMITS.perMinute} start in a minute. Read data from items, never write it into the page;
   hide what role does not allow; set values with textContent, never innerHTML;
   use buttons with click handlers; save a date or text field from a button, not

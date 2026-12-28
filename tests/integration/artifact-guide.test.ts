@@ -44,7 +44,26 @@ describe("the artifact guide", () => {
 
   it("is named where an agent decides to write one", async () => {
     expect(mcp.client.getInstructions()).toContain('help {topic: "artifacts"}');
-    expect((await mcp.call("load")).tools.call.second_tier.create_artifact.summary).toContain('help {topic: "artifacts"}');
+    const { second_tier } = (await mcp.call("load")).tools.call;
+    const names = ["create_artifact", "update_artifact", "patch_artifact"];
+    const full = (await mcp.call("get_tools", { names })).second_tier;
+    for (const name of names) {
+      expect(second_tier[name].summary, name).toMatch(/\(read help \{topic: "artifacts"\} before .*html\)\.$/);
+      expect(full[name].description.startsWith(second_tier[name].summary), name).toBe(true);
+    }
+  });
+
+  it("shows images by data URL, there and wherever else a page is described", async () => {
+    expect(guide).toContain("img.src = await yap.dataURL(ref)");
+    const described = [
+      await help(),
+      (await mcp.call("get_tools", { names: ["create_artifact"] })).second_tier.create_artifact.description,
+      ...["README.md", "skills/yap/reference.md"].map((file) => readFileSync(join(ROOT, file), "utf8")),
+    ];
+    for (const text of described) {
+      expect(text).toContain("yap.dataURL(");
+      expect(text).not.toContain("createObjectURL");
+    }
   });
 
   it("ships in the server package", () => {
