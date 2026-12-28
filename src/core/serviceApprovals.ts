@@ -34,7 +34,10 @@
  *   newly set or removed does (the page lists the set paths), and the person
  *   reloads.
  * - Reject needs no login: it changes nothing but the page, which then says
- *   the service stays off.
+ *   the service stays off, and the change log, which gets `approval_rejected`
+ *   on the service. That says a request was rejected, not that the service is
+ *   off (other pages stay open; an approved service stays approved), and not
+ *   that a person did it, since whoever holds the link can reject.
  */
 import { createHash } from "node:crypto";
 
@@ -344,7 +347,7 @@ const KEY_LOGIN_REFUSED: KeyLoginRefusalWords = {
 
 /**
  * A decision on the page (token checked by the caller). Reject uses the page
- * up and changes nothing else. Approve checks the service is still what the
+ * up, logs `approval_rejected` on the service and changes nothing else. Approve checks the service is still what the
  * page showed, logs the person in (an access key, or the ticket of a provider
  * login made for this page), checks they may, and marks it approved. A refused
  * approval (a wrong key, a missing capability, a changed service) leaves the
@@ -371,12 +374,16 @@ export async function decideApproval(
 
   if (input.decision === "reject") {
     const row = await getServiceRow(db, request.serviceId);
-    const claimed = await db.client
-      .update(serviceApprovals)
-      .set({ usedAt, decision: "rejected" })
-      .where(claimWhere)
-      .returning({ id: serviceApprovals.id });
-    if (claimed.length === 0) used();
+    // No login, so the event keeps the origin the request came in with.
+    await transact(db, function* (tx, record) {
+      const claimed: unknown[] = yield tx
+        .update(serviceApprovals)
+        .set({ usedAt, decision: "rejected" })
+        .where(claimWhere)
+        .returning({ id: serviceApprovals.id });
+      if (claimed.length === 0) used();
+      record({ kind: "service", op: "update", entityId: row.id, bundleId: row.bundleId, fields: ["approval_rejected"] });
+    });
     return { decision: "rejected", service: { id: row.id, name: row.name } };
   }
   if (input.decision !== "approve") throw invalid('decision must be "approve" or "reject"');

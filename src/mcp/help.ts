@@ -171,7 +171,13 @@ items), static files, and services.
   what is kept (7 days by default), so reload what you track and start from
   oldest - 1. To wait for a run: take a cursor with list_events, start the
   run, then wait_events with kinds ["run"], entity the run id and that
-  cursor, until its status is succeeded or failed.
+  cursor, until its status is succeeded or failed. To wait for a person's
+  decision on approval_request: take a cursor before you give out the link,
+  then wait_events with kinds ["service"], entity the service id and that
+  cursor, until fields says approved or approval_rejected, or expires_in has
+  passed. approval_rejected means a request was rejected, not that the
+  service is off. A secret_request is waited for the same way, until fields
+  says secrets.
 - **User doc** — account-level guidance attached to you, available across all
   your spaces. Docs flagged autoload are returned by load at session start.
 - **Widget** — an interactive panel some results render inline (file cards,

@@ -22,7 +22,7 @@ The code lives in `src/core/events.ts`.
 | `doc` | `create`, `update`, `delete` | creating, updating, patching and deleting a bundle doc |
 | `artifact` | `create`, `update`, `delete` | creating, updating, patching and deleting an artifact; an update names `name`, `description` or `html` |
 | `item_type` | `create`, `update`, `delete` | creating, renaming and deleting an item-type; adding, changing or deleting one of its properties (an `update` of the item-type) |
-| `service` | `create`, `update`, `delete` | authoring a service; approving it (`fields: ["approved"]`); entering its secrets through a secret form (`fields: ["secrets"]`) |
+| `service` | `create`, `update`, `delete` | authoring a service; approving it (`fields: ["approved"]`); rejecting an approval request for it (`fields: ["approval_rejected"]`, see [service-approval.md](service-approval.md#reject)); entering its secrets through a secret form (`fields: ["secrets"]`) |
 | `schedule` | `create`, `update`, `delete` | authoring a schedule; the scheduler's own bookkeeping when it fires, skips or disables one |
 | `run` | `create`, `status` | a run being queued (`create`, `status: "queued"`), then one `status` event each time its status changes (`running`, then `succeeded` or `failed`), including runs failed by boot recovery |
 | `bundle` | `create`, `update`, `delete` | creating (plus one `doc` and one `item_type` `create` for each the bundle was seeded with), renaming or re-describing, deleting |
@@ -59,13 +59,15 @@ The code lives in `src/core/events.ts`.
   is named `properties.<name>` (a rename gives both names). Never values.
 - `status` is set on `run` events only: the run's new status.
 - `actorUserId` is the user the change was made as; null when the system made
-  it (boot recovery, housekeeping, a sysadmin-key request).
+  it (boot recovery, housekeeping, a sysadmin-key request) or nobody was
+  logged in (a rejection on the approve page).
 - `source` says where it came from: `mcp`, `rest`, `schedule` (a schedule
   firing, as its owner), `driver` (a service's write-back, as the user the run
   runs as) or `system`. The CLI talks to the server over HTTP, so its changes
   arrive as `rest`. A run's `status` events carry the source and user of
   whoever started the run; the approve page and the secret form are `rest`,
-  made as the person who logged in on them.
+  made as the person who logged in on them. Rejecting on the approve page
+  needs no login, so that event has no actor.
 
 **No payloads.** An event carries ids and field names only. A client refetches
 what it needs through the normal API, which applies that client's permissions.

@@ -163,6 +163,14 @@ rather than a `get_run` poll, and `get_run` then reads the result. Taking the
 cursor before starting the run is what keeps a fast run from finishing between
 the start and the wait.
 
+**Waiting for a person.** The same pattern follows an approval request: take the
+cursor before giving out the link, then `wait_events` with `kinds: ["service"]`
+and `entity` set to the service id, until `fields` says `approved` or
+`approval_rejected` (see [service-approval.md](service-approval.md#reject) for
+what a rejection does and does not say), and stop at the request's
+`expires_in`. A secret form is waited for the same way, until `fields` says
+`secrets`.
+
 ## Example client
 
 A browser's `EventSource` cannot send an `Authorization` header, so read the
