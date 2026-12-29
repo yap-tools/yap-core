@@ -176,6 +176,78 @@ export const artifacts = sqliteTable(
   (t) => [uniqueIndex("artifacts_bundle_name_idx").on(t.bundleId, t.name)],
 );
 
+/**
+ * Artifact assets (core/assets.ts): script, style, images and fonts a bundle
+ * publishes for its artifacts' pages. An asset is a name; what it holds is in
+ * its revisions, which never change once written.
+ */
+export const artifactAssets = sqliteTable(
+  "artifact_assets",
+  {
+    id: text("id").primaryKey(),
+    bundleId: text("bundle_id")
+      .notNull()
+      .references(() => bundles.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    // The highest revision number ever given out here, so a deleted one is not used again.
+    lastRevision: integer("last_revision").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [uniqueIndex("artifact_assets_bundle_name_idx").on(t.bundleId, t.name)],
+);
+
+export const artifactAssetRevisions = sqliteTable(
+  "artifact_asset_revisions",
+  {
+    id: text("id").primaryKey(),
+    assetId: text("asset_id")
+      .notNull()
+      .references(() => artifactAssets.id, { onDelete: "cascade" }),
+    revision: integer("revision").notNull(),
+    mimeType: text("mime_type").notNull(),
+    size: integer("size").notNull(),
+    // Hex SHA-256 of the bytes, checked on every read.
+    sha256: text("sha256").notNull(),
+    // The revision's own bytes, never a file's: a file's upload link can outlive its completion.
+    storageKey: text("storage_key").notNull(),
+    // 1: may be imported into another bundle. Set per revision, by hand.
+    shareable: integer("shareable").notNull().default(0),
+    // Where an imported revision was copied from. No foreign keys: the copy
+    // outlives its source. Shown only to a caller who may read the source.
+    sourceBundleId: text("source_bundle_id"),
+    sourceAssetId: text("source_asset_id"),
+    sourceRevision: integer("source_revision"),
+    // Where a sideloaded revision was downloaded from, without query or fragment.
+    // Shown only to those who may publish in the bundle.
+    sourceUrl: text("source_url"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("artifact_asset_revisions_asset_revision_idx").on(t.assetId, t.revision)],
+);
+
+/** The asset revisions an artifact's page may load, by asset name. */
+export const artifactAssetPins = sqliteTable(
+  "artifact_asset_pins",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    // No cascade: a revision in use cannot be deleted. Deleting the bundle
+    // takes the pins and the revisions together.
+    revisionId: text("revision_id")
+      .notNull()
+      .references(() => artifactAssetRevisions.id),
+  },
+  (t) => [
+    uniqueIndex("artifact_asset_pins_artifact_name_idx").on(t.artifactId, t.name),
+    index("artifact_asset_pins_revision_idx").on(t.revisionId),
+  ],
+);
+
 export const itemTypes = sqliteTable(
   "item_types",
   {

@@ -69,11 +69,12 @@ describeEachAdapter("artifacts", (adapter) => {
       name: "Day sheet",
       description: "Today's items",
       html: PAGE,
+      assets: [],
       createdAt: expect.any(String),
       updatedAt: expect.any(String),
     });
     const { id } = created.body;
-    const { html: _html, ...info } = created.body;
+    const { html: _html, assets: _assets, ...info } = created.body;
 
     expect((await alice.get(base())).body).toEqual({ data: [info] });
     expect((await alice.get(`/v1/bundles/${bundleId}`)).body.artifacts).toEqual([info]);
@@ -112,6 +113,7 @@ describeEachAdapter("artifacts", (adapter) => {
         name: "Chart",
         description: "Items per week",
         html: PAGE,
+        assets: [],
         createdAt: expect.any(String),
         updatedAt: expect.any(String),
       });

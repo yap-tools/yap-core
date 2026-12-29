@@ -16,12 +16,13 @@ space                (top level; spaces do not nest)
 └── bundle
     ├── docs         (named bundle docs; autoloaded binding instructions and read-on-demand docs)
     ├── artifacts    (small HTML tools that work on the bundle: a day sheet, a board, a chart)
+    ├── assets       (script, style, images and fonts those pages share)
     ├── item-types   (schemas; each holds many items — this is where "todos" live)
     ├── files
     └── services     (named, driver-backed capabilities; agents run them, and author them with settings only)
 ```
 
-Autoloaded bundle docs are where binding operating instructions belong; non-autoloaded bundle docs stay available to read on demand. Outside the tree: **user docs** — account-level notes that travel with the user (optionally autoloaded). A free-form note with no bundle context → user doc. Structured data → items of an item-type inside a bundle. A page that shows or works on those items → an artifact in the same bundle (needs `edit_bundles`), opened for the user with `show_artifact` (read the guide before writing or editing one: MCP `help {topic: "artifacts"}`); keep the data in the items, never in its HTML, which anyone who can read the bundle can read. If several spaces or bundles could match the user's intent, ask the user rather than guessing.
+Autoloaded bundle docs are where binding operating instructions belong; non-autoloaded bundle docs stay available to read on demand. Outside the tree: **user docs** — account-level notes that travel with the user (optionally autoloaded). A free-form note with no bundle context → user doc. Structured data → items of an item-type inside a bundle. A page that shows or works on those items → an artifact in the same bundle (needs `edit_bundles`), opened for the user with `show_artifact` (read the guide before writing or editing one: MCP `help {topic: "artifacts"}`); keep the data in the items, never in its HTML, which anyone who can read the bundle can read. A library, style, logo or font that several pages need → an asset of the bundle, which each page names in `assets`; `import_asset` copies one from another bundle that allows it, and `sideload_asset` takes one from the web (an exact version, and for script a digest from a source other than the URL; without one, ask the user). If several spaces or bundles could match the user's intent, ask the user rather than guessing.
 
 ## Connect
 

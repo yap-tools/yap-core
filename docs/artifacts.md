@@ -33,6 +33,7 @@ One object, `yap`, is there before the page's own script runs.
 | `yap.call(op, params)` | Runs one op on the bundle and resolves with its result |
 | `yap.dataURL(ref)` | A file of the bundle as a `data:` address, by its id or the `file://` reference an item holds. This is how to show an image: see [Images](#images) |
 | `yap.file(ref)` | The same file as a `Blob`, for reading what is in it: `await blob.text()` |
+| `yap.script(name)`, `yap.style(name)`, `yap.assetURL(name)` | Load an asset the artifact was saved with: see [Assets](#assets) |
 | `yap.context` | `{name, description, bundle: {name}, item_types, role, theme}`. `item_types` is `[{id, name, properties: [{id, name, datatype, required, multi, config?}]}]`, `role` the viewer's capabilities as an array of strings, `theme` `"light"` or `"dark"` as it was when the page opened |
 
 The ops are the `call` tools of the same names, with the same params and results. No bundle or space id is given: the bundle is always the artifact's own.
@@ -89,14 +90,73 @@ async function imageAddress(ref) {
 }
 ```
 
+## Assets
+
+An asset is script, style, an image or a font that belongs to the bundle and that several of its pages can share. The page loads it by name, so a library or a logo is stored once instead of in every page.
+
+1. `list_assets`, or `assets` in `load_bundle`, says what the bundle has. `create_asset` publishes a new one, from text, base64 or a file of the bundle:
+   `create_asset {name: "bars.js", content: "window.bars = (el, rows) => { … };", description: "Draws a bar chart"}`
+2. Name the assets a page uses when saving it. This is the whole list, and the page can load nothing that is not on it:
+   `create_artifact {name, description, html, assets: ["bars.js", "base.css", "logo.png", "brand.woff2"]}`
+3. Load them in the page:
+
+```js
+async function start() {
+  await yap.style("base.css");
+  await yap.script("bars.js");
+  bars(document.getElementById("chart"), rows);
+  document.getElementById("logo").src = await yap.assetURL("logo.png");
+  const font = new FontFace("Brand", `url(${await yap.assetURL("brand.woff2")})`);
+  document.fonts.add(await font.load());
+}
+start().catch((e) => { message.textContent = "The page could not start: " + e.message; });
+```
+
+- **`yap.script(name)`** runs the script and resolves when it has run. It runs once, however often it is asked for. It is a classic script and not a module: what it declares with `var`, `function` or on `window` is there for the page afterwards. It must hold everything it needs, as `import` and the network do not work. If it throws, the call rejects with `script_failed`, and it is not run again.
+- **`yap.style(name)`** adds the style to the page, once. Addresses inside it must be `data:`.
+- **`yap.assetURL(name)`** resolves with a `data:` address for an image or a font.
+- **Each asset is one call**, whether it is asked for once or many times. If it does not come, the call rejects as any other does, and can be tried again.
+- **An older server has no assets.** Where the page may run on one, check `if (yap.script)` first.
+
+**Revisions.** What an asset holds never changes. `update_asset` with new bytes makes revision 2, and pages keep the revision they were saved with. In `assets`, a name alone keeps the revision the artifact has, or takes the newest if the asset is new to it. To move a page, say so: `update_artifact {id, assets: [{name: "bars.js", revision: 2}, "base.css"]}`, or `revision: "latest"`. Open the page afterwards to see that it still works. Leaving `assets` out of an edit changes nothing, and `[]` removes them all. A revision that an artifact has cannot be deleted; `get_asset` says which artifacts have it.
+
+**A file is copied.** `create_asset {name, file: "file://<id>"}` takes the file's bytes as they are now. Replacing or deleting the file later changes no asset. To use the new bytes, publish them as a new revision.
+
+**From the web.** `sideload_asset` has the server download a file from an `https` address and publish it. The page loads the bundle's copy and never the address, so it also works when the address is gone:
+`sideload_asset {url: "https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js", name: "chart.js", integrity: "sha384-…"}`
+
+- **Name one exact version and one file.** `chart.js@4.4.0/dist/chart.umd.min.js` stays the same. `latest`, a range such as `@4` or `^4.4`, and an address without a version answer with something else tomorrow.
+- **Take the build made for browsers**, usually named `.umd.min.js`, `.iife.js` or `.min.js` under `dist`. It must be one classic script with everything inside. A file with `import` or `export`, or one that calls `require`, does not run.
+- **Script needs `integrity`**, a digest of that exact file: `sha256-`, `sha384-` or `sha512-` and base64, as in the `integrity` attribute of a script tag. The server compares it with what it downloaded before it publishes anything. Give it for other types too when you have it.
+- **The digest must come from somewhere else than the file.** Good sources are the project's own release notes or documentation for that version, or the user. Two things do not count: the digest of the package's tarball, such as npm's `dist.integrity`, which is for another file, and a digest worked out from the same download, which matches whatever came.
+- **Without such a digest, stop.** Publish nothing, and ask the user for a trusted digest, or for a local file they have verified, which then goes through `upload_request` and `create_asset {file}`. Do not fetch the script with `sideload_file` to get past the check.
+- **An upgrade is all of it again:** the new exact version, its own digest and `upgrade: true`, which adds a revision to the asset of that name. Then move the artifacts to it.
+- If the digest does not match, nothing is published. Check the version, the file name and the source of the digest. Never replace the digest with one that fits.
+- `get_asset` shows those with `edit_bundles` where a revision was downloaded from (`sourceUrl`, without any query). A copy imported into another bundle does not carry it.
+
+**Who may do what.** Publishing, changing, sharing and deleting an asset need `edit_bundles`, as writing a page does, since its script runs with the rights of whoever opens the page. Taking the bytes from a file needs `read_files` too. Everyone who can open the bundle can read its assets, also those who may not read its files: do not publish what they should not see.
+
+**From another bundle.** `import_asset` copies one revision into the bundle:
+`import_asset {source_bundle_id, source_asset: "bars.js", source_revision: 2, name: "bars.js"}`
+
+- Someone with `edit_bundles` on the source first allows that revision with `share_asset {id, revision: 2, shareable: true}`. Every new revision and every copy starts out not shareable. Ask the user before allowing it.
+- Whoever imports needs `read_files` on the source and `edit_bundles` on the destination. `shareable` gives nobody access to the source: without it, the source is `not_found`.
+- Say who will be able to read the copy before making it: everyone who can open the destination.
+- The copy is the destination's own. It keeps working when the source is changed, no longer shareable, out of reach or deleted, and those only stop later imports. Nothing updates it by itself. To upgrade, import the later revision with `upgrade: true`, which adds a revision to the asset of that name, then move the artifacts to it.
+- Where a copy came from, and whether there is a newer revision to import (`newerRevision`), is shown by `get_asset` to those who may read files in the source right then. Others see only `imported: true`.
+- `shareable` governs imports in Yap. It cannot stop someone who can read the bytes from taking them elsewhere.
+
+**Limits.** An asset is at most 1 MB. An artifact has at most 20, 4 MB together. The types are `text/javascript`, `text/css`, `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/avif`, `image/svg+xml`, `image/x-icon`, `font/woff2`, `font/woff`, `font/ttf` and `font/otf`. A name has lowercase letters, digits, `.`, `_` and `-`, and cannot be changed.
+
 ## When a call is refused
 
-`yap.call`, `yap.file` and `yap.dataURL` reject with an `Error` that has a `code` and a `message`, and sometimes `details`. Catch it, tell the viewer in a short line in the page, and put the control back to what is stored.
+`yap.call`, `yap.file`, `yap.dataURL` and the calls for assets reject with an `Error` that has a `code` and a `message`, and sometimes `details`. Catch it, tell the viewer in a short line in the page, and put the control back to what is stored.
 
 | `code` | What it means | What the page does |
 |---|---|---|
 | `forbidden` | The viewer may not do this. Their role can change while the page is open | Say so, and leave the rest working. Do not try again |
-| `not_found` | The item, doc or file is gone, or the viewer lost access | Load the data again |
+| `not_found` | The item, doc or file is gone, or the viewer lost access. For an asset: it is not in the artifact's `assets` | Load the data again |
+| `conflict` | The artifact was saved with another revision of the asset since the page opened | Ask the viewer to open it again |
 | `invalid_request` | A value or param was not accepted | Show the `message`: it names the property |
 | `too_many_requests` | Too many calls | Wait, then try again |
 | anything else | The server, or the way to it, failed. `bad_gateway`: a file's bytes could not be fetched. `internal` from `yap.dataURL`: they came, but `the file could not be read` | Say it did not work and offer to try again. A write may have gone through, so load the data first |
@@ -106,14 +166,14 @@ An error the page does not catch is shown as a line above it. Work inside `async
 ## Limits
 
 - The HTML is at most 1 MB.
-- Script and style must be inline. Images and fonts come from `data:` or `blob:` addresses; for images use `data:`, as [Images](#images) says. Nothing is loaded from the network, so no libraries and no outside fonts: draw a chart with elements or inline SVG.
+- Script and style must be inline or [assets](#assets) of the bundle. Images and fonts come from `data:` or `blob:` addresses; for images use `data:`, as [Images](#images) says. Nothing is loaded from the network, so a library or a font has to be published as an asset first (`sideload_asset` takes one from the web). For a simple chart, elements or inline SVG are enough.
 - Not available: `fetch`, browser storage, cookies, `eval`, workers, frames, form submits, `alert`, `confirm`, `prompt`, links that open a page, and new windows.
 - What must be kept goes in an item. What is lost when the page closes can be a variable.
-- At most 20 calls run at once and 120 start in any 60 seconds, files included. Over that a call rejects with `too_many_requests`.
+- At most 20 calls run at once and 120 start in any 60 seconds, files and assets included. Over that a call rejects with `too_many_requests`.
 - The frame follows the page's height, up to 10,000 pixels; past that the page scrolls. Do not size the page by the window (`100vh`).
 - Leave no room for the host's own controls in full screen. The widget around the page does that, by what the host reports.
 - The page does not hear of changes made elsewhere. Load the data again after a write, or give the viewer a button for it.
-- A page cannot run services, or change docs, files, the schema or roles.
+- A page cannot run services, or change docs, files, assets, the schema or roles, and it can load only the assets it was saved with.
 - A page has ways to send out what it can read that browsers do not close, so keep artifacts to bundles where everyone who holds `edit_bundles` is trusted.
 
 ## Example: a checklist

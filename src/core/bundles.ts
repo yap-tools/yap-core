@@ -9,6 +9,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { deleteBlobsAfterCommit, type BlobStore } from "../blob/index.js";
 import type { Db } from "../db/index.js";
 import type { YapLogger } from "../logger.js";
+import { assetStorageKeys } from "./assetBlobs.js";
 import { effectiveCapabilities, hasAnyCapability, requireCapability, resolveCapability } from "./capabilities.js";
 import { forbidden, invalid, notFound } from "./errors.js";
 import { logged, signalGrantsChanged, transact } from "./events.js";
@@ -264,7 +265,7 @@ export async function requireBundleReadAccess(db: Db, userId: string, ctx: Bundl
 
 /**
  * The capability gate for everything *inside* a bundle (items, item-types,
- * docs, artifacts, files, services). It keeps the bundle's existence hidden the same way the
+ * docs, artifacts, assets, files, services). It keeps the bundle's existence hidden the same way the
  * bundle resource does: a true outsider — reached by no grant and holding no
  * other capability here — gets a 404, never a 403 that would confirm the
  * bundle exists. Anyone who can already see the bundle but lacks this one
@@ -389,10 +390,11 @@ export async function deleteBundle(
       .select({ storageKey: files.storageKey })
       .from(files)
       .where(eq(files.bundleId, bundleId));
+    const assetKeys = yield* assetStorageKeys(db, tx, [bundleId]);
     yield tx.delete(bundles).where(eq(bundles.id, bundleId));
     yield tx.delete(grants).where(and(eq(grants.resourceType, "bundle"), eq(grants.resourceId, bundleId)));
     record({ kind: "bundle", op: "delete", entityId: bundleId, bundleId, spaceId: ctx.bundle.spaceId });
-    return fileRows.map((r) => r.storageKey);
+    return [...fileRows.map((r) => r.storageKey), ...assetKeys];
   });
   signalGrantsChanged(db);
   await deleteBlobsAfterCommit(blob, storageKeys, logger);

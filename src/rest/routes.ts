@@ -15,6 +15,7 @@ import { z } from "zod";
 import { runWithScope } from "../core/authScope.js";
 import { runWithOrigin } from "../core/events.js";
 import * as artifactsCore from "../core/artifacts.js";
+import * as assetsCore from "../core/assets.js";
 import * as bundlesCore from "../core/bundles.js";
 import { describeDriver } from "../core/drivers/registry.js";
 import * as bundleDocsCore from "../core/bundleDocs.js";
@@ -546,7 +547,8 @@ export function registerRestRoutes(server: YapServer): void {
       const itemTypes = (await itemTypesCore.listItemTypesUnchecked(db, ctx.bundle.id)).map(itemTypesCore.itemTypeView);
       const docs = (await bundleDocsCore.listDocsUnchecked(db, ctx.bundle.id)).map(bundleDocsCore.docInfoView);
       const artifacts = await artifactsCore.listArtifactsUnchecked(db, ctx.bundle.id);
-      return c.json({ ...ctx.bundle, role, docs, artifacts, itemTypes });
+      const assets = await assetsCore.listAssetsUnchecked(db, ctx.bundle.id);
+      return c.json({ ...ctx.bundle, role, docs, artifacts, assets, itemTypes });
     }),
   );
 
@@ -648,7 +650,7 @@ export function registerRestRoutes(server: YapServer): void {
     handle(async (c, auth) => {
       const userId = requireUser(auth);
       const body = parseBody(
-        z.object({ name: z.string(), description: z.string(), html: z.string() }),
+        z.object({ name: z.string(), description: z.string(), html: z.string(), assets: z.array(z.unknown()).optional() }),
         await jsonBody(c),
       );
       return c.json(await artifactsCore.createArtifact(db, userId, param(c, "id"), body), 201);
@@ -675,11 +677,12 @@ export function registerRestRoutes(server: YapServer): void {
     "/v1/bundles/:id/artifacts/:artifactRef",
     handle(async (c, auth) => {
       const userId = requireUser(auth);
-      const { edits, ...fields } = parseBody(
+      const { edits, assets, ...fields } = parseBody(
         z.object({
           name: z.string().optional(),
           description: z.string().optional(),
           html: z.string().optional(),
+          assets: z.array(z.unknown()).optional(),
           edits: z.array(z.unknown()).optional(),
         }),
         await jsonBody(c),
@@ -687,13 +690,13 @@ export function registerRestRoutes(server: YapServer): void {
       const bundleId = param(c, "id");
       const ref = param(c, "artifactRef");
       if (edits !== undefined) {
-        // Refused rather than dropped: edits patch the html and nothing else.
+        // Refused rather than dropped: edits patch the html, and only the asset list may change with it.
         if (Object.keys(fields).length > 0) {
           throw invalid("edits cannot be combined with name, description or html");
         }
-        return c.json(await artifactsCore.patchArtifact(db, userId, bundleId, ref, edits));
+        return c.json(await artifactsCore.patchArtifact(db, userId, bundleId, ref, edits, assets));
       }
-      return c.json(await artifactsCore.updateArtifact(db, userId, bundleId, ref, fields));
+      return c.json(await artifactsCore.updateArtifact(db, userId, bundleId, ref, { ...fields, assets }));
     }),
   );
 
@@ -702,6 +705,103 @@ export function registerRestRoutes(server: YapServer): void {
     handle(async (c, auth) => {
       const userId = requireUser(auth);
       await artifactsCore.deleteArtifact(db, userId, param(c, "id"), param(c, "artifactRef"));
+      return c.json({ deleted: true });
+    }),
+  );
+
+  // ---- Assets ------------------------------------------------------------------
+  // Bodies go by the MCP tools' param names; the core checks each value.
+
+  const assetBody = async (c: Context, fields: string[]) => {
+    const shape = Object.fromEntries(fields.map((field) => [field, z.unknown().optional()]));
+    return parseBody(z.strictObject(shape), await jsonBody(c));
+  };
+  const assetBytes = ["file", "content", "content_base64", "mime_type"];
+  const importFields = ["source_bundle_id", "source_asset", "source_revision", "name", "description", "upgrade"];
+
+  app.get(
+    "/v1/bundles/:id/assets",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      return c.json({ data: await assetsCore.listAssets(db, userId, param(c, "id")) });
+    }),
+  );
+
+  app.post(
+    "/v1/bundles/:id/assets",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      const body = await assetBody(c, ["name", "description", ...assetBytes]);
+      return c.json(await assetsCore.createAsset(fileEnv, userId, param(c, "id"), body as { name: unknown }), 201);
+    }),
+  );
+
+  app.post(
+    "/v1/bundles/:id/assets/import",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      const body = (await assetBody(c, importFields)) as Parameters<typeof assetsCore.importAsset>[3];
+      return c.json(await assetsCore.importAsset(fileEnv, userId, param(c, "id"), body), 201);
+    }),
+  );
+
+  app.post(
+    "/v1/bundles/:id/assets/sideload",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      const body = await assetBody(c, ["url", "name", "integrity", "mime_type", "description", "upgrade"]);
+      return c.json(await assetsCore.sideloadAsset(fileEnv, userId, param(c, "id"), body as Parameters<typeof assetsCore.sideloadAsset>[3]), 201);
+    }),
+  );
+
+  app.get(
+    "/v1/bundles/:id/assets/:assetRef",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      return c.json(await assetsCore.getAsset(db, userId, param(c, "id"), param(c, "assetRef")));
+    }),
+  );
+
+  app.patch(
+    "/v1/bundles/:id/assets/:assetRef",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      const body = await assetBody(c, ["description", ...assetBytes]);
+      return c.json(await assetsCore.updateAsset(fileEnv, userId, param(c, "id"), param(c, "assetRef"), body));
+    }),
+  );
+
+  app.delete(
+    "/v1/bundles/:id/assets/:assetRef",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      await assetsCore.deleteAsset(fileEnv, userId, param(c, "id"), param(c, "assetRef"));
+      return c.json({ deleted: true });
+    }),
+  );
+
+  app.get(
+    "/v1/bundles/:id/assets/:assetRef/revisions/:revision",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      return c.json(await assetsCore.readAsset(fileEnv, userId, param(c, "id"), param(c, "assetRef"), param(c, "revision")));
+    }),
+  );
+
+  app.patch(
+    "/v1/bundles/:id/assets/:assetRef/revisions/:revision",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      const { shareable } = await assetBody(c, ["shareable"]);
+      return c.json(await assetsCore.shareAsset(db, userId, param(c, "id"), param(c, "assetRef"), param(c, "revision"), shareable));
+    }),
+  );
+
+  app.delete(
+    "/v1/bundles/:id/assets/:assetRef/revisions/:revision",
+    handle(async (c, auth) => {
+      const userId = requireUser(auth);
+      await assetsCore.deleteAsset(fileEnv, userId, param(c, "id"), param(c, "assetRef"), param(c, "revision"));
       return c.json({ deleted: true });
     }),
   );

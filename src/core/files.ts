@@ -26,7 +26,8 @@ import type { YapConfig } from "../config.js";
 import { signToken } from "../crypto.js";
 import type { Db } from "../db/index.js";
 import type { YapLogger } from "../logger.js";
-import { getBundleContext, requireBundleCapability } from "./bundles.js";
+import { bundleCapabilityCtx, getBundleContext, requireBundleCapability } from "./bundles.js";
+import { hasAnyCapability } from "./capabilities.js";
 import { currentOrigin, logged, runWithOrigin, transact, type Change } from "./events.js";
 import { createEgress, isEgressRefusal, type Egress, type EgressResponse } from "./drivers/egress.js";
 import {
@@ -339,16 +340,19 @@ function withinBudget<T>(work: Promise<T>, budget: AbortSignal): Promise<T> {
   });
 }
 
+type UrlSchemes = readonly string[];
+const HTTP_OR_HTTPS: UrlSchemes = ["http:", "https:"];
+
 /** A sideload URL: http(s) only, and nothing but a location — credentials in
  * the URL would be a header the caller is not allowed to send. */
-function sideloadUrl(raw: string, base?: URL): URL | null {
+function sideloadUrl(raw: string, schemes: UrlSchemes, base?: URL): URL | null {
   let url: URL;
   try {
     url = new URL(raw, base);
   } catch {
     return null;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (!schemes.includes(url.protocol)) return null;
   if (url.username || url.password) return null;
   return url;
 }
@@ -375,10 +379,13 @@ async function sideloadGet(egress: Egress, url: URL, budget: AbortSignal, logger
   }
 }
 
+const schemeNames = (schemes: UrlSchemes) => (schemes.includes("http:") ? "http(s)" : "https");
+
 /** Follows redirects by hand so every hop goes back through the guard. */
 async function sideloadFetch(
   egress: Egress,
   start: URL,
+  schemes: UrlSchemes,
   budget: AbortSignal,
   logger?: YapLogger,
 ): Promise<{ response: EgressResponse; url: URL }> {
@@ -392,8 +399,8 @@ async function sideloadFetch(
     if (hops === MAX_SIDELOAD_REDIRECTS) {
       throw badGateway(`the URL redirected more than ${MAX_SIDELOAD_REDIRECTS} times`);
     }
-    const next = sideloadUrl(location, url);
-    if (!next) throw badGateway("the URL redirected to a location that is not a plain http(s) URL");
+    const next = sideloadUrl(location, schemes, url);
+    if (!next) throw badGateway(`the URL redirected to a location that is not a plain ${schemeNames(schemes)} URL`);
     url = next;
   }
 }
@@ -432,7 +439,7 @@ function urlFileName(url: URL): string {
 }
 
 /** A media type without its parameters, as it is stored: `Text/Plain; charset=utf-8` → `text/plain`. */
-function bareMediaType(raw: string | null | undefined): string {
+export function bareMediaType(raw: string | null | undefined): string {
   return (raw ?? "").split(";")[0]!.trim().toLowerCase();
 }
 
@@ -466,6 +473,66 @@ function sideloadBody(body: ReadableStream<Uint8Array> | null, budget: AbortSign
   );
 }
 
+/** What a download hands to whoever stores it. */
+export interface Download {
+  headers: EgressResponse["headers"];
+  /** Where the redirects ended. */
+  url: URL;
+  body: Readable;
+}
+
+/**
+ * Downloads a caller-supplied URL for `store`, under every rule sideloading
+ * has: the instance's switch, a plain GET without credentials, the guarded
+ * egress on each redirect hop, one time budget for all of it, and the size the
+ * response declares. `store` has to bound the bytes it reads and check the
+ * type. `maxBytes` and `schemes` can only be narrower than a file's.
+ */
+export async function download<T>(
+  env: FileEnv,
+  rawUrl: unknown,
+  { maxBytes, schemes = HTTP_OR_HTTPS }: { maxBytes: number; schemes?: UrlSchemes },
+  store: (from: Download) => Promise<T>,
+): Promise<T> {
+  const { config } = env;
+  requireSideloading(config);
+  const start = typeof rawUrl === "string" ? sideloadUrl(rawUrl, schemes) : null;
+  if (!start) throw invalid(`url must be an absolute ${schemeNames(schemes)} URL without embedded credentials`);
+  const egress = createEgress(config, env.resolver, env.fetchImpl);
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), config.sideloadTimeoutMs);
+  let response: EgressResponse | undefined;
+  try {
+    const fetched = await sideloadFetch(egress, start, schemes, budget.signal, env.logger);
+    response = fetched.response;
+    if (response.status < 200 || response.status >= 300) {
+      throw badGateway(`the URL answered with HTTP ${response.status}`);
+    }
+    const declaredSize = response.headers.get("content-length") ?? "";
+    if (/^\d+$/.test(declaredSize) && Number(declaredSize) > maxBytes) {
+      throw tooLarge(`file exceeds the maximum size of ${maxBytes} bytes`);
+    }
+    return await store({ headers: response.headers, url: fetched.url, body: sideloadBody(response.body, budget.signal) });
+  } catch (err) {
+    if (err instanceof SideloadTimeout) {
+      throw gatewayTimeout(`the URL did not finish downloading within ${config.sideloadTimeoutMs} ms`);
+    }
+    if (err instanceof SideloadTransferFailed) throw badGateway("the download broke off before it completed");
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    // An unread body (a refusal, or a write that never started) must not hold
+    // its connection; one the writer took over is already locked and released.
+    void response?.body?.cancel().catch(() => {});
+    await egress.dispose().catch(() => {});
+  }
+}
+
+/** The operator's switch for the server fetching a caller's URL. */
+export function requireSideloading(config: YapConfig): void {
+  if (!config.sideloadEnabled) throw forbidden("sideloading is disabled on this instance");
+}
+
 /**
  * Sideload: fetch a caller-supplied URL server-side and store it as a
  * finalized file, in one synchronous call. The caller supplies a location and
@@ -480,58 +547,32 @@ export async function sideloadFile(
   input: { url: string; name?: string; mime_type?: string },
 ): Promise<FileInfo> {
   const { db, config } = env;
-  if (!config.sideloadEnabled) throw forbidden("sideloading is disabled on this instance");
+  requireSideloading(config);
   const ctx = await getBundleContext(db, bundleId);
   await requireBundleCapability(db, userId, "edit_files", ctx);
 
   // Both transports land here, and MCP params arrive untyped.
-  const start = typeof input.url === "string" ? sideloadUrl(input.url) : null;
-  if (!start) throw invalid("url must be an absolute http(s) URL without embedded credentials");
   const rawName = optionalText(input.name, "name");
   const givenName = rawName !== undefined ? cleanFileName(rawName) : undefined;
   const givenMime = bareMediaType(optionalText(input.mime_type, "mime_type"));
-  const disallowed = (mimeType: string) =>
-    unsupportedMediaType(`MIME type ${mimeType} is not allowed`, { allowed: config.mimeAllowlist });
-  if (givenMime && !mimeAllowed(config, givenMime)) throw disallowed(givenMime);
+  const requireAllowed = (mimeType: string) => {
+    if (mimeType && !mimeAllowed(config, mimeType)) {
+      throw unsupportedMediaType(`MIME type ${mimeType} is not allowed`, { allowed: config.mimeAllowlist });
+    }
+  };
+  requireAllowed(givenMime);
 
-  const egress = createEgress(config, env.resolver, env.fetchImpl);
-  const budget = new AbortController();
-  const timer = setTimeout(() => budget.abort(), config.sideloadTimeoutMs);
-  let response: EgressResponse | undefined;
-  try {
-    const fetched = await sideloadFetch(egress, start, budget.signal, env.logger);
-    response = fetched.response;
-    if (response.status < 200 || response.status >= 300) {
-      throw badGateway(`the URL answered with HTTP ${response.status}`);
-    }
-    const mimeType = givenMime || bareMediaType(response.headers.get("content-type"));
-    if (mimeType && !mimeAllowed(config, mimeType)) throw disallowed(mimeType);
-    const declaredSize = response.headers.get("content-length") ?? "";
-    if (/^\d+$/.test(declaredSize) && Number(declaredSize) > config.maxFileSizeBytes) {
-      throw tooLarge(`file exceeds the maximum size of ${config.maxFileSizeBytes} bytes`);
-    }
+  return download(env, input.url, { maxBytes: config.maxFileSizeBytes }, async ({ headers, url, body }) => {
+    const mimeType = givenMime || bareMediaType(headers.get("content-type"));
+    requireAllowed(mimeType);
     const name =
       givenName ??
-      derivedFileName(dispositionFileName(response.headers.get("content-disposition"))) ??
-      derivedFileName(urlFileName(fetched.url)) ??
+      derivedFileName(dispositionFileName(headers.get("content-disposition"))) ??
+      derivedFileName(urlFileName(url)) ??
       "download";
-
-    const stream = sideloadBody(response.body, budget.signal);
-    const { ref: _ref, ...file } = await writeFileUnchecked(env, userId, bundleId, { name, mimeType, stream });
+    const { ref: _ref, ...file } = await writeFileUnchecked(env, userId, bundleId, { name, mimeType, stream: body });
     return file;
-  } catch (err) {
-    if (err instanceof SideloadTimeout) {
-      throw gatewayTimeout(`the URL did not finish downloading within ${config.sideloadTimeoutMs} ms`);
-    }
-    if (err instanceof SideloadTransferFailed) throw badGateway("the download broke off before it completed");
-    throw err;
-  } finally {
-    clearTimeout(timer);
-    // An unread body (a refusal, or a write that never started) must not hold
-    // its connection; one the writer took over is already locked and released.
-    void response?.body?.cancel().catch(() => {});
-    await egress.dispose().catch(() => {});
-  }
+  });
 }
 
 type FileRow = Awaited<ReturnType<typeof getFileRow>>;
@@ -646,6 +687,8 @@ export async function mintDownloadLink(
   const { db, blob, config } = env;
   const file = await getFileRow(db, fileId);
   const ctx = await getBundleContext(db, file.bundleId);
+  // Out of reach reads as absent, whether by role or by the credential's scope.
+  if (!(await hasAnyCapability(db, userId, bundleCapabilityCtx(ctx)))) throw notFound("file", fileId);
   await requireBundleCapability(db, userId, "read_files", ctx);
   if (file.status !== "finalized") throw notFound("file", fileId);
   const url = await blob.downloadUrl(file.storageKey, config.downloadTtlSeconds, {
