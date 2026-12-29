@@ -788,7 +788,8 @@ service it writes stays off until a person approves it (see
 [docs/service-approval.md](docs/service-approval.md)). What stays
 REST-only is the **operator/account actions** that aren't role capabilities
 (user provisioning via the sysadmin key, and access-key management), and
-authoring a service on a driver without a config schema. The REST API under
+authoring a service on a driver without a config schema (over MCP such a
+service can only be renamed, re-described or deleted). The REST API under
 `/v1` also remains the full management plane.
 
 ## Artifacts

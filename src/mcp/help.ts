@@ -129,7 +129,9 @@ items), static files, and services.
   secret is sent, such as an http url or a mail server, drops it, and the
   user enters it again). The driver's checks
   run as if the missing secrets were filled in; the rest run when they are
-  entered. A driver without a config schema is authored over REST only, and
+  entered. A driver without a config schema is authored over REST only:
+  on such a service (settings: null) update_service takes a new name or
+  description and nothing else, leaving its config and approval alone. And
   a driver that writes into the bundle also needs edit_items / edit_files.
 - **Approval** — a service you create over MCP is off until a person
   approves it, because a service can send data out and you may have been
