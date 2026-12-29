@@ -53,7 +53,7 @@ reads back to its authors as
 
 ## Writing a config
 
-`POST /v1/bundles/:id/services` and `PATCH /v1/services/:id` take `config` as before: the full config object, secrets and all. Over MCP, `create_service` and `update_service` take the same object as `settings`, without the secrets: a value at a secret path is refused there, and secrets are entered through a secret form instead. See [mcp-service-authoring.md](mcp-service-authoring.md).
+`POST /v1/bundles/:id/services` and `PATCH /v1/services/:id` take `config` as before: the full config object, secrets and all. Over MCP, `create_service` and `update_service` take the same object as `settings`, without the secrets: a value at a secret path is refused there, and secrets are entered through a secret form instead. A config that is one sealed blob is written over REST only; over MCP such a service can be renamed and re-described, which leaves the blob as it is. See [mcp-service-authoring.md](mcp-service-authoring.md).
 
 For a driver with a schema, a `PATCH` with `config` works like this:
 

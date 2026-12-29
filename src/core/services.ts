@@ -32,9 +32,10 @@
  * Authoring is gated by `edit_services` and happens on two surfaces. Over
  * REST an author sends the whole config, secrets included. Over MCP an agent
  * sends the settings only (`authoring: "mcp"`): a secret value in them is
- * refused, a driver without a config schema cannot be authored there at all,
- * and the secrets are entered by a human through a one-off form
- * (secretRequests.ts), so they never pass through the agent.
+ * refused, a service whose config is one sealed blob cannot be created there
+ * and takes only a new name or description, and the secrets are entered by a
+ * human through a one-off form (secretRequests.ts), so they never pass through
+ * the agent.
  *
  * A service written over MCP does not run until a person approves it
  * (serviceApprovals.ts): a service can send data out of the instance, and an
@@ -418,7 +419,7 @@ async function prepareConfigWrite(
   previousSettings?: ConfigObject,
 ): Promise<StoredConfigColumns> {
   if (!splitsConfig(def)) {
-    // Not reachable over MCP: requireMcpAuthorable refuses a schemaless driver first.
+    // Not reachable over MCP: createService and updateService refuse a schemaless driver first.
     await validateDriverConfig(env, def, config);
     return blobColumns(config, env.config.masterKey);
   }
@@ -460,15 +461,53 @@ function refuseSecretValues(def: DriverDefinition, settings: unknown): void {
 }
 
 /**
- * The MCP authoring rule for a driver: it must publish a config schema, since
- * the schema is what tells settings from secrets. A driver without one keeps
- * its services' config as one sealed secret, authored over REST only.
+ * The MCP rule for creating a service: its driver must publish a config
+ * schema, since the schema is what tells settings from secrets. A driver
+ * without one keeps its services' config as one sealed secret, authored over
+ * REST only. Updates have their own check, `requireMcpUpdatable`.
  */
 function requireMcpAuthorable(def: DriverDefinition): void {
   if (def.configSchema !== undefined) return;
   throw invalid(
     `driver "${def.name}" publishes no config schema, so its services keep their whole config as one sealed ` +
       "secret and can only be authored over REST",
+  );
+}
+
+/** The fields of an update that say what a service is called, not what it does. */
+const METADATA_FIELDS: ReadonlySet<string> = new Set(["name", "description"]);
+
+/**
+ * Whether an update sends metadata and nothing else. An allowlist, so a field
+ * added to updates later is not metadata until it is named here. A field sent
+ * as null counts as sent, and an update that sends nothing, or a name or
+ * description that is not text, is not a metadata update.
+ */
+function isMetadataUpdate(patch: Record<string, unknown>): boolean {
+  const sent = Object.entries(patch).filter(([, value]) => value !== undefined);
+  return sent.length > 0 && sent.every(([field, value]) => METADATA_FIELDS.has(field) && typeof value === "string");
+}
+
+/**
+ * The MCP rule for changing a service: its config must be split into settings
+ * and secrets. One whose config is a single sealed secret can still be renamed
+ * and re-described, since that write neither reads nor touches the config.
+ */
+function requireMcpUpdatable(
+  def: DriverDefinition,
+  row: StoredConfigColumns & { name: string },
+  patch: Record<string, unknown>,
+): void {
+  const why =
+    def.configSchema === undefined
+      ? `driver "${def.name}" publishes no config schema`
+      : !isSplit(row)
+        ? "it could not be split into settings and secrets"
+        : undefined;
+  if (why === undefined || isMetadataUpdate(patch)) return;
+  throw invalid(
+    `service "${row.name}" keeps its config as one sealed secret (${why}), so over MCP only its name and ` +
+      "description can be changed, as text and with nothing else in the call; the rest is changed over REST",
   );
 }
 
@@ -932,7 +971,7 @@ export async function updateService(
      *  did before the split; the legacy hook surface keeps that contract. */
     secrets?: "merge" | "replace";
     /** "mcp": `config` holds settings only (see `Authoring`), and a service
-     *  whose config is one sealed secret cannot be changed at all. */
+     *  whose config is one sealed secret takes a new name or description only. */
     authoring?: Authoring;
   } = {},
 ): Promise<ServiceAuthorInfo> {
@@ -956,13 +995,7 @@ export async function updateService(
   }
   if (authoring === "mcp") {
     if (!def) throw invalid(`service "${row.name}" needs the "${row.driver}" driver, which is not installed on this server`);
-    requireMcpAuthorable(def);
-    if (!isSplit(row)) {
-      throw invalid(
-        `service "${row.name}" keeps its config as one sealed secret (it could not be split into settings and ` +
-          "secrets), so it can only be changed over REST",
-      );
-    }
+    requireMcpUpdatable(def, row, patch);
   }
   if (def) await requireWriteCapabilities(db, userId, def, ctx);
 

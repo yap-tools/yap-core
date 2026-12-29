@@ -5,7 +5,9 @@
  * - create_service / update_service take settings only: a secret value in
  *   them is refused, pointing at secret_request; secrets not set yet are fine,
  *   the driver's checks running as if they were filled in;
- * - a driver without a config schema cannot be authored over MCP;
+ * - a driver without a config schema cannot be authored over MCP; a service
+ *   whose config is one sealed secret takes a new name or description there
+ *   and nothing else, and that write touches nothing else;
  * - get_service gives an edit_services holder params, pins, settings and
  *   secretsSet, and anyone else the listing view; load_bundle carries no
  *   settings;
@@ -66,7 +68,7 @@ const vaultDriver: DriverDefinition = {
   },
 };
 
-/** No schema: its config is one sealed secret, REST-only. */
+/** No schema: its config is one sealed secret, written over REST only. */
 const sealedDriver: DriverDefinition = {
   name: "sealed",
   api: DRIVER_API,
@@ -78,6 +80,10 @@ const sealedDriver: DriverDefinition = {
     return {};
   },
 };
+
+/** No schema either, and their runs write into the bundle. */
+const sealedScribeDriver: DriverDefinition = { ...sealedDriver, name: "sealed-scribe", writes: { items: true } };
+const sealedFilerDriver: DriverDefinition = { ...sealedDriver, name: "sealed-filer", writes: { files: true } };
 
 /** Writes items with the service's authority. */
 const scribeDriver: DriverDefinition = {
@@ -134,6 +140,19 @@ describeEachAdapter("service authoring over MCP", (adapter) => {
     expect(decided.status, JSON.stringify(decided.body)).toBe(200);
   };
 
+  /** Runs `fn` while Bob may author services, and takes that away again. */
+  const withBobEditing = async (fn: () => Promise<void>) => {
+    await alice.post(`/v1/bundles/${bundleId}/grants`, { userId: bobId, capabilities: ["edit_services"], effect: "allow" });
+    try {
+      await fn();
+    } finally {
+      const grants = await alice.get(`/v1/bundles/${bundleId}/grants`);
+      for (const g of grants.body.data.filter((g: any) => g.userId === bobId && g.capability === "edit_services")) {
+        await alice.delete(`/v1/bundles/${bundleId}/grants/${g.id}`);
+      }
+    }
+  };
+
   beforeAll(async () => {
     target = createServer((req, res) => {
       authHeaders.push(req.headers.authorization);
@@ -145,6 +164,8 @@ describeEachAdapter("service authoring over MCP", (adapter) => {
     app = await bootTestApp({ YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1" }, await adapter.makeDb());
     app.server.registry.register(vaultDriver);
     app.server.registry.register(sealedDriver);
+    app.server.registry.register(sealedScribeDriver);
+    app.server.registry.register(sealedFilerDriver);
     app.server.registry.register(scribeDriver);
     const sysadmin = apiClient(app.baseUrl, TEST_SYSADMIN_KEY);
     const a = await sysadmin.post("/v1/users", { name: "Alice" });
@@ -259,14 +280,6 @@ describeEachAdapter("service authoring over MCP", (adapter) => {
       const res = await one(aliceMcp, "create_service", { name: "blob", driver: "sealed", settings: {} });
       expect(res.ok).toBe(false);
       expect(res.error.message).toContain("can only be authored over REST");
-      // And a sealed service made over REST cannot be changed over MCP either.
-      const rest = await alice.post(`/v1/bundles/${bundleId}/services`, { name: "blob", driver: "sealed", config: {} });
-      expect(rest.status).toBe(201);
-      const upd = await one(aliceMcp, "update_service", { id: "blob", description: "x" });
-      expect(upd.ok).toBe(false);
-      expect(upd.error.message).toContain("over REST");
-      // Deleting it is fine.
-      expect((await one(aliceMcp, "delete_service", { id: "blob" })).ok).toBe(true);
     });
 
     it("updates settings, pins and description, keeping what it does not touch", async () => {
@@ -282,12 +295,7 @@ describeEachAdapter("service authoring over MCP", (adapter) => {
     });
 
     it("a driver that writes items needs edit_items as well as edit_services", async () => {
-      await alice.post(`/v1/bundles/${bundleId}/grants`, {
-        userId: bobId,
-        capabilities: ["edit_services"],
-        effect: "allow",
-      });
-      try {
+      await withBobEditing(async () => {
         const denied = await one(bobMcp, "create_service", { name: "scribe", driver: "scribe", settings: {} });
         expect(denied.ok).toBe(false);
         expect(denied.error.code).toBe("forbidden");
@@ -299,12 +307,196 @@ describeEachAdapter("service authoring over MCP", (adapter) => {
         const ok = await one(bobMcp, "create_service", { name: "bobs", driver: "vault", settings: { base_url: "x" } });
         expect(ok.ok).toBe(true);
         expect((await one(bobMcp, "delete_service", { id: "bobs" })).ok).toBe(true);
-      } finally {
-        const grants = await alice.get(`/v1/bundles/${bundleId}/grants`);
-        for (const g of grants.body.data.filter((g: any) => g.userId === bobId && g.capability === "edit_services")) {
-          await alice.delete(`/v1/bundles/${bundleId}/grants/${g.id}`);
+      });
+    });
+  });
+
+  describe("update_service on a service with a sealed config", () => {
+    const CONFIG_SECRET = "sealed-SECRET-55aa";
+    const ids: Record<string, string> = {};
+
+    const rowOf = async (id: string) => {
+      const { services } = app.db.tables;
+      return (await app.db.client.select().from(services).where(eq(services.id, id)))[0]!;
+    };
+    /** Everything stored for a service apart from its name, description and updatedAt. */
+    const restOf = async (id: string) => {
+      const { name: _n, description: _d, updatedAt: _u, ...rest } = await rowOf(id);
+      const { secretRequests, serviceApprovals, schedules } = app.db.tables;
+      return {
+        rest,
+        forms: await app.db.client.select().from(secretRequests).where(eq(secretRequests.serviceId, id)),
+        approvals: await app.db.client.select().from(serviceApprovals).where(eq(serviceApprovals.serviceId, id)),
+        schedules: await app.db.client.select().from(schedules).where(eq(schedules.serviceId, id)),
+      };
+    };
+    const eventsOf = async (id: string) => {
+      const { events } = app.db.tables;
+      return app.db.client.select().from(events).where(eq(events.entityId, id)).orderBy(events.id);
+    };
+
+    beforeAll(async () => {
+      const make = async (name: string, driver: string, config: unknown, extra: Record<string, unknown> = {}) => {
+        const res = await alice.post(`/v1/bundles/${bundleId}/services`, { name, driver, config, ...extra });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        ids[name] = res.body.id;
+      };
+      const { services, secretRequests, serviceApprovals } = app.db.tables;
+      const extra = { description: "before", params: [{ name: "q" }], pins: { q: "pinned" }, actions: ["go"] };
+      // No schema, approved by its REST author, with a disabled schedule.
+      await make("s-approved", "sealed", { token: CONFIG_SECRET }, extra);
+      const schedule = await alice.post(`/v1/bundles/${bundleId}/schedules`, { service: ids["s-approved"], cron: "0 8 * * *", enabled: false });
+      expect(schedule.status, JSON.stringify(schedule.body)).toBe(201);
+      // No schema, waiting for approval.
+      await make("s-waiting", "sealed", { token: CONFIG_SECRET }, extra);
+      await app.db.client.update(services).set({ approvedAt: null, approvedBy: null }).where(eq(services.id, ids["s-waiting"]!));
+      // A schema driver whose config was never split, waiting, with an open approve page and secret form.
+      await make("s-unsplit", "vault", { base_url: "u", token: CONFIG_SECRET }, { description: "before" });
+      await app.db.client
+        .update(services)
+        .set({ settings: null, secretsEncrypted: null, approvedAt: null, approvedBy: null })
+        .where(eq(services.id, ids["s-unsplit"]!));
+      const open = {
+        bundleId,
+        serviceId: ids["s-unsplit"]!,
+        createdBy: (await rowOf(ids["s-approved"]!)).approvedBy!,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      };
+      await app.db.client.insert(serviceApprovals).values({ id: "00000000-0000-4000-8000-000000000001", ...open });
+      await app.db.client.insert(secretRequests).values({ id: "00000000-0000-4000-8000-000000000002", paths: '["token"]', ...open });
+      await make("s-scribe", "sealed-scribe", { token: CONFIG_SECRET });
+      await make("s-filer", "sealed-filer", { token: CONFIG_SECRET });
+    });
+
+    afterAll(async () => {
+      for (const id of Object.values(ids)) await alice.delete(`/v1/services/${id}`);
+    });
+
+    for (const service of ["s-approved", "s-waiting", "s-unsplit"]) {
+      it(`${service}: changes the name, the description or both, and nothing else`, async () => {
+        const id = ids[service]!;
+        const before = await restOf(id);
+        let current = { name: service, description: "before" };
+        for (const patch of [
+          { name: `${service}-2` },
+          { description: "after" },
+          { description: "" },
+          { name: `  ${service}  `, description: "both" },
+        ]) {
+          const res = await one(aliceMcp, "update_service", { id, ...patch });
+          expect(res.ok, JSON.stringify(res)).toBe(true);
+          current = { ...current, ...patch, name: (patch.name ?? current.name).trim() };
+          expect(res.result).toMatchObject({
+            ...current,
+            settings: null,
+            secretsSet: null,
+            approved: before.rest.approvedAt !== null,
+            approvedAt: before.rest.approvedAt,
+            approvedBy: before.rest.approvedBy,
+          });
+          expect(JSON.stringify(res)).not.toContain(CONFIG_SECRET);
+          expect(JSON.stringify(res)).not.toContain(before.rest.configEncrypted);
+          // The same view a fresh read gives.
+          expect((await one(aliceMcp, "get_service", { id })).result).toEqual(res.result);
+          expect(await rowOf(id)).toMatchObject(current);
+          expect(await restOf(id)).toEqual(before);
+          const last = (await eventsOf(id)).at(-1)!;
+          expect(last).toMatchObject({ kind: "service", op: "update", source: "mcp" });
+          expect(JSON.parse(last.fields!)).toEqual(Object.keys(patch));
         }
-      }
+      });
+
+      it(`${service}: refuses every other request whole, before any write`, async () => {
+        const id = ids[service]!;
+        const row = await rowOf(id);
+        const before = await restOf(id);
+        const events = await eventsOf(id);
+        const others: Array<Record<string, unknown>> = [
+          { settings: { base_url: "elsewhere" } },
+          { settings: {} },
+          { settings: null },
+          { params: [] },
+          { params: null },
+          { params: JSON.parse(row.params) },
+          { pins: {} },
+          { pins: null },
+          { pins: JSON.parse(row.pins) },
+          { actions: ["go"] },
+          { actions: null },
+        ];
+        const refused = [
+          {},
+          { name: null },
+          { description: null },
+          { name: "renamed", description: 5 },
+          ...others,
+          ...others.map((other) => ({ name: "renamed", description: "changed", ...other })),
+        ];
+        for (const patch of refused) {
+          const res = await one(aliceMcp, "update_service", { id, ...patch });
+          expect(res.ok, JSON.stringify(patch)).toBe(false);
+          expect(res.error.code, JSON.stringify(patch)).toBe("invalid_request");
+          expect(res.error.message, JSON.stringify(patch)).toContain("over REST");
+          expect(res.error.message, JSON.stringify(patch)).toContain("only its name and description");
+        }
+        for (const [patch, message] of [
+          [{ name: "renamed", config: {} }, "unknown param 'config'"],
+          [{ name: "renamed", approved: true }, "unknown param 'approved'"],
+          [{ name: "   ", description: "changed" }, "name cannot be empty"],
+          [{ name: "notify", description: "changed" }, "already exists"],
+        ] as const) {
+          const res = await one(aliceMcp, "update_service", { id, ...patch });
+          expect(res.ok, message).toBe(false);
+          expect(res.error.code, message).toBe("invalid_request");
+          expect(res.error.message).toContain(message);
+        }
+        expect(await rowOf(id)).toEqual(row);
+        expect(await restOf(id)).toEqual(before);
+        expect(await eventsOf(id)).toEqual(events);
+      });
+    }
+
+    it("needs edit_services, and the write capability of a driver that writes", async () => {
+      const rows = () => Promise.all(["s-approved", "s-scribe", "s-filer"].map((service) => rowOf(ids[service]!)));
+      const before = await rows();
+      const denied = await one(bobMcp, "update_service", { id: "s-approved", description: "mine" });
+      expect(denied.ok).toBe(false);
+      expect(denied.error.code).toBe("forbidden");
+      expect(denied.error.details?.capability).toBe("edit_services");
+      await withBobEditing(async () => {
+        for (const [service, capability] of [["s-scribe", "edit_items"], ["s-filer", "edit_files"]]) {
+          const writes = await one(bobMcp, "update_service", { id: service, description: "mine" });
+          expect(writes.ok, service).toBe(false);
+          expect(writes.error.code, service).toBe("forbidden");
+          expect(writes.error.message).toContain(capability);
+        }
+      });
+      expect(await rows()).toEqual(before);
+      expect((await one(aliceMcp, "update_service", { id: "s-scribe", description: "hers" })).ok).toBe(true);
+      await withBobEditing(async () => {
+        expect((await one(bobMcp, "update_service", { id: "s-waiting", description: "his" })).ok).toBe(true);
+      });
+    });
+
+    it("can be deleted over MCP", async () => {
+      expect((await one(aliceMcp, "delete_service", { id: "s-scribe" })).ok).toBe(true);
+      delete ids["s-scribe"];
+    });
+
+    it("leaves a schema-backed service's edits as they were", async () => {
+      // An empty request is accepted there; a rename keeps an approval, new settings take it away.
+      await approve("notify");
+      expect((await one(aliceMcp, "update_service", { id: "notify" })).ok).toBe(true);
+      const renamed = await one(aliceMcp, "update_service", { id: "notify", name: "notify-2", description: "Renamed" });
+      expect(renamed.result).toMatchObject({ name: "notify-2", approved: true, settings: httpSettings() });
+      const both = await one(aliceMcp, "update_service", {
+        id: "notify-2",
+        name: "notify",
+        settings: { ...httpSettings(), method: "PUT" },
+      });
+      expect(both.result).toMatchObject({ name: "notify", approved: false, settings: { method: "PUT" } });
+      expect((await one(aliceMcp, "update_service", { id: "notify", settings: httpSettings() })).ok).toBe(true);
     });
   });
 

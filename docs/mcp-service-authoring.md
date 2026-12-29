@@ -14,7 +14,7 @@ All are second-tier `call` tools on a bundle.
 |---|---|---|
 | `get_service` `{id}` | read access | One service by name or id. To an `edit_services` holder: id, name, description, driver, actions, `approved`, plus the record's `params` and `pins`, `settings`, `secretsSet`, `approvedAt` and `approvedBy`. To anyone else: the listing view, as in `load_bundle`, which includes `approved`. |
 | `create_service` `{name, driver?, description?, params?, pins?, actions?, settings}` | `edit_services` | Creates a service from its settings. It waits for approval. |
-| `update_service` `{id, name?, description?, params?, pins?, actions?, settings?}` | `edit_services` | Changes a service. `settings` replaces the stored settings. A change to what it does or where data goes puts it back to waiting. |
+| `update_service` `{id, name?, description?, params?, pins?, actions?, settings?}` | `edit_services` | Changes a service. `settings` replaces the stored settings. A service with a sealed config takes `name` and `description` only ([below](#services-with-a-sealed-config)). A change to what it does or where data goes puts it back to waiting. |
 | `delete_service` `{id}` | `edit_services` | Deletes a service, with its schedules, open forms and approve pages. Its runs stay. |
 | `secret_request` `{id, paths?}` | `edit_services` | Opens a form for some of the service's secrets. |
 | `approval_request` `{id}` | `edit_services` | Opens an approve page for a service that waits. |
@@ -45,7 +45,16 @@ The agent never sees a secret, but without a further rule it could still send on
 
 Any other change (the method, the body, the from address) keeps them. Pins are not settings and are not bound: an http pin fills a placeholder in the path, query or body, never the host. REST updates keep the old behaviour, because the REST author sends the secrets themselves.
 
-Two kinds of service cannot be authored over MCP at all, only over REST: one whose driver publishes no config schema (Core cannot tell its settings from its secrets), and one whose config is stored as a single sealed blob because the boot split could not split it. Either can still be deleted over MCP.
+### Services with a sealed config
+
+Two kinds of service keep their whole config as one sealed secret, which is written over REST only: one whose driver publishes no config schema (Core cannot tell its settings from its secrets), and one whose config the boot split could not split. `get_service` shows both with `settings: null`. Over MCP neither can be created or configured, but either can be deleted, and `update_service` can change its metadata:
+
+- **Metadata** is `name` and `description`. A call that sends one or both, as text, and nothing else is a metadata edit. It needs `edit_services` (and `edit_items` / `edit_files` for a driver that writes into the bundle), and a new name must be free in the bundle, as in any update. It writes those fields and `updated_at`. The config, its secrets, the approval, and open forms and approve pages stay as they are.
+- **Configuration** is everything else: `settings`, `params`, `pins` and `actions`. Sending any of them, even as `null` or with its stored value, refuses the whole call, name and description included, and nothing is written.
+
+A service whose config is split takes metadata and configuration in one call.
+
+A service whose driver is not installed on the server takes no update over MCP, metadata included: Core cannot tell which write capabilities the driver needs.
 
 ### Checking a config that has no secrets yet
 
