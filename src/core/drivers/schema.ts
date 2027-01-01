@@ -34,10 +34,11 @@ export interface DriverSecretField {
   description?: string;
   /**
    * The settings that decide where this secret is sent: dot paths of
-   * non-secret fields (`url`, `smtp`). An update over MCP that changes any of
-   * them drops the stored secret, so it has to be entered again by a human,
-   * and an agent cannot point a credential at a server of its own. Omitted:
-   * the secret stays through any settings change.
+   * non-secret fields (`url`, `smtp`). An update that changes any of them
+   * drops the stored secret, whoever makes it and over MCP and REST alike, so
+   * it has to be entered again. An empty list says that no setting decides it.
+   * Omitted: the secret stays through any settings change, and loading the
+   * driver logs a warning (see `unboundSecretsWarning`).
    */
   boundTo?: string[];
 }
@@ -124,6 +125,20 @@ export function secretPathResolves(jsonSchema: Record<string, unknown>, path: st
     if (!node) return false;
   }
   return true;
+}
+
+/**
+ * The warning for a driver with secrets that do not say where they are sent
+ * (no `boundTo`; an empty list is an answer), or undefined when all do.
+ */
+export function unboundSecretsWarning(driver: string, schema: DriverConfigSchema | undefined): string | undefined {
+  const unbound = (schema?.secrets ?? []).filter((s) => s.boundTo === undefined).map((s) => `"${s.path}"`);
+  if (unbound.length === 0) return undefined;
+  return (
+    `driver "${driver}" does not say which settings decide where its secrets are sent: no boundTo on ${unbound.join(", ")}. ` +
+    "A stored value is kept through every settings change. The driver should list those settings in boundTo, " +
+    "or declare boundTo: [] when none does"
+  );
 }
 
 /**

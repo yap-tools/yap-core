@@ -1246,7 +1246,15 @@ be the instance's externally reachable origin (https except on loopback).
   secret paths are set (`secretsSet`). An update that sends `config`
   replaces the settings and keeps any secret it leaves out, as long as the
   object holding it is still there (`null` removes one), so an author can
-  edit a service without retyping its credentials.
+  edit a service without retyping its credentials. The exception is an
+  update, over REST or MCP and with any credential, that changes where a
+  secret is sent (an http `url`, a mail server: the secret's `boundTo` in the
+  driver's schema). It drops that stored secret, so nobody can point a
+  credential they cannot read at another server: send the secret again in the
+  same REST request, or enter it through the secret form below. A REST
+  update left without a secret its driver needs is refused before it connects
+  anywhere, and an update that goes through lists what it dropped in
+  `secretsDropped`.
   **Agents author services too**, over MCP: `create_service` and
   `update_service` take the settings, refuse any value at a secret path, and
   check the config as if the missing secrets were filled in; `secret_request`
@@ -1256,9 +1264,7 @@ be the instance's externally reachable origin (https except on loopback).
   the agent can see the form's token, so the token alone does not save a
   secret. The form takes one
   submission, closes if the service's config changes, and expires after `YAP_SECRET_REQUEST_TTL_SECONDS` (default
-  600). An MCP update that changes where a secret is sent (an http `url`, a
-  mail server: the secret's `boundTo` in the driver's schema) drops that
-  secret, so an agent cannot point a credential at a server of its own.
+  600).
   `get_service` shows an author the settings, pins and `secretsSet`.
   The whole flow is in
   [docs/mcp-service-authoring.md](docs/mcp-service-authoring.md).
@@ -1350,7 +1356,9 @@ be the instance's externally reachable origin (https except on loopback).
   driver list` shows what's installed, with its actions. Services then
   reference an installed driver by name when they're authored. A driver may
   also publish a **config schema**: a JSON Schema for its service config plus
-  the paths in it that hold secrets, each with a label and description.
+  the paths in it that hold secrets, each with a label, a description and the
+  settings that decide where it is sent (`boundTo`; a secret without one is
+  named in a warning when the driver loads).
   `GET /v1/drivers` (and `/v1/drivers/:name`, and MCP `list_drivers`) return
   every installed driver's contract with that schema, or `configSchema: null`
   for a driver that has none, so a client can build a config form and know

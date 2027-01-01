@@ -356,7 +356,7 @@ describeEachAdapter("service approvals", (adapter) => {
       expect((await run("rest-scoped")).ok).toBe(true);
     });
 
-    it("an OAuth token's REST create or config write waits for a person, and keeps stored secrets out of reach until then", async () => {
+    it("an OAuth token's REST create or config write waits for a person, and a stored secret does not follow a changed url", async () => {
       const oauth = apiClient(app.baseUrl, oauthToken);
       const config = { ...settings(), headers: { authorization: HEADER_SECRET } };
       const created = await oauth.post(`/v1/bundles/${bundleId}/services`, { name: "rest-oauth", params, pins: { slot: "r" }, config });
@@ -366,10 +366,10 @@ describeEachAdapter("service approvals", (adapter) => {
       expect((await run("rest-oauth", oauthMcp)).ok).toBe(false);
 
       await approve("rest-oauth");
-      // Repointed, with the secret left out and so kept: it must not run as it is.
+      // Repointed, with the secret left out and so dropped: it must not run as it is.
       const moved = await oauth.patch(`/v1/services/${created.body.id}`, { config: { ...settings("elsewhere"), headers: {} } });
       expect(moved.status, JSON.stringify(moved.body)).toBe(200);
-      expect(moved.body).toMatchObject({ approved: false, approvedAt: null, approvedBy: null, secretsSet: ["headers.authorization"] });
+      expect(moved.body).toMatchObject({ approved: false, approvedAt: null, approvedBy: null, secretsSet: [], secretsDropped: ["headers.authorization"] });
       expect((await run("rest-oauth", oauthMcp)).ok).toBe(false);
       expect(hits).toEqual([]);
 

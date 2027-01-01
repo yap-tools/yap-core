@@ -58,16 +58,34 @@ reads back to its authors as
 For a driver with a schema, a `PATCH` with `config` works like this:
 
 - The **settings** in it replace the stored settings whole.
-- The **secrets** in it are applied path by path on top of the stored ones. A value sets that secret, `null` removes it, and a secret the write leaves out is **kept**, as long as the object that holds it is still in the new settings.
+- The **secrets** in it are applied path by path on top of the stored ones. A value sets that secret, `null` removes it, and a secret the write leaves out is **kept**, as long as the object that holds it is still in the new settings and no setting it is bound to changes ([below](#when-a-destination-changes)).
 - Leaving out (or nulling) an object removes the secrets inside it. That is how a block is dropped.
 
-So an author can take the `settings` a read returned, edit them, and send them back as `config` without the credentials, and the service keeps its credentials: the read returns every object that holds a secret (`"headers": {}` for http, `"oauth2": {"client_id": …}` for mail). To change a credential, send its new value at its path. To switch a mail service from a password to OAuth, send the `oauth2` block and `"pass": null`; to switch back, send `pass` and no `oauth2`.
+So an author can take the `settings` a read returned, edit them, and send them back as `config` without the credentials, and the service keeps its credentials as long as the edit does not change where they are sent: the read returns every object that holds a secret (`"headers": {}` for http, `"oauth2": {"client_id": …}` for mail). To change a credential, send its new value at its path. To switch a mail service from a password to OAuth, send the `oauth2` block and `"pass": null`; to switch back, send `pass` and no `oauth2`.
 
 The driver's own `validateConfig` (and `validateConfigOnline`) checks the merged config, the one its runs will get. When that check fails and stored secrets were carried over, the error says which ones, because the complaint may be about a secret the author did not send this time:
 
 ```
 invalid config for driver "mail": … (checked with the stored secrets this write left out: pass; set a secret path to null to remove it)
 ```
+
+### When a destination changes
+
+A driver binds each secret to the settings that decide where it is sent (`boundTo`, see [driver-config-schema.md](driver-config-schema.md#bindings)): http headers to `url`, a mail password to `imap`, `smtp` and `allow_plaintext_auth`. When a write changes one of them, every stored secret bound to it is dropped first, before the new config is put together and before any check connects anywhere. This holds for every credential, a full access key included, and over MCP too. A client that changes a destination sends the secret again in the same `PATCH`; a value sent there is used as always.
+
+When the secret is left out of a REST write (over MCP the write goes through and the secret is entered through a [secret form](mcp-service-authoring.md)):
+
+- If the driver needs it, the write is refused before any connection is made and nothing changes. The error says which secret to enter again and why:
+
+  ```
+  invalid mail service config: exactly one of pass or oauth2 is required (stored secrets not used, because a setting that decides where they are sent changed: pass (imap changed); enter them again by sending their values in the same request)
+  ```
+
+- If the driver does not need it, the write goes through without it, and the answer lists it in `secretsDropped` (secret paths, like `secretsSet`). The field is there only when something was dropped. A secret the write itself replaced or removed is not listed.
+
+Any other settings change keeps the secret. So does any change when the driver declares no binding for it.
+
+### Shape, and writes that replace
 
 A config whose shape breaks a secret path (a string where the schema says `headers` is a map of values) is refused, naming the path. A `PATCH` without `config` leaves both parts alone.
 

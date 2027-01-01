@@ -274,35 +274,54 @@ function valueAt(node: ConfigObject, path: string[]): unknown {
 }
 
 /**
- * The stored secrets an MCP settings write must drop because a setting they
- * are bound to (`boundTo` in the driver's schema) changes: the url an http
- * header goes to, the servers a mail password goes to. Compares the stored
- * settings with the settings in `config` (the write, secrets left out), and
- * returns the secrets with those removed plus the paths removed. A secret
- * whose field declares no binding is kept.
+ * The settings a stored secret is bound to. Matched on the path's own keys and
+ * not its dotted form, since a map key (a header name) may hold a dot or any
+ * other character. A value that more than one field covers (`auth` and
+ * `auth.key`, `headers.*` and `headers.authorization`) has the bindings of all.
+ */
+export function bindingsOf(def: DriverDefinition, leaf: string[]): string[] {
+  const covering = (def.configSchema?.secrets ?? []).filter((field) => {
+    const pattern = field.path.split(".");
+    return pattern.length >= leaf.length && leaf.every((key, i) => pattern[i] === "*" || pattern[i] === key);
+  });
+  return [...new Set(covering.flatMap((field) => field.boundTo ?? []))];
+}
+
+/** A stored secret a write dropped, and the changed settings that were the reason. */
+export interface DroppedSecret {
+  path: string;
+  changed: string[];
+}
+
+/**
+ * The stored secrets a config write must drop because a setting they are
+ * bound to (`boundTo` in the driver's schema) changes: the url an http header
+ * goes to, the servers a mail password goes to. Compares the stored settings
+ * with the settings in `config` (the write, secrets left out), and returns the
+ * secrets with those removed plus what was removed and why. A secret whose
+ * field declares no binding is kept.
  */
 export function dropMovedSecrets(
   def: DriverDefinition,
   previousSettings: ConfigObject,
   config: unknown,
   secrets: ConfigObject,
-): { secrets: ConfigObject; dropped: string[] } {
+): { secrets: ConfigObject; dropped: DroppedSecret[] } {
   if (!isPlainObject(config)) throw new UnsplittableConfig("config must be a JSON object");
   const nextSettings = leavesOf(config, def).rest;
   const out = clone(secrets);
-  const dropped: string[] = [];
+  const dropped: DroppedSecret[] = [];
   for (const leaf of leavesOf(secrets, def).leaves) {
-    const field = secretFieldFor(def, leaf.path.join("."));
-    const moved = (field?.boundTo ?? []).some((bound) => {
+    const changed = bindingsOf(def, leaf.path).filter((bound) => {
       const path = bound.split(".");
       return !isDeepStrictEqual(valueAt(previousSettings, path), valueAt(nextSettings, path));
     });
-    if (moved) {
+    if (changed.length > 0) {
       deleteAt(out, leaf.path);
-      dropped.push(leaf.path.join("."));
+      dropped.push({ path: leaf.path.join("."), changed });
     }
   }
-  return { secrets: out, dropped: dropped.sort() };
+  return { secrets: out, dropped: dropped.sort((a, b) => (a.path < b.path ? -1 : 1)) };
 }
 
 /** Stands in for a secret nobody has entered yet, while a config is checked. */

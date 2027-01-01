@@ -266,6 +266,39 @@ describe("driver loading failures", () => {
     );
   });
 
+  it("warns about a secret that does not say where it is sent, and still loads the driver", async () => {
+    const warnings: string[] = [];
+    const logger = createLogger({ debug() {}, info() {}, log() {}, warn: (m: string) => void warnings.push(String(m)), error() {} });
+    const load = async (bindings: string) => {
+      warnings.length = 0;
+      const dir = driversDirWithEcho();
+      writeFileSync(
+        join(dir, "driver-echo", "index.js"),
+        `export default {
+          name: "notes", api: 1, description: "d", egress: false,
+          configSchema: {
+            jsonSchema: { type: "object", properties: { url: { type: "string" }, token: { type: "string" }, key: { type: "string" } } },
+            secrets: [{ path: "token", label: "Token"${bindings} }, { path: "key", label: "Key", boundTo: ["url"] }],
+          },
+          validateConfig() {}, actions: {}, async run() {},
+        };`,
+      );
+      const registry = new DriverRegistry();
+      await loadExternalDrivers(dir, registry, logger);
+      return registry.describeAll()[0]!.configSchema!.secrets[0]!;
+    };
+
+    expect(await load("")).not.toHaveProperty("boundTo");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('driver "notes"');
+    expect(warnings[0]).toContain('"token"');
+    expect(warnings[0]).not.toContain('"key"');
+
+    // An empty list is an answer, and the driver list shows the difference.
+    expect((await load(", boundTo: []")).boundTo).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
   it("ignores a directory without a package.json", async () => {
     const dir = driversDirWithEcho();
     mkdirSync(join(dir, "notes"));

@@ -1222,7 +1222,8 @@ export function registerRestRoutes(server: YapServer): void {
           // null clears the allowlist (every driver action); absent leaves it alone.
           actions: serviceActions.nullable().optional(),
           // For a driver with a config schema: replaces the settings and merges
-          // the secrets (a secret left out is kept, null removes it).
+          // the secrets (a secret left out is kept, unless a setting that
+          // decides where it is sent changes; null removes it).
           config: z.unknown().optional(),
         }),
         await jsonBody(c),

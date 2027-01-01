@@ -17,7 +17,8 @@
  * - An author's config write replaces the settings and merges the secrets: a
  *   secret the write leaves out is kept, null removes one. So an author who
  *   reads a service's settings and sends them back edited does not wipe its
- *   credentials.
+ *   credentials, unless the edit changes a setting that decides where one is
+ *   sent: that secret is dropped (see `prepareConfigWrite`).
  * - Pins are configuration, not parameters: a pinned value is stripped from
  *   every listing (an agent cannot even learn a pin's name is fixed by probing
  *   the listing) and merged in by the runner after the caller's half has been
@@ -118,6 +119,7 @@ import {
   splitsConfig,
   UnsplittableConfig,
   type ConfigObject,
+  type DroppedSecret,
   type StoredConfigColumns,
 } from "./serviceConfig.js";
 import type { Resolver } from "./ssrf.js";
@@ -187,6 +189,14 @@ export interface ServiceAuthorInfo extends ServiceInfo {
   approvedAt: string | null;
   /** The user id of who approved it (a REST author with a full key, or the approve page's login). */
   approvedBy: string | null;
+}
+
+/** What an update answers with: the author's view, plus what it dropped. */
+export interface ServiceUpdateInfo extends ServiceAuthorInfo {
+  /** The stored secrets this update dropped because a setting they are bound to
+   *  changed (`boundTo` in the driver's schema): secret paths, sorted. Absent
+   *  when it dropped none. */
+  secretsDropped?: string[];
 }
 
 export interface ServiceEnv {
@@ -301,8 +311,9 @@ async function validateDriverConfig(
   def: DriverDefinition,
   config: unknown,
   kept: string[] = [],
+  dropped: DroppedSecret[] = [],
 ): Promise<void> {
-  const wrap = (err: unknown): never => configError(def, err, keptNote(kept));
+  const wrap = (err: unknown): never => configError(def, err, keptNote(kept) + droppedNote(dropped));
   try {
     def.validateConfig(config);
   } catch (err) {
@@ -317,6 +328,17 @@ function keptNote(kept: string[]): string {
   return kept.length
     ? ` (checked with the stored secrets this write left out: ${kept.join(", ")}; set a secret path to null to remove it)`
     : "";
+}
+
+/** When stored secrets were dropped before the check, say which and why: the
+ * driver's complaint may be that one of them is missing. */
+function droppedNote(dropped: DroppedSecret[]): string {
+  if (dropped.length === 0) return "";
+  const each = dropped.map((d) => `${d.path} (${d.changed.join(", ")} changed)`).join(", ");
+  return (
+    ` (stored secrets not used, because a setting that decides where they are sent changed: ${each}; ` +
+    "enter them again by sending their values in the same request)"
+  );
 }
 
 function configError(def: DriverDefinition, err: unknown, note: string): never {
@@ -410,38 +432,45 @@ async function validateOnline(
  * `applyConfigWrite`), and the driver checks the merged config: the one its
  * runs will get. For a driver without one the config is checked and sealed
  * whole, as it always was.
+ *
+ * Nobody can read a stored secret back, so nobody may send one somewhere new
+ * without entering it: a stored secret bound to a setting the write changes is
+ * dropped first, whoever writes and over either surface, before the config is
+ * put together and before any check can connect with it. `dropped` holds the
+ * ones the write would otherwise have kept.
  */
 async function prepareConfigWrite(
   env: ServiceEnv,
   def: DriverDefinition,
   config: unknown,
-  stored: ConfigObject | null,
+  stored: { settings: ConfigObject; secrets: ConfigObject } | null,
   authoring: Authoring = "rest",
-  /** For an MCP update: the stored settings, so secrets bound to a setting that changes are dropped. */
-  previousSettings?: ConfigObject,
-): Promise<StoredConfigColumns> {
+): Promise<{ columns: StoredConfigColumns; dropped: DroppedSecret[] }> {
   if (!splitsConfig(def)) {
     // Not reachable over MCP: createService and updateService refuse a schemaless driver first.
     await validateDriverConfig(env, def, config);
-    return blobColumns(config, env.config.masterKey);
+    return { columns: blobColumns(config, env.config.masterKey), dropped: [] };
   }
   let write: ReturnType<typeof applyConfigWrite>;
+  let dropped: DroppedSecret[] = [];
   try {
-    if (authoring === "mcp") {
-      refuseSecretValues(def, config);
-      // An agent cannot see a secret, but it could send one somewhere else by
-      // changing where it goes: a secret bound to a changed setting is dropped
-      // and has to be entered again through a secret form.
-      if (stored && previousSettings) stored = dropMovedSecrets(def, previousSettings, config, stored).secrets;
-    }
-    write = applyConfigWrite(def, config, stored);
+    if (authoring === "mcp") refuseSecretValues(def, config);
+    if (stored) {
+      const moved = dropMovedSecrets(def, stored.settings, config, stored.secrets);
+      write = applyConfigWrite(def, config, moved.secrets);
+      if (moved.dropped.length > 0) {
+        // One the write replaces or removes itself is not reported as dropped.
+        const wouldKeep = applyConfigWrite(def, config, stored.secrets).kept;
+        dropped = moved.dropped.filter((d) => wouldKeep.includes(d.path));
+      }
+    } else write = applyConfigWrite(def, config, null);
   } catch (err) {
     if (err instanceof UnsplittableConfig) throw invalid(`invalid config for driver "${def.name}": ${err.message}`);
     throw err;
   }
   if (authoring === "mcp") await validatePendingConfig(env, def, write.merged, write.kept);
-  else await validateDriverConfig(env, def, write.merged, write.kept);
-  return splitColumns(write, env.config.masterKey);
+  else await validateDriverConfig(env, def, write.merged, write.kept, dropped);
+  return { columns: splitColumns(write, env.config.masterKey), dropped };
 }
 
 /**
@@ -539,16 +568,20 @@ export async function requireWriteCapabilities(
 }
 
 /**
- * The secrets a config write merges onto: the stored secrets of a split
+ * What a config write merges onto: the stored settings and secrets of a split
  * service, or those of a sealed blob that splits by the driver's schema (a
  * service the boot split has not reached). Null when there are none to keep,
  * and when the blob cannot be read or split, in which case the write replaces
  * the config whole, as every write did before the split.
  */
-function storedSecrets(env: ServiceEnv, def: DriverDefinition, row: StoredConfigColumns): ConfigObject | null {
+function storedParts(
+  env: ServiceEnv,
+  def: DriverDefinition,
+  row: StoredConfigColumns,
+): { settings: ConfigObject; secrets: ConfigObject } | null {
   try {
-    if (isSplit(row)) return readParts(row, env.config.masterKey).secrets;
-    return splitConfig(def, JSON.parse(decryptSecret(row.configEncrypted, env.config.masterKey))).secrets;
+    if (isSplit(row)) return readParts(row, env.config.masterKey);
+    return splitConfig(def, JSON.parse(decryptSecret(row.configEncrypted, env.config.masterKey)));
   } catch {
     return null;
   }
@@ -867,7 +900,7 @@ export async function createService(
   validatePins(pins, declaredNames(def, params));
   if (input.actions != null) validateActions(def, input.actions);
   const actions = input.actions == null ? null : JSON.stringify(input.actions);
-  const columns = await prepareConfigWrite(env, def, input.config, null, authoring);
+  const { columns } = await prepareConfigWrite(env, def, input.config, null, authoring);
   await assertNameFree(db, bundleId, name);
 
   const { services } = db.tables;
@@ -965,7 +998,8 @@ export async function updateService(
     /** An array replaces the allowlist wholesale; null clears it (all actions). */
     actions?: string[] | null;
     /** For a driver with a config schema: replaces the settings, merges the
-     *  secrets (left out = kept, null = removed). Otherwise replaces the config. */
+     *  secrets (left out = kept, unless a setting it is bound to changes;
+     *  null = removed). Otherwise replaces the config. */
     config?: unknown;
   },
   opts: {
@@ -976,7 +1010,7 @@ export async function updateService(
      *  whose config is one sealed secret takes a new name or description only. */
     authoring?: Authoring;
   } = {},
-): Promise<ServiceAuthorInfo> {
+): Promise<ServiceUpdateInfo> {
   const authoring = opts.authoring ?? "rest";
   const { db } = env;
   const row = await getServiceRow(db, serviceId);
@@ -1014,17 +1048,23 @@ export async function updateService(
   // Mirrors pins: an array replaces, null clears, absent keeps the row's.
   if (Array.isArray(patch.actions)) validateActions(def!, patch.actions);
   const actions = patch.actions === undefined ? row.actions : patch.actions && JSON.stringify(patch.actions);
-  const columns =
+  const prepared =
     patch.config !== undefined
       ? await prepareConfigWrite(
           env,
           def!,
           patch.config,
-          opts.secrets === "replace" ? null : storedSecrets(env, def!, row),
+          opts.secrets === "replace"
+            ? null
+            : // Over MCP the service is split (requireMcpUpdatable); parts that
+              // cannot be read fail the write there rather than being replaced.
+              authoring === "mcp"
+              ? readParts(row, env.config.masterKey)
+              : storedParts(env, def!, row),
           authoring,
-          authoring === "mcp" ? readParts(row, env.config.masterKey).settings : undefined,
         )
       : undefined;
+  const columns = prepared?.columns;
   if (name !== undefined) await assertNameFree(db, row.bundleId, name, serviceId);
 
   // Approval (serviceApprovals.ts). Over MCP, a write that changes what the
@@ -1111,6 +1151,7 @@ export async function updateService(
     approved: (approval ?? row).approvedAt !== null,
     approvedAt: (approval ?? row).approvedAt,
     approvedBy: (approval ?? row).approvedBy,
+    ...(prepared?.dropped.length ? { secretsDropped: prepared.dropped.map((d) => d.path) } : {}),
   };
 }
 

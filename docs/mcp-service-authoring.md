@@ -2,7 +2,7 @@
 
 An agent with `edit_services` on a bundle can create, change and delete that bundle's services over MCP. Everything about a service passes through the agent except its secrets: those go from a human straight to the server through a one-off form. The agent sees which secrets are set, never a value. And a service the agent writes does not run until a person approves it on a one-off approve page ([service-approval.md](service-approval.md)).
 
-This builds on the split of a service's config into settings and secrets ([service-config.md](service-config.md)), which in turn relies on the driver's config schema ([driver-config-schema.md](driver-config-schema.md)). REST authoring is unchanged: an author there sends the whole config, secrets included.
+This builds on the split of a service's config into settings and secrets ([service-config.md](service-config.md)), which in turn relies on the driver's config schema ([driver-config-schema.md](driver-config-schema.md)). Over REST an author sends secrets in the config itself ([service-config.md](service-config.md#writing-a-config)).
 
 The code is in `src/core/services.ts` (the `authoring: "mcp"` path), `src/core/secretRequests.ts` (the form), `src/core/serviceApprovals.ts` (the approve page) and `src/widgets/registry.ts` (the `secret-input` and `service-approve` widgets).
 
@@ -35,7 +35,7 @@ one-off form that sends them straight to the server.
 
 ### A secret stays where it was entered
 
-The agent never sees a secret, but without a further rule it could still send one somewhere: change an http service's `url` to a server it controls, keep the header, and run the service. So a driver binds each secret to the settings that decide where it goes (`boundTo` in its config schema; see [driver-config-schema.md](driver-config-schema.md#bindings)). When an MCP update changes any of them, the secrets bound to it are dropped, and `secretsSet` in the result no longer lists them. A human enters them again through a new secret form, which shows them the service they are entering them for.
+The agent never sees a secret, but without a further rule it could still send one somewhere: change an http service's `url` to a server it controls, keep the header, and run the service. So a driver binds each secret to the settings that decide where it goes (`boundTo` in its config schema; see [driver-config-schema.md](driver-config-schema.md#bindings)). When an update changes any of them, the secrets bound to it are dropped: `secretsSet` in the result no longer lists them, and `secretsDropped` does. A human enters them again through a new secret form, which shows them the service they are entering them for.
 
 | Driver | Secret | Dropped when this changes |
 |---|---|---|
@@ -43,7 +43,7 @@ The agent never sees a secret, but without a further rule it could still send on
 | `mail` | `pass` | `imap`, `smtp`, `allow_plaintext_auth` |
 | `mail` | `oauth2.client_secret`, `oauth2.refresh_token` | `oauth2.token_url`, `imap`, `smtp`, `allow_plaintext_auth` |
 
-Any other change (the method, the body, the from address) keeps them. Pins are not settings and are not bound: an http pin fills a placeholder in the path, query or body, never the host. REST updates keep the old behaviour, because the REST author sends the secrets themselves.
+Any other change (the method, the body, the from address) keeps them. Pins are not settings and are not bound: an http pin fills a placeholder in the path, query or body, never the host. The rule is the same over REST, where the author sends the secret again in the same request instead of through a form ([service-config.md](service-config.md#when-a-destination-changes)).
 
 ### Services with a sealed config
 

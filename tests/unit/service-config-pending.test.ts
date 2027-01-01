@@ -118,14 +118,38 @@ describe("dropMovedSecrets", () => {
     expect(dropMovedSecrets(http, before, { ...before, method: "PUT" }, secrets)).toEqual({ secrets, dropped: [] });
     expect(dropMovedSecrets(http, before, { ...before, url: "https://b.example.com/x" }, secrets)).toEqual({
       secrets: {},
-      dropped: ["headers.authorization"],
+      dropped: [{ path: "headers.authorization", changed: ["url"] }],
     });
+  });
+
+  it("drops a map secret whatever characters its key holds", () => {
+    const before = { url: "https://a.example.com/x", method: "POST", headers: {} };
+    const secrets = { headers: { "x.api.key": "t", "x!key": "u" } };
+    const moved = dropMovedSecrets(http, before, { ...before, url: "https://b.example.com/x" }, secrets);
+    expect(moved.secrets).toEqual({});
+    expect(moved.dropped.map((d) => d.path)).toEqual(["headers.x!key", "headers.x.api.key"]);
+  });
+
+  it("gives a secret the bindings of every field that covers it", () => {
+    const def = {
+      ...http,
+      configSchema: {
+        jsonSchema: {},
+        secrets: [
+          { path: "auth", label: "Auth", boundTo: [] },
+          { path: "auth.key", label: "Key", boundTo: ["url"] },
+        ],
+      },
+    };
+    const moved = dropMovedSecrets(def, { url: "a", other: 1 }, { url: "b", other: 1 }, { auth: { key: "k" } });
+    expect(moved.dropped).toEqual([{ path: "auth", changed: ["url"] }]);
+    expect(dropMovedSecrets(def, { url: "a", other: 1 }, { url: "a", other: 2 }, { auth: { key: "k" } }).dropped).toEqual([]);
   });
 
   it("binds mail secrets to the servers they go to", () => {
     const before = { user: "u", smtp: { host: "smtp.example.com", port: 465 } };
     const moved = dropMovedSecrets(mail, before, { ...before, smtp: { host: "evil.example.com", port: 465 } }, { pass: "p" });
-    expect(moved.dropped).toEqual(["pass"]);
+    expect(moved.dropped).toEqual([{ path: "pass", changed: ["smtp"] }]);
     const renamed = dropMovedSecrets(mail, before, { ...before, user: "v" }, { pass: "p" });
     expect(renamed.dropped).toEqual([]);
   });
