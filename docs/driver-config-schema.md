@@ -32,7 +32,7 @@ export default {
     },
     secrets: [
       { path: "token", label: "API token", description: "Create one under Settings → API.", boundTo: ["base_url"] },
-      { path: "oauth.client_secret", label: "OAuth client secret" },
+      { path: "oauth.client_secret", label: "OAuth client secret", boundTo: ["base_url"] },
       { path: "headers.*", label: "Header value", boundTo: ["base_url"] },
     ],
     destinations: [{ label: "API", setting: "base_url" }],
@@ -41,12 +41,22 @@ export default {
 ```
 
 - **`jsonSchema`** is a JSON Schema (draft 2020-12) whose root is `type: "object"`. It must be plain JSON. Put example configs under the standard `examples` keyword; use placeholders there, never real credentials, because the schema is readable by any authenticated caller.
-- **`secrets`** lists every path in the config that holds a secret: passwords, API keys, tokens, client secrets, private keys. It may be empty. Each entry has a `path`, a short `label` (up to 80 characters) for a form field, an optional `description` (up to 500 characters), and an optional `boundTo`.
+- **`secrets`** lists every path in the config that holds a secret: passwords, API keys, tokens, client secrets, private keys. It may be empty. Each entry has a `path`, a short `label` (up to 80 characters) for a form field, an optional `description` (up to 500 characters), and a `boundTo` that every driver should declare ([below](#bindings)).
 - **`destinations`** (optional) lists where a service on this driver sends data, for the approve page and the secret form to show first ([service-approval.md](service-approval.md)).
 
 ### Bindings
 
-`boundTo` lists the settings that decide where the secret is sent: dot paths of non-secret fields, such as the URL a token goes to or the server a password logs in to. When a service is updated over MCP and any of them changes, the stored secret is dropped, and a human has to enter it again through a secret form ([mcp-service-authoring.md](mcp-service-authoring.md)). That way an agent, which never sees a secret, cannot send one to a server of its own either. A binding to an object (`smtp`) covers everything inside it. Each entry must resolve in `jsonSchema` and must not be a secret path. A secret without `boundTo` survives every settings change, so a driver should bind every secret that leaves the server. REST updates are not affected.
+`boundTo` lists the settings that decide where the secret is sent: dot paths of non-secret fields, such as the URL a token goes to or the server a password logs in to. When a service is updated and any of them changes, Core drops the stored secret before it puts the new config together and before the driver's online check connects anywhere, and the secret has to be entered again. That holds for every update that keeps stored secrets, over MCP and REST and with any credential: nobody can read a stored secret back, so nobody can send one somewhere new without knowing it. How each surface enters it again is in [service-config.md](service-config.md#when-a-destination-changes) (REST) and [mcp-service-authoring.md](mcp-service-authoring.md#a-secret-stays-where-it-was-entered) (MCP).
+
+A binding to an object (`smtp`) covers everything inside it. Each entry must resolve in `jsonSchema` and must not be a secret path. A value covered by more than one secret path has the bindings of all of them.
+
+Always declare `boundTo`, on every secret:
+
+- List every setting that decides where the secret is sent, including one that decides whether it travels in the clear.
+- `boundTo: []` says that no setting decides it: the address is fixed in the driver's code, or the secret never leaves the server. The secret then stays through every settings change.
+- Leaving `boundTo` out says nothing. The secret also stays through every settings change, and Core logs a warning that names the driver and the secret when the driver loads at boot; `yap driver add` prints the same as a note. The driver still loads.
+
+The driver list shows each secret's `boundTo` as the driver declared it, so a missing one and an empty one can be told apart there.
 
 ### Destinations
 

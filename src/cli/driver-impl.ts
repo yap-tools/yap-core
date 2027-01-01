@@ -35,9 +35,10 @@ import { extract as tarExtract } from "tar-stream";
 
 import { DriverLoadError, loadDriverFolder } from "../core/drivers/load.js";
 import { DRIVER_NAME } from "../core/drivers/registry.js";
+import { unboundSecretsWarning } from "../core/drivers/schema.js";
 import { CliError, usageError } from "../instance/errors.js";
 import { driversDir } from "../instance/layout.js";
-import { emit, print } from "./output.js";
+import { emit, print, warn } from "./output.js";
 import { table } from "./table.js";
 
 const DRIVER_NAME_PREFIX = "yap-driver-";
@@ -222,6 +223,8 @@ export async function cmdDriverAdd(dir: string, spec: string): Promise<{ name: s
       print(`Installed driver "${def.name}" (driver api ${def.api}) at ${target}`);
       const actions = Object.keys(def.actions);
       print(`Actions: ${actions.length > 0 ? actions.join(", ") : "(none)"}`);
+      const warning = unboundSecretsWarning(def.name, def.configSchema);
+      if (warning) warn(warning);
       return { name: def.name, version: packageVersion(target) };
     } catch (err) {
       rmSync(target, { recursive: true, force: true });

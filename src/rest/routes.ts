@@ -1190,6 +1190,8 @@ export function registerRestRoutes(server: YapServer): void {
           pins: servicePins.optional(),
           // null is the same as absent: no allowlist.
           actions: serviceActions.nullable().optional(),
+          // Seconds; the range is checked in core. null = no clearing.
+          clear_runs_after: z.number().nullable().optional(),
           // Shaped by the driver, not by this boundary: required here, checked
           // by the driver's own validateConfig (and validateConfigOnline).
           config: z.unknown(),
@@ -1221,8 +1223,11 @@ export function registerRestRoutes(server: YapServer): void {
           pins: servicePins.nullable().optional(),
           // null clears the allowlist (every driver action); absent leaves it alone.
           actions: serviceActions.nullable().optional(),
+          // Seconds; the range is checked in core. null = no clearing.
+          clear_runs_after: z.number().nullable().optional(),
           // For a driver with a config schema: replaces the settings and merges
-          // the secrets (a secret left out is kept, null removes it).
+          // the secrets (a secret left out is kept, unless a setting that
+          // decides where it is sent changes; null removes it).
           config: z.unknown().optional(),
         }),
         await jsonBody(c),
@@ -1240,8 +1245,8 @@ export function registerRestRoutes(server: YapServer): void {
     }),
   );
 
-  // A service written over MCP waits for a person. This opens the approve page
-  // for one, as MCP approval_request does; the page itself is where they decide.
+  // A service written over MCP, or here with an OAuth token or a scoped key,
+  // waits for a person. This opens the approve page for one, as MCP approval_request does; the page itself is where they decide.
   app.post(
     "/v1/services/:id/approval-request",
     handle(async (c, auth) => {

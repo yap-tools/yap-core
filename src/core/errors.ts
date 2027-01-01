@@ -74,6 +74,11 @@ export function unsupportedMediaType(message: string, details?: unknown): YapErr
   return new YapError("unsupported_media_type", message, details);
 }
 
+/** A limit on how much may go on at once is reached — HTTP 429. */
+export function tooManyRequests(message: string, details?: unknown): YapError {
+  return new YapError("too_many_requests", message, details);
+}
+
 /** A remote server Yap fetched from failed or answered badly — HTTP 502. */
 export function badGateway(message: string, details?: unknown): YapError {
   return new YapError("bad_gateway", message, details);

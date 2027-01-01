@@ -848,7 +848,7 @@ describeEachAdapter("services", (adapter) => {
       const bundle = loaded.bundles[0];
 
       const notify = bundle.services.find((s: any) => s.name === "notify");
-      expect(Object.keys(notify).sort()).toEqual(["actions", "approved", "description", "driver", "id", "name"]);
+      expect(Object.keys(notify).sort()).toEqual(["actions", "approved", "clear_runs_after", "description", "driver", "id", "name"]);
       expect(notify.approved).toBe(true);
       expect(notify.driver).toBe("http");
       expect(notify.description).toBe("Send a notification");

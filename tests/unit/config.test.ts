@@ -151,6 +151,17 @@ describe("run config", () => {
     expect(config.runRetentionDays).toBe(30);
   });
 
+  it("allows 50 runs in flight per user by default; 0 means no limit", () => {
+    expect(loadConfig(base).maxRunsInFlightPerUser).toBe(50);
+    expect(loadConfig({ ...base, YAP_MAX_RUNS_IN_FLIGHT_PER_USER: "2" }).maxRunsInFlightPerUser).toBe(2);
+    expect(loadConfig({ ...base, YAP_MAX_RUNS_IN_FLIGHT_PER_USER: "0" }).maxRunsInFlightPerUser).toBe(0);
+    for (const value of ["-1", "1.5", "many", "100001"]) {
+      expect(() => loadConfig({ ...base, YAP_MAX_RUNS_IN_FLIGHT_PER_USER: value }), value).toThrow(
+        /^YAP_MAX_RUNS_IN_FLIGHT_PER_USER must be/,
+      );
+    }
+  });
+
   it("rejects malformed run settings", () => {
     expect(() => loadConfig({ ...base, YAP_RUN_WAIT_CAP_MS: "nope" })).toThrow(ConfigError);
     expect(() => loadConfig({ ...base, YAP_RUN_TIMEOUT_CAP_MS: "0" })).toThrow(ConfigError);

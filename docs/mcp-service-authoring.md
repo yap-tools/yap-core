@@ -2,7 +2,7 @@
 
 An agent with `edit_services` on a bundle can create, change and delete that bundle's services over MCP. Everything about a service passes through the agent except its secrets: those go from a human straight to the server through a one-off form. The agent sees which secrets are set, never a value. And a service the agent writes does not run until a person approves it on a one-off approve page ([service-approval.md](service-approval.md)).
 
-This builds on the split of a service's config into settings and secrets ([service-config.md](service-config.md)), which in turn relies on the driver's config schema ([driver-config-schema.md](driver-config-schema.md)). REST authoring is unchanged: an author there sends the whole config, secrets included.
+This builds on the split of a service's config into settings and secrets ([service-config.md](service-config.md)), which in turn relies on the driver's config schema ([driver-config-schema.md](driver-config-schema.md)). Over REST an author sends secrets in the config itself ([service-config.md](service-config.md#writing-a-config)).
 
 The code is in `src/core/services.ts` (the `authoring: "mcp"` path), `src/core/secretRequests.ts` (the form), `src/core/serviceApprovals.ts` (the approve page) and `src/widgets/registry.ts` (the `secret-input` and `service-approve` widgets).
 
@@ -12,9 +12,9 @@ All are second-tier `call` tools on a bundle.
 
 | Tool | Needs | Does |
 |---|---|---|
-| `get_service` `{id}` | read access | One service by name or id. To an `edit_services` holder: id, name, description, driver, actions, `approved`, plus the record's `params` and `pins`, `settings`, `secretsSet`, `approvedAt` and `approvedBy`. To anyone else: the listing view, as in `load_bundle`, which includes `approved`. |
-| `create_service` `{name, driver?, description?, params?, pins?, actions?, settings}` | `edit_services` | Creates a service from its settings. It waits for approval. |
-| `update_service` `{id, name?, description?, params?, pins?, actions?, settings?}` | `edit_services` | Changes a service. `settings` replaces the stored settings. A service with a sealed config takes `name` and `description` only ([below](#services-with-a-sealed-config)). A change to what it does or where data goes puts it back to waiting. |
+| `get_service` `{id}` | read access | One service by name or id. To an `edit_services` holder: id, name, description, driver, actions, `approved`, `clear_runs_after`, plus the record's `params` and `pins`, `settings`, `secretsSet`, `approvedAt` and `approvedBy`. To anyone else: the listing view, as in `load_bundle`, which includes `approved` and `clear_runs_after`. |
+| `create_service` `{name, driver?, description?, params?, pins?, actions?, clear_runs_after?, settings}` | `edit_services` | Creates a service from its settings. `clear_runs_after` is when the content of its runs is cleared ([clearing-runs.md](clearing-runs.md)). It waits for approval. |
+| `update_service` `{id, name?, description?, params?, pins?, actions?, clear_runs_after?, settings?}` | `edit_services` | Changes a service. `settings` replaces the stored settings. A service with a sealed config takes `name` and `description` only ([below](#services-with-a-sealed-config)). A change to what it does, where data goes or when its runs are cleared puts it back to waiting. |
 | `delete_service` `{id}` | `edit_services` | Deletes a service, with its schedules, open forms and approve pages. Its runs stay. |
 | `secret_request` `{id, paths?}` | `edit_services` | Opens a form for some of the service's secrets. |
 | `approval_request` `{id}` | `edit_services` | Opens an approve page for a service that waits. |
@@ -35,7 +35,7 @@ one-off form that sends them straight to the server.
 
 ### A secret stays where it was entered
 
-The agent never sees a secret, but without a further rule it could still send one somewhere: change an http service's `url` to a server it controls, keep the header, and run the service. So a driver binds each secret to the settings that decide where it goes (`boundTo` in its config schema; see [driver-config-schema.md](driver-config-schema.md#bindings)). When an MCP update changes any of them, the secrets bound to it are dropped, and `secretsSet` in the result no longer lists them. A human enters them again through a new secret form, which shows them the service they are entering them for.
+The agent never sees a secret, but without a further rule it could still send one somewhere: change an http service's `url` to a server it controls, keep the header, and run the service. So a driver binds each secret to the settings that decide where it goes (`boundTo` in its config schema; see [driver-config-schema.md](driver-config-schema.md#bindings)). When an update changes any of them, the secrets bound to it are dropped: `secretsSet` in the result no longer lists them, and `secretsDropped` does. A human enters them again through a new secret form, which shows them the service they are entering them for.
 
 | Driver | Secret | Dropped when this changes |
 |---|---|---|
@@ -43,14 +43,14 @@ The agent never sees a secret, but without a further rule it could still send on
 | `mail` | `pass` | `imap`, `smtp`, `allow_plaintext_auth` |
 | `mail` | `oauth2.client_secret`, `oauth2.refresh_token` | `oauth2.token_url`, `imap`, `smtp`, `allow_plaintext_auth` |
 
-Any other change (the method, the body, the from address) keeps them. Pins are not settings and are not bound: an http pin fills a placeholder in the path, query or body, never the host. REST updates keep the old behaviour, because the REST author sends the secrets themselves.
+Any other change (the method, the body, the from address) keeps them. Pins are not settings and are not bound: an http pin fills a placeholder in the path, query or body, never the host. The rule is the same over REST, where the author sends the secret again in the same request instead of through a form ([service-config.md](service-config.md#when-a-destination-changes)).
 
 ### Services with a sealed config
 
 Two kinds of service keep their whole config as one sealed secret, which is written over REST only: one whose driver publishes no config schema (Core cannot tell its settings from its secrets), and one whose config the boot split could not split. `get_service` shows both with `settings: null`. Over MCP neither can be created or configured, but either can be deleted, and `update_service` can change its metadata:
 
 - **Metadata** is `name` and `description`. A call that sends one or both, as text, and nothing else is a metadata edit. It needs `edit_services` (and `edit_items` / `edit_files` for a driver that writes into the bundle), and a new name must be free in the bundle, as in any update. It writes those fields and `updated_at`. The config, its secrets, the approval, and open forms and approve pages stay as they are.
-- **Configuration** is everything else: `settings`, `params`, `pins` and `actions`. Sending any of them, even as `null` or with its stored value, refuses the whole call, name and description included, and nothing is written.
+- **Configuration** is everything else: `settings`, `params`, `pins`, `actions` and `clear_runs_after`. Sending any of them, even as `null` or with its stored value, refuses the whole call, name and description included, and nothing is written.
 
 A service whose config is split takes metadata and configuration in one call.
 
@@ -121,7 +121,7 @@ A run writes into its bundle with the service's authority, not the runner's: a d
 
 ## Approval
 
-A service written over MCP is off until a person approves it: `run_service` and schedules refuse it, and listings show `approved: false`. `update_service` that changes params, pins, actions, settings or which secrets are set turns it off again; renaming it, sending back what is stored, or entering a secret through the form does not. `approval_request` gives the person a page that shows the service as the server has it, where data goes first, and approves it once they log in with a full (unscoped) access key and hold `edit_services`. The full rules, and the known limit for an agent that holds a raw access key, are in [service-approval.md](service-approval.md).
+A service written over MCP is off until a person approves it: `run_service` and schedules refuse it, and listings show `approved: false`. `update_service` that changes params, pins, actions, settings, `clear_runs_after` or which secrets are set turns it off again; renaming it, sending back what is stored, or entering a secret through the form does not. A REST write with an OAuth token or a scoped access key is held to the same rule. `approval_request` gives the person a page that shows the service as the server has it, where data goes first, and approves it once they log in with a full (unscoped) access key and hold `edit_services`. The full rules, and the known limit for an agent that holds a raw access key, are in [service-approval.md](service-approval.md).
 
 ## A worked example
 

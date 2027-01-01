@@ -6,7 +6,7 @@
  * gets a generous timeout.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -83,6 +83,34 @@ describe("yap driver", () => {
 
       const listAfter = await yap(["driver", "list"], dir);
       expect(listAfter.stdout.trim()).not.toContain("echo");
+    },
+    120_000,
+  );
+
+  it(
+    "notes a secret that does not say where it is sent, and still installs the driver",
+    async () => {
+      const source = tempDir();
+      writeFileSync(
+        join(source, "package.json"),
+        JSON.stringify({ name: "yap-driver-notes", version: "1.0.0", type: "module", main: "index.js", yap: { driverApi: 1 } }),
+      );
+      writeFileSync(
+        join(source, "index.js"),
+        `export default {
+          name: "notes", api: 1, description: "d", egress: false,
+          configSchema: {
+            jsonSchema: { type: "object", properties: { token: { type: "string" } } },
+            secrets: [{ path: "token", label: "Token" }],
+          },
+          validateConfig() {}, actions: {}, async run() {},
+        };`,
+      );
+      const dir = tempDir();
+      const add = await yap(["driver", "add", source], dir);
+      expect(add.code, add.stderr).toBe(0);
+      expect(add.stdout).toContain('Installed driver "notes"');
+      expect(add.stderr).toMatch(/note: driver "notes" .*boundTo on "token"/);
     },
     120_000,
   );

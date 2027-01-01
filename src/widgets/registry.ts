@@ -1029,9 +1029,9 @@ export const WIDGETS: Record<string, WidgetDef> = {
     name: "service-approve",
     uri: `${UI_SCHEME_PREFIX}service-approve`,
     description:
-      "Approve page for a service written over MCP: shows, as the server has it, where the service sends data, its driver, allowed actions with their parameters, pins, settings, and which secret paths are set (names only), with Approve and Reject. Approving needs the person's login: one of the instance's login providers, which opens in a tab of its own when the widget is in a host's frame, or a user access key, sent only to the instance the widget was served by; the page's token alone is not enough. Data: approval_request's _meta.data ({ request_id, token }).",
+      "Approve page for a service that waits for approval: shows, as the server has it, where the service sends data, its driver, allowed actions with their parameters, pins, settings, when its runs are cleared, and which secret paths are set (names only), with Approve and Reject. Approving needs the person's login: one of the instance's login providers, which opens in a tab of its own when the widget is in a host's frame, or a user access key, sent only to the instance the widget was served by; the page's token alone is not enough. Data: approval_request's _meta.data ({ request_id, token }).",
     descriptionWithoutKeys:
-      "Approve page for a service written over MCP: shows, as the server has it, where the service sends data, its driver, allowed actions with their parameters, pins, settings, and which secret paths are set (names only), with Approve and Reject. Approving needs the person's login through one of the instance's login providers, which opens in a tab of its own when the widget is in a host's frame, where the person decides; the page's token alone is not enough. Data: approval_request's _meta.data ({ request_id, token }).",
+      "Approve page for a service that waits for approval: shows, as the server has it, where the service sends data, its driver, allowed actions with their parameters, pins, settings, when its runs are cleared, and which secret paths are set (names only), with Approve and Reject. Approving needs the person's login through one of the instance's login providers, which opens in a tab of its own when the widget is in a host's frame, where the person decides; the page's token alone is not enough. Data: approval_request's _meta.data ({ request_id, token }).",
     originHostable: true,
     style: `
       .dest { border: 2px solid var(--yap-border); border-radius: var(--border-radius-small, 8px); padding: 10px 12px; margin: 0 0 14px; }
@@ -1062,6 +1062,14 @@ export const WIDGETS: Record<string, WidgetDef> = {
         loadView(d, base + "/view", function (got) { show(root, d, base, got.view, got.fingerprint, got.logins); },
           function (message) { root.innerHTML = '<div class="card err">' + esc(message) + '</div>'; requestAnimationFrame(announceHeight); });
       });
+      // Exact, so the page never rounds what is approved: the largest unit that divides it.
+      function duration(s) {
+        var units = [[86400, "day"], [3600, "hour"], [60, "minute"], [1, "second"]];
+        for (var i = 0; i < units.length; i++) {
+          if (s % units[i][0] === 0) { var n = s / units[i][0]; return n + " " + units[i][1] + (n === 1 ? "" : "s"); }
+        }
+        return s + " seconds";
+      }
       function list(items) { return items.length ? '<ul>' + items.join("") + '</ul>' : '<p class="muted">None.</p>'; }
       function show(root, d, base, v, fingerprint, logins) {
         if (!v || !v.service) { root.innerHTML = '<div class="card err">This approval page could not be read. Ask for a new one.</div>'; return; }
@@ -1083,6 +1091,9 @@ export const WIDGETS: Record<string, WidgetDef> = {
         var pins = Object.keys(v.pins || {}).map(function (k) { return '<li><code>' + esc(k) + '</code> = <code>' + esc(String(v.pins[k])) + '</code></li>'; });
         html += '<h2>Pinned parameters</h2>' + list(pins);
         html += '<h2>Settings</h2><pre>' + esc(JSON.stringify(v.settings || {}, null, 2)) + '</pre>';
+        html += '<h2>Run content</h2><p>' + (v.clear_runs_after
+          ? 'The parameters and result of each run are cleared ' + esc(duration(v.clear_runs_after)) + ' after it finishes. That it ran, its errors and what it read and wrote stay in the run log.'
+          : 'The parameters and result of each run stay in the run log until the run is removed from it.') + '</p>';
         var secrets = (v.secrets_set || []).map(function (p) { return '<li><code>' + esc(p) + '</code></li>'; });
         html += '<h2>Secrets set</h2>' + (secrets.length ? '<ul>' + secrets.join("") + '</ul>' : '<p class="muted">None.</p>') +
           '<p class="muted">Names only: nobody can read a secret back.</p>';

@@ -266,7 +266,7 @@ const EDIT_OP_NOTES =
 const ARTIFACT_DATA_RULE =
   "Data belongs in the bundle's items, never in the page: anyone who can read the bundle can read the html.";
 const ARTIFACT_PAGE_RULE =
-  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), shows an image with img.src = await yap.dataURL(ref), gets any other file as a Blob with await yap.file(ref), loads the assets it was saved with through await yap.script(name), await yap.style(name) and await yap.assetURL(name), and finds the item types, the viewer's role and the theme in yap.context. The guide has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
+  "The page runs in a locked frame: inline script and style only, no handler attributes such as onclick= (set handlers from script), no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), starts the bundle's services and reads the runs with the ops run_service and get_run, shows an image with img.src = await yap.dataURL(ref), gets any other file as a Blob with await yap.file(ref), loads the assets it was saved with through await yap.script(name), await yap.style(name) and await yap.assetURL(name), and finds the item types, the viewer's role and the theme in yap.context. The guide has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
 
 const ARTIFACT_ASSETS_PARAM =
   'assets? (the bundle assets the page loads with yap.script, yap.style and yap.assetURL: the whole list, each a name or {name, revision}, revision a number or "latest"; ';
@@ -668,7 +668,7 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
     description:
       'Start a run of one of the bundle\'s services, supplying values for its declared (allowlisted) parameters only — you cannot add, rename, or inject anything else, and you never see the service\'s configuration. Returns the run — poll get_run until status is terminal (succeeded|failed). wait_ms (max ' +
       `${DEFAULT_RUN_WAIT_CAP_MS}` +
-      ') folds the first poll into the dispatch: the run comes back already finished if it lands inside that window, and keeps going on the server if it does not. Params: "id" — the service\'s name or id (both are in load_bundle); "action" — which of the service\'s actions to run (omit when it has only one); "params" — an object of the declared parameter values, nested, NOT alongside id; "wait_ms". Example: {id: "notify", params: {message: "deploy finished", channel: "ops"}, wait_ms: 5000}. A failed run is a returned record with status "failed" and an error string, not a call error — read run.status before reporting success.',
+      ') folds the first poll into the dispatch: the run comes back already finished if it lands inside that window, and keeps going on the server if it does not. Params: "id" — the service\'s name or id (both are in load_bundle); "action" — which of the service\'s actions to run (omit when it has only one); "params" — an object of the declared parameter values, nested, NOT alongside id; "wait_ms". Example: {id: "notify", params: {message: "deploy finished", channel: "ops"}, wait_ms: 5000}. A failed run is a returned record with status "failed" and an error string, not a call error — read run.status before reporting success. A service with clear_runs_after (load_bundle and get_service show it, in seconds) has each run\'s params and result cleared that long after the run finishes (clearsAt on the run): read the result before then, and do not run an action with side effects again because its result was cleared. too_many_requests means you have too many runs going (details.limit) and none was started: wait for one to finish, then try again.',
     capability: "run_services",
     params: { id: { required: true }, action: {}, params: {}, wait_ms: {} },
     handler: async (env, params) => ({
@@ -683,19 +683,16 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
   },
   get_run: {
     description:
-      "Read one run back: its status, the parameters it was given, the result or error, and its bundle I/O trail. Poll this after run_service until status is succeeded or failed. Params: id (the run id run_service returned).",
+      "Read one of the targeted bundle's runs back: its status, the parameters it was given, the result or error, and its bundle I/O trail. A run of another bundle is not_found. Poll this after run_service until status is succeeded or failed. clearsAt, on a finished run, says when its params and result will be cleared; a run with clearedAt had them cleared then, so its params are {} and its result null whatever they were, while status, error and the trail stand. It did run: do not run an action with side effects again to get the result back. Params: id (the run id run_service returned).",
     capability: "run_services",
     params: idParam,
-    // Access is decided by the run's *own* bundle, not by the bundle_id this
-    // call targets — that one only routes the call. A run the caller cannot see
-    // is a 404, indistinguishable from an id that never existed.
     handler: async (env, params) => ({
-      result: await runsCore.getRun(env, env.userId, String(params.id)),
+      result: await runsCore.getRunInBundle(env, env.userId, env.bundleId, String(params.id)),
     }),
   },
   list_runs: {
     description:
-      "List the targeted bundle's runs, newest first, as {data, nextCursor}. Params: service (name or id — only that service's runs), cursor, limit.",
+      "List the targeted bundle's runs, newest first, as {data, nextCursor}. A run with clearedAt had its params and result cleared (see get_run). Params: service (name or id — only that service's runs), cursor, limit.",
     capability: "run_services",
     params: { service: {}, cursor: {}, limit: {} },
     handler: async (env, params) => ({
@@ -757,8 +754,8 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
       "Change a schedule: any of action, params (replaces the stored object), cron, timezone, enabled. The service it runs is fixed — schedule another service with create_schedule. Only the schedule's owner (the user who created it, whom it runs as) may change what or when it runs or turn it back on; anyone else with run_services may only disable it (enabled: false). Re-enabling clears the last error. Params: id (the schedule id), action, params, cron, timezone, enabled.",
     capability: "run_services",
     params: { id: { required: true }, action: {}, params: {}, cron: {}, timezone: {}, enabled: {} },
-    // Like get_run, access is decided by the schedule's own bundle; the
-    // bundle_id this call targets only routes it.
+    // Access is decided by the schedule's own bundle; the bundle_id this call
+    // targets only routes it.
     handler: async (env, params) => ({
       result: await schedulesCore.updateSchedule(env, env.userId, String(params.id), {
         action: params.action as string | undefined,
@@ -810,7 +807,7 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
   // that need a secret wait until it is entered (see services.ts).
   get_service: {
     description:
-      "Read one service in full: id, name, description, driver, actions, approved (false while it waits for a person: see approval_request), plus — for a caller holding edit_services on the bundle — the record's params, pins, settings (the config without its secrets) and secretsSet (which secret paths hold a value; never a value), approvedAt and approvedBy. Anyone else gets the listing view load_bundle shows. settings and secretsSet are null when the service keeps its config as one sealed secret (a driver without a config schema): that config, params, pins and actions can only be changed over REST, its name and description with update_service too. Read a service with this before update_service. Params: id (the service's name or id).",
+      "Read one service in full: id, name, description, driver, actions, approved (false while it waits for a person: see approval_request), clear_runs_after (seconds after a run finishes until its params and result are cleared; null = they stay until the run is pruned), plus — for a caller holding edit_services on the bundle — the record's params, pins, settings (the config without its secrets) and secretsSet (which secret paths hold a value; never a value), approvedAt and approvedBy. Anyone else gets the listing view load_bundle shows. settings and secretsSet are null when the service keeps its config as one sealed secret (a driver without a config schema): that config, params, pins, actions and clear_runs_after can only be changed over REST, its name and description with update_service too. Read a service with this before update_service. Params: id (the service's name or id).",
     capability: "(bundle read access)",
     params: idParam,
     handler: async (env, params) => ({
@@ -819,7 +816,7 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
   },
   create_service: {
     description:
-      'Create a service in the bundle from one of the installed drivers (list_drivers shows each one\'s actions and config schema). Params: name, driver? (default "http"), description?, params? (parameter specs [{name, description?, required?}] — for http, the {{placeholders}} its template uses), pins? ({param: fixed scalar}, hidden from runners), actions? (allowlist of the driver\'s action names; omit for all), settings (the driver\'s config WITHOUT any secret: a value at a path the driver marks secret is refused). Secrets are never sent here: after creating, call secret_request so the user types them into a one-off form that goes straight to the server. The driver\'s config checks run now with the missing secrets treated as filled in; checks that need the real secrets run when they are entered. A driver without a config schema cannot be authored over MCP. A driver that writes items or files into the bundle also needs edit_items / edit_files. The new service is off until a person approves it: after entering its secrets, call approval_request. Returns the service as get_service shows it. Example: {name: "notify", driver: "http", params: [{name: "text", required: true}], settings: {url: "https://api.example.com/notify", method: "POST", headers: {}, body_json: {text: "{{text}}"}}}, then secret_request {id: "notify", paths: ["headers.authorization"]}, then approval_request {id: "notify"}.',
+      'Create a service in the bundle from one of the installed drivers (list_drivers shows each one\'s actions and config schema). Params: name, driver? (default "http"), description?, params? (parameter specs [{name, description?, required?}] — for http, the {{placeholders}} its template uses), pins? ({param: fixed scalar}, hidden from runners), actions? (allowlist of the driver\'s action names; omit for all), clear_runs_after? (whole seconds, at least 60: that long after a run finishes, its params and result are cleared, for a service that returns private content; the record that it ran stays, with its error and trail; omit to keep them until the run is pruned), settings (the driver\'s config WITHOUT any secret: a value at a path the driver marks secret is refused). Secrets are never sent here: after creating, call secret_request so the user types them into a one-off form that goes straight to the server. The driver\'s config checks run now with the missing secrets treated as filled in; checks that need the real secrets run when they are entered. A driver without a config schema cannot be authored over MCP. A driver that writes items or files into the bundle also needs edit_items / edit_files. The new service is off until a person approves it: after entering its secrets, call approval_request. Returns the service as get_service shows it. Example: {name: "notify", driver: "http", params: [{name: "text", required: true}], settings: {url: "https://api.example.com/notify", method: "POST", headers: {}, body_json: {text: "{{text}}"}}}, then secret_request {id: "notify", paths: ["headers.authorization"]}, then approval_request {id: "notify"}.',
     capability: "edit_services",
     params: {
       name: { required: true },
@@ -828,6 +825,7 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
       params: {},
       pins: {},
       actions: {},
+      clear_runs_after: {},
       settings: { required: true },
     },
     handler: async (env, params) => ({
@@ -843,6 +841,7 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
           params: params.params as servicesCore.ServiceParamSpec[] | undefined,
           pins: params.pins as servicesCore.ServicePins | undefined,
           actions: params.actions as string[] | null | undefined,
+          clear_runs_after: params.clear_runs_after as number | null | undefined,
           config: params.settings,
         },
         { authoring: "mcp" },
@@ -851,9 +850,9 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
   },
   update_service: {
     description:
-      "Change a service. Params: id (name or id), and any of name, description, params (replaces the specs), pins (replaces the set; null clears it), actions (replaces the allowlist; null = every action), settings. settings replaces the stored settings whole, so send what get_service returned, edited: a secret is kept as long as the object holding it is still in the settings, and dropping that object drops its secrets; null at a secret path removes that secret. Changing a setting a secret is bound to (where it is sent: an http url, a mail server — see boundTo in list_drivers) drops that secret too, and the user enters it again through secret_request. A secret value is refused, as on create_service: change a secret with secret_request. A service whose config is one sealed secret (get_service shows settings: null) takes a new name, description or both here, which leaves its config, secrets and approval as they are; send nothing else in that call, since any other field, even null or unchanged, refuses the whole call. The rest of such a service is changed over REST. A change to params, pins, actions or settings that makes the service differ from what is stored turns it off until a person approves it again (approval_request); name and description do not. Returns the service as get_service shows it.",
+      "Change a service. Params: id (name or id), and any of name, description, params (replaces the specs), pins (replaces the set; null clears it), actions (replaces the allowlist; null = every action), clear_runs_after (seconds, as on create_service; null removes it; runs already started keep the value they started with), settings. settings replaces the stored settings whole, so send what get_service returned, edited: a secret is kept as long as the object holding it is still in the settings, and dropping that object drops its secrets; null at a secret path removes that secret. Changing a setting a secret is bound to (where it is sent: an http url, a mail server — see boundTo in list_drivers) drops that secret too (the result lists it in secretsDropped), and the user enters it again through secret_request. A secret value is refused, as on create_service: change a secret with secret_request. A service whose config is one sealed secret (get_service shows settings: null) takes a new name, description or both here, which leaves its config, secrets and approval as they are; send nothing else in that call, since any other field, even null or unchanged, refuses the whole call. The rest of such a service is changed over REST. A change to params, pins, actions, clear_runs_after or settings that makes the service differ from what is stored turns it off until a person approves it again (approval_request); name and description do not. Returns the service as get_service shows it.",
     capability: "edit_services",
-    params: { id: { required: true }, name: {}, description: {}, params: {}, pins: {}, actions: {}, settings: {} },
+    params: { id: { required: true }, name: {}, description: {}, params: {}, pins: {}, actions: {}, clear_runs_after: {}, settings: {} },
     handler: async (env, params) => {
       const serviceId = await servicesCore.resolveServiceId(env.db, env.bundleId, String(params.id));
       return {
@@ -867,6 +866,7 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
             params: params.params as servicesCore.ServiceParamSpec[] | undefined,
             pins: params.pins as servicesCore.ServicePins | null | undefined,
             actions: params.actions as string[] | null | undefined,
+            clear_runs_after: params.clear_runs_after as number | null | undefined,
             config: params.settings,
           },
           { authoring: "mcp" },
@@ -902,9 +902,9 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
   },
   approval_request: {
     description:
-      "Ask a person to approve a service you created or changed. A service written over MCP is off until a person approves it: run_service and schedules refuse it, and get_service and load_bundle show approved: false. Changing its params, pins, actions or settings over MCP puts it back to waiting; renaming it, or entering secrets through secret_request, does not. Params: id (the service's name or id). Returns request_id, the service, expires_in, and origin_url, a signed page that shows the person exactly what they approve (where data goes, the actions, params, pins, settings, and which secrets are set) with Approve and Reject: give this link to the user. A service-approve widget pointer rides in _meta for widget-capable hosts: render it with show_widget(widget=\"service-approve\", params=<this result's _meta.data>). Approving needs the person to log in, through a login provider the operator configured or with one of their full access keys, and to hold edit_services on the bundle; the link alone is not enough, and an OAuth token or a scoped key is never accepted, so you cannot approve it yourself. Never ask the user to paste an access key into the chat. Enter secrets before asking, so the person sees them as set. The page takes one decision and expires like a secret form. Needs edit_services.",
+      "Ask a person to approve a service you created or changed. A service written over MCP is off until a person approves it: run_service and schedules refuse it, and get_service and load_bundle show approved: false. Changing its params, pins, actions, clear_runs_after or settings over MCP puts it back to waiting; renaming it, or entering secrets through secret_request, does not. Params: id (the service's name or id). Returns request_id, the service, expires_in, and origin_url, a signed page that shows the person exactly what they approve (where data goes, the actions, params, pins, settings, when its runs are cleared, and which secrets are set) with Approve and Reject: give this link to the user. A service-approve widget pointer rides in _meta for widget-capable hosts: render it with show_widget(widget=\"service-approve\", params=<this result's _meta.data>). Approving needs the person to log in, through a login provider the operator configured or with one of their full access keys, and to hold edit_services on the bundle; the link alone is not enough, and an OAuth token or a scoped key is never accepted, so you cannot approve it yourself. Never ask the user to paste an access key into the chat. Enter secrets before asking, so the person sees them as set. The page takes one decision and expires like a secret form. Needs edit_services.",
     descriptionWithoutKeys:
-      "Ask a person to approve a service you created or changed. A service written over MCP is off until a person approves it: run_service and schedules refuse it, and get_service and load_bundle show approved: false. Changing its params, pins, actions or settings over MCP puts it back to waiting; renaming it, or entering secrets through secret_request, does not. Params: id (the service's name or id). Returns request_id, the service, expires_in, and origin_url, a signed page that shows the person exactly what they approve (where data goes, the actions, params, pins, settings, and which secrets are set) with Approve and Reject: give this link to the user. A service-approve widget pointer rides in _meta for widget-capable hosts: render it with show_widget(widget=\"service-approve\", params=<this result's _meta.data>). Approving needs the person to log in, through a login provider the operator configured, and to hold edit_services on the bundle; the link alone is not enough, and an OAuth token is never accepted, so you cannot approve it yourself. Enter secrets before asking, so the person sees them as set. The page takes one decision and expires like a secret form. Needs edit_services.",
+      "Ask a person to approve a service you created or changed. A service written over MCP is off until a person approves it: run_service and schedules refuse it, and get_service and load_bundle show approved: false. Changing its params, pins, actions, clear_runs_after or settings over MCP puts it back to waiting; renaming it, or entering secrets through secret_request, does not. Params: id (the service's name or id). Returns request_id, the service, expires_in, and origin_url, a signed page that shows the person exactly what they approve (where data goes, the actions, params, pins, settings, when its runs are cleared, and which secrets are set) with Approve and Reject: give this link to the user. A service-approve widget pointer rides in _meta for widget-capable hosts: render it with show_widget(widget=\"service-approve\", params=<this result's _meta.data>). Approving needs the person to log in, through a login provider the operator configured, and to hold edit_services on the bundle; the link alone is not enough, and an OAuth token is never accepted, so you cannot approve it yourself. Enter secrets before asking, so the person sees them as set. The page takes one decision and expires like a secret form. Needs edit_services.",
     capability: "edit_services",
     params: idParam,
     handler: async (env, params) => {

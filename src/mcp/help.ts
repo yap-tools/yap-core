@@ -69,8 +69,9 @@ items), static files, and services.
   you write or edit one: the whole guide, with two examples to start from. In
   short: the page gets one object, yap. await yap.call(op, params) runs
   query_items, get_items, create_items, update_items, delete_items, get_doc,
-  read_docs, list_files or show_file on the bundle, as the viewer, and rejects
-  with an error carrying code and message; img.src = await yap.dataURL(ref) shows an
+  read_docs, list_files, show_file, run_service or get_run on the bundle, as the
+  viewer, and rejects with an error carrying code and message (a failed run does
+  not reject: read its status); img.src = await yap.dataURL(ref) shows an
   image, by its file id or file:// reference; await yap.file(ref) gives any
   other file as a Blob; await yap.script(name), yap.style(name) and
   yap.assetURL(name) load the artifact's assets; yap.context holds the item types, the viewer's
@@ -78,7 +79,8 @@ items), static files, and services.
   no network, browser storage, form submit, alert or confirm. At most ${ARTIFACT_LIMITS.atOnce} calls run at once and
   ${ARTIFACT_LIMITS.perMinute} start in a minute. Read data from items, never write it into the page;
   hide what role does not allow; set values with textContent, never innerHTML;
-  use buttons with click handlers; save a date or text field from a button, not
+  use buttons with click handlers set from
+  script, as onclick= and other handler attributes do not run; save a date or text field from a button, not
   on change; ask before deleting, inside the page; work in light and dark and
   at phone width. The page works through the
   artifact_data tool, which is for the page; you use call.
@@ -136,16 +138,19 @@ items), static files, and services.
 - **Approval** — a service you create over MCP is off until a person
   approves it, because a service can send data out and you may have been
   steered by something you read. run_service and schedules refuse it, and
-  listings show approved: false. Changing its params, pins, actions or
-  settings over MCP turns it off again; renaming it, or entering secrets
-  through secret_request, does not. ${
+  listings show approved: false. Changing its params, pins, actions,
+  clear_runs_after or settings over MCP turns it off again; renaming it, or
+  entering secrets through secret_request, does not. ${
     keys
       ? `Services written over REST with a full
-  key count as approved; with a scoped key they wait like yours do.`
-      : "Services written over REST count as approved."
+  key count as approved; with an app's OAuth token or a scoped key they wait
+  like yours do.`
+      : `Services written over REST wait
+  like yours do.`
   } Enter the secrets first, then call approval_request and give the
   user its page (a service-approve widget, or origin_url): it shows where
-  data goes, the actions, params, pins, settings and which secrets are set,
+  data goes, the actions, params, pins, settings, when its runs are cleared
+  and which secrets are set,
   and the person approves by logging in, ${
     keys
       ? `through a login provider the operator
@@ -168,7 +173,16 @@ items), static files, and services.
   already terminal, otherwise it keeps going on the server and nothing is lost
   by giving up on the wait. A failed run is a record with status "failed" and
   an error string, not a call error, so read run.status before reporting
-  success. list_runs is the bundle's run log. All three need run_services.
+  success. One user can have only so many runs going at once, schedules
+  included: beyond that a start is refused with too_many_requests and no run
+  is created, so wait for one to finish. list_runs is the bundle's run log.
+  All three need run_services.
+  A service can have the content of its runs cleared (clear_runs_after, in
+  seconds, set by its author, never by the caller): that long after a run
+  finishes, its params and result are gone for every reader. Until then the
+  finished run shows clearsAt; afterwards it shows clearedAt, with params {}
+  and result null. Read the result in time. A cleared run did run: do not run
+  an action with side effects again because its result was cleared.
   A run records who started it (user_id) and how (source: mcp, rest, hook, or
   schedule — with schedule_id for the last).
 - **Schedule** — a cron (5-field, in an IANA timezone, UTC by default) that

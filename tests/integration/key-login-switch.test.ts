@@ -197,6 +197,15 @@ describeEachAdapter("key login switched off", (adapter) => {
       expect(saved.status).toBe(401);
       expect(saved.body.error.message).toBe("Sign in with TestID to save.");
 
+      // Every REST write here comes from a token, so it waits for the page too.
+      const rest = await apiClient(off.baseUrl, providerToken.access_token).post(`/v1/bundles/${bundleId}/services`, {
+        name: "rest-hook",
+        config: { url: "http://127.0.0.1:9/x", method: "POST", headers: {}, body_json: {} },
+      });
+      expect(rest.status, JSON.stringify(rest.body)).toBe(201);
+      expect(rest.body.approved).toBe(false);
+      expect((await call("approval_request", { id: "rest-hook" }, bundleId)).ok).toBe(true);
+
       // Agent-facing text: help, tool and second-tier descriptions, widget resources.
       expect(await mcp.call("help")).not.toMatch(KEY_WORDS);
       const tools = await mcp.client.listTools();

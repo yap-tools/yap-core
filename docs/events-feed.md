@@ -159,7 +159,9 @@ run, then call `wait_events` with `kinds: ["run"]`, `entity` set to the run's
 id and that cursor as `after`. Each answer carries the run's status events
 (`queued`, `running`, `succeeded` or `failed` in `status`); send `next` back
 and call again until the status is terminal. That is a call per status change
-rather than a `get_run` poll, and `get_run` then reads the result. Taking the
+rather than a `get_run` poll, and `get_run` then reads the result. Read it
+soon: a service can have its runs' results cleared a set time after they finish
+([clearing-runs.md](clearing-runs.md)), and no event says so. Taking the
 cursor before starting the run is what keeps a fast run from finishing between
 the start and the wait.
 

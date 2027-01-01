@@ -19,8 +19,9 @@
  *    it is gone — denied (403) or every foothold in the bundle lost (404) —
  *    the schedule disables itself, records why, and no run starts.
  * 4. Start the run. Any other refusal (the service's params changed under the
- *    schedule, its driver was uninstalled) is recorded in `last_error` and the
- *    schedule stays on: the next tick may well succeed.
+ *    schedule, its driver was uninstalled, the owner has too many runs in
+ *    flight) is recorded in `last_error` and the schedule stays on: the next
+ *    tick may well succeed.
  *
  * The scheduler writes only the columns it owns (`last_*`, and `enabled` on a
  * capability loss), so an edit landing mid-tick is never overwritten. Each of

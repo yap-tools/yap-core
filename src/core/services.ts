@@ -17,7 +17,8 @@
  * - An author's config write replaces the settings and merges the secrets: a
  *   secret the write leaves out is kept, null removes one. So an author who
  *   reads a service's settings and sends them back edited does not wipe its
- *   credentials.
+ *   credentials, unless the edit changes a setting that decides where one is
+ *   sent: that secret is dropped (see `prepareConfigWrite`).
  * - Pins are configuration, not parameters: a pinned value is stripped from
  *   every listing (an agent cannot even learn a pin's name is fixed by probing
  *   the listing) and merged in by the runner after the caller's half has been
@@ -40,11 +41,12 @@
  * A service written over MCP does not run until a person approves it
  * (serviceApprovals.ts): a service can send data out of the instance, and an
  * agent can be steered by something it read. An MCP create leaves it waiting;
- * an MCP update that changes what it does or where data goes puts it back to
- * waiting; a REST write counts as approved, since its author sent the whole
- * config — unless it came with a scoped access key, which is a machine
- * standing in for its user and never their approval, so it is held to the
- * MCP rule (and any config it sends waits too). Entering secrets through the form leaves the approval as it is. The
+ * an MCP update that changes what it does, where data goes or when its runs
+ * are cleared puts it back to waiting; a REST write counts as approved, since its author sent the whole
+ * config — unless it came with a delegated credential (an OAuth token or a
+ * scoped access key), which stands in for its user and is never their
+ * approval, so it is held to the MCP rule (and any config it sends waits
+ * too). Entering secrets through the form leaves the approval as it is. The
  * runner refuses a service that waits (runs.ts, `prepareRun`), so a run and a
  * schedule both do.
  *
@@ -97,7 +99,7 @@ import {
 import { createEgress } from "./drivers/egress.js";
 import { PARAM_NAME, type DriverRegistry } from "./drivers/registry.js";
 import type { BundleReader, BundleWriter, DriverDefinition, DriverReads } from "./drivers/types.js";
-import { onScopedKey } from "./authScope.js";
+import { onDelegatedCredential } from "./authScope.js";
 import { forbidden, invalid, notFound, tooLarge, YapError } from "./errors.js";
 import { logged, runWithOrigin, transact } from "./events.js";
 import { parseFileRef } from "./fileRefs.js";
@@ -117,6 +119,7 @@ import {
   splitsConfig,
   UnsplittableConfig,
   type ConfigObject,
+  type DroppedSecret,
   type StoredConfigColumns,
 } from "./serviceConfig.js";
 import type { Resolver } from "./ssrf.js";
@@ -160,8 +163,13 @@ export interface ServiceInfo {
   driver: string;
   actions: ServiceActionInfo[];
   /** False while the service waits for a person's approval: it was written or
-   *  changed over MCP, and it does not run until approved (serviceApprovals.ts). */
+   *  changed over MCP, or over REST with an OAuth token or a scoped key, and it
+   *  does not run until approved (serviceApprovals.ts). */
   approved: boolean;
+  /** Seconds after a run finishes until its params and result are cleared;
+   *  null = they stay until the run is pruned. Shown to every reader: it is how
+   *  long a caller has to read a result. */
+  clear_runs_after: number | null;
 }
 
 /**
@@ -183,8 +191,16 @@ export interface ServiceAuthorInfo extends ServiceInfo {
   secretsSet: string[] | null;
   /** When a person last approved the service as it stands; null while it waits. */
   approvedAt: string | null;
-  /** The user id of who approved it (a REST author, or the approve page's login). */
+  /** The user id of who approved it (a REST author with a full key, or the approve page's login). */
   approvedBy: string | null;
+}
+
+/** What an update answers with: the author's view, plus what it dropped. */
+export interface ServiceUpdateInfo extends ServiceAuthorInfo {
+  /** The stored secrets this update dropped because a setting they are bound to
+   *  changed (`boundTo` in the driver's schema): secret paths, sorted. Absent
+   *  when it dropped none. */
+  secretsDropped?: string[];
 }
 
 export interface ServiceEnv {
@@ -208,6 +224,7 @@ interface ServiceRow {
   secretsEncrypted: string | null;
   approvedAt: string | null;
   approvedBy: string | null;
+  clearRunsAfter: number | null;
 }
 
 // ---- Validation -------------------------------------------------------------
@@ -277,6 +294,23 @@ function validateActions(def: DriverDefinition, actions: string[]): void {
   }
 }
 
+const MIN_CLEAR_RUNS_AFTER = 60;
+/** What the column holds on both databases (a 32-bit integer): some 68 years. */
+const MAX_CLEAR_RUNS_AFTER = 2_147_483_647;
+
+function validateClearRunsAfter(seconds: unknown): void {
+  if (
+    !Number.isInteger(seconds) ||
+    (seconds as number) < MIN_CLEAR_RUNS_AFTER ||
+    (seconds as number) > MAX_CLEAR_RUNS_AFTER
+  ) {
+    throw invalid(
+      `clear_runs_after must be a whole number of seconds from ${MIN_CLEAR_RUNS_AFTER} to ${MAX_CLEAR_RUNS_AFTER}, ` +
+        "or null to keep a run's params and result until the run is pruned",
+    );
+  }
+}
+
 function requireDriver(registry: DriverRegistry, name: string): DriverDefinition {
   if (!registry.has(name)) {
     const installed = registry
@@ -299,8 +333,9 @@ async function validateDriverConfig(
   def: DriverDefinition,
   config: unknown,
   kept: string[] = [],
+  dropped: DroppedSecret[] = [],
 ): Promise<void> {
-  const wrap = (err: unknown): never => configError(def, err, keptNote(kept));
+  const wrap = (err: unknown): never => configError(def, err, keptNote(kept) + droppedNote(dropped));
   try {
     def.validateConfig(config);
   } catch (err) {
@@ -315,6 +350,17 @@ function keptNote(kept: string[]): string {
   return kept.length
     ? ` (checked with the stored secrets this write left out: ${kept.join(", ")}; set a secret path to null to remove it)`
     : "";
+}
+
+/** When stored secrets were dropped before the check, say which and why: the
+ * driver's complaint may be that one of them is missing. */
+function droppedNote(dropped: DroppedSecret[]): string {
+  if (dropped.length === 0) return "";
+  const each = dropped.map((d) => `${d.path} (${d.changed.join(", ")} changed)`).join(", ");
+  return (
+    ` (stored secrets not used, because a setting that decides where they are sent changed: ${each}; ` +
+    "enter them again by sending their values in the same request)"
+  );
 }
 
 function configError(def: DriverDefinition, err: unknown, note: string): never {
@@ -408,38 +454,45 @@ async function validateOnline(
  * `applyConfigWrite`), and the driver checks the merged config: the one its
  * runs will get. For a driver without one the config is checked and sealed
  * whole, as it always was.
+ *
+ * Nobody can read a stored secret back, so nobody may send one somewhere new
+ * without entering it: a stored secret bound to a setting the write changes is
+ * dropped first, whoever writes and over either surface, before the config is
+ * put together and before any check can connect with it. `dropped` holds the
+ * ones the write would otherwise have kept.
  */
 async function prepareConfigWrite(
   env: ServiceEnv,
   def: DriverDefinition,
   config: unknown,
-  stored: ConfigObject | null,
+  stored: { settings: ConfigObject; secrets: ConfigObject } | null,
   authoring: Authoring = "rest",
-  /** For an MCP update: the stored settings, so secrets bound to a setting that changes are dropped. */
-  previousSettings?: ConfigObject,
-): Promise<StoredConfigColumns> {
+): Promise<{ columns: StoredConfigColumns; dropped: DroppedSecret[] }> {
   if (!splitsConfig(def)) {
     // Not reachable over MCP: createService and updateService refuse a schemaless driver first.
     await validateDriverConfig(env, def, config);
-    return blobColumns(config, env.config.masterKey);
+    return { columns: blobColumns(config, env.config.masterKey), dropped: [] };
   }
   let write: ReturnType<typeof applyConfigWrite>;
+  let dropped: DroppedSecret[] = [];
   try {
-    if (authoring === "mcp") {
-      refuseSecretValues(def, config);
-      // An agent cannot see a secret, but it could send one somewhere else by
-      // changing where it goes: a secret bound to a changed setting is dropped
-      // and has to be entered again through a secret form.
-      if (stored && previousSettings) stored = dropMovedSecrets(def, previousSettings, config, stored).secrets;
-    }
-    write = applyConfigWrite(def, config, stored);
+    if (authoring === "mcp") refuseSecretValues(def, config);
+    if (stored) {
+      const moved = dropMovedSecrets(def, stored.settings, config, stored.secrets);
+      write = applyConfigWrite(def, config, moved.secrets);
+      if (moved.dropped.length > 0) {
+        // One the write replaces or removes itself is not reported as dropped.
+        const wouldKeep = applyConfigWrite(def, config, stored.secrets).kept;
+        dropped = moved.dropped.filter((d) => wouldKeep.includes(d.path));
+      }
+    } else write = applyConfigWrite(def, config, null);
   } catch (err) {
     if (err instanceof UnsplittableConfig) throw invalid(`invalid config for driver "${def.name}": ${err.message}`);
     throw err;
   }
   if (authoring === "mcp") await validatePendingConfig(env, def, write.merged, write.kept);
-  else await validateDriverConfig(env, def, write.merged, write.kept);
-  return splitColumns(write, env.config.masterKey);
+  else await validateDriverConfig(env, def, write.merged, write.kept, dropped);
+  return { columns: splitColumns(write, env.config.masterKey), dropped };
 }
 
 /**
@@ -537,16 +590,20 @@ export async function requireWriteCapabilities(
 }
 
 /**
- * The secrets a config write merges onto: the stored secrets of a split
+ * What a config write merges onto: the stored settings and secrets of a split
  * service, or those of a sealed blob that splits by the driver's schema (a
  * service the boot split has not reached). Null when there are none to keep,
  * and when the blob cannot be read or split, in which case the write replaces
  * the config whole, as every write did before the split.
  */
-function storedSecrets(env: ServiceEnv, def: DriverDefinition, row: StoredConfigColumns): ConfigObject | null {
+function storedParts(
+  env: ServiceEnv,
+  def: DriverDefinition,
+  row: StoredConfigColumns,
+): { settings: ConfigObject; secrets: ConfigObject } | null {
   try {
-    if (isSplit(row)) return readParts(row, env.config.masterKey).secrets;
-    return splitConfig(def, JSON.parse(decryptSecret(row.configEncrypted, env.config.masterKey))).secrets;
+    if (isSplit(row)) return readParts(row, env.config.masterKey);
+    return splitConfig(def, JSON.parse(decryptSecret(row.configEncrypted, env.config.masterKey)));
   } catch {
     return null;
   }
@@ -669,6 +726,7 @@ function toInfo(
     driver: row.driver,
     actions: effectiveActions(def, params, pins, row.actions),
     approved: row.approvedAt !== null,
+    clear_runs_after: row.clearRunsAfter,
   };
 }
 
@@ -716,6 +774,7 @@ export async function listServicesUnchecked(env: ServiceEnv, bundleId: string): 
       pins: services.pins,
       actions: services.actions,
       approvedAt: services.approvedAt,
+      clearRunsAfter: services.clearRunsAfter,
     })
     .from(services)
     .where(eq(services.bundleId, bundleId))
@@ -751,6 +810,7 @@ export async function listServices(
       secretsEncrypted: services.secretsEncrypted,
       approvedAt: services.approvedAt,
       approvedBy: services.approvedBy,
+      clearRunsAfter: services.clearRunsAfter,
     })
     .from(services)
     .where(eq(services.bundleId, bundleId))
@@ -843,6 +903,9 @@ export async function createService(
     pins?: ServicePins;
     /** Which of the driver's actions this service exposes; absent or null = all. */
     actions?: string[] | null;
+    /** Seconds after a run finishes until its params and result are cleared;
+     *  absent or null = not before the run is pruned. */
+    clear_runs_after?: number | null;
     /** The whole config over REST; the settings only over MCP. */
     config: unknown;
   },
@@ -865,7 +928,9 @@ export async function createService(
   validatePins(pins, declaredNames(def, params));
   if (input.actions != null) validateActions(def, input.actions);
   const actions = input.actions == null ? null : JSON.stringify(input.actions);
-  const columns = await prepareConfigWrite(env, def, input.config, null, authoring);
+  const clearRunsAfter = input.clear_runs_after ?? null;
+  if (clearRunsAfter !== null) validateClearRunsAfter(clearRunsAfter);
+  const { columns } = await prepareConfigWrite(env, def, input.config, null, authoring);
   await assertNameFree(db, bundleId, name);
 
   const { services } = db.tables;
@@ -873,9 +938,9 @@ export async function createService(
   const id = newId();
   const description = input.description ?? "";
   // Written over REST, the author sent the whole config and is the approval.
-  // Written over MCP, or with a scoped key, it waits for a person
-  // (serviceApprovals.ts).
-  const approves = authoring === "rest" && !onScopedKey();
+  // Written over MCP, or with an OAuth token or a scoped key, it waits for a
+  // person (serviceApprovals.ts).
+  const approves = authoring === "rest" && !onDelegatedCredential();
   const approvedAt = approves ? now : null;
   const approvedBy = approves ? userId : null;
   await logged(
@@ -893,6 +958,7 @@ export async function createService(
         ...columns,
         approvedAt,
         approvedBy,
+        clearRunsAfter,
         createdAt: now,
         updatedAt: now,
       }),
@@ -908,6 +974,7 @@ export async function createService(
     pins: pins as ServicePins,
     ...configView(def, columns, env.config.masterKey),
     approved: approvedAt !== null,
+    clear_runs_after: clearRunsAfter,
     approvedAt,
     approvedBy,
   };
@@ -915,13 +982,14 @@ export async function createService(
 
 /**
  * What an approval covers, as one comparable string: everything that decides
- * what a service does and where its data goes. Name and description are not
+ * what a service does, where its data goes and how long the record of what it
+ * was used for is kept. Name and description are not
  * in it (they change what an agent reads, not what a run does), nor secret
  * values, only which secret paths are set.
  */
 function approvalShape(
   def: DriverDefinition | undefined,
-  fields: { params: unknown; pins: unknown; actions: string | null },
+  fields: { params: unknown; pins: unknown; actions: string | null; clearRunsAfter: number | null },
   columns: Pick<StoredConfigColumns, "settings" | "secretsEncrypted">,
   masterKey: Buffer,
 ): string {
@@ -937,6 +1005,7 @@ function approvalShape(
     params: fields.params,
     pins: fields.pins,
     actions,
+    clearRunsAfter: fields.clearRunsAfter,
     settings: view.settings,
     secretsSet: view.secretsSet,
   });
@@ -962,8 +1031,12 @@ export async function updateService(
     pins?: ServicePins | null;
     /** An array replaces the allowlist wholesale; null clears it (all actions). */
     actions?: string[] | null;
+    /** A number replaces the clearing time, null removes it. Runs that have
+     *  started keep the one they started with. */
+    clear_runs_after?: number | null;
     /** For a driver with a config schema: replaces the settings, merges the
-     *  secrets (left out = kept, null = removed). Otherwise replaces the config. */
+     *  secrets (left out = kept, unless a setting it is bound to changes;
+     *  null = removed). Otherwise replaces the config. */
     config?: unknown;
   },
   opts: {
@@ -974,7 +1047,7 @@ export async function updateService(
      *  whose config is one sealed secret takes a new name or description only. */
     authoring?: Authoring;
   } = {},
-): Promise<ServiceAuthorInfo> {
+): Promise<ServiceUpdateInfo> {
   const authoring = opts.authoring ?? "rest";
   const { db } = env;
   const row = await getServiceRow(db, serviceId);
@@ -986,7 +1059,11 @@ export async function updateService(
   // to vouch for does not.
   const def = env.registry.has(row.driver) ? env.registry.get(row.driver) : undefined;
   const needsDriver =
-    patch.params !== undefined || patch.pins !== undefined || patch.actions !== undefined || patch.config !== undefined;
+    patch.params !== undefined ||
+    patch.pins !== undefined ||
+    patch.actions !== undefined ||
+    patch.clear_runs_after !== undefined ||
+    patch.config !== undefined;
   if (needsDriver && !def) {
     throw invalid(
       `service "${row.name}" needs the "${row.driver}" driver, which is not installed on this server; ` +
@@ -1012,40 +1089,49 @@ export async function updateService(
   // Mirrors pins: an array replaces, null clears, absent keeps the row's.
   if (Array.isArray(patch.actions)) validateActions(def!, patch.actions);
   const actions = patch.actions === undefined ? row.actions : patch.actions && JSON.stringify(patch.actions);
-  const columns =
+  if (patch.clear_runs_after != null) validateClearRunsAfter(patch.clear_runs_after);
+  const clearRunsAfter = patch.clear_runs_after === undefined ? row.clearRunsAfter : patch.clear_runs_after;
+  const prepared =
     patch.config !== undefined
       ? await prepareConfigWrite(
           env,
           def!,
           patch.config,
-          opts.secrets === "replace" ? null : storedSecrets(env, def!, row),
+          opts.secrets === "replace"
+            ? null
+            : // Over MCP the service is split (requireMcpUpdatable); parts that
+              // cannot be read fail the write there rather than being replaced.
+              authoring === "mcp"
+              ? readParts(row, env.config.masterKey)
+              : storedParts(env, def!, row),
           authoring,
-          authoring === "mcp" ? readParts(row, env.config.masterKey).settings : undefined,
         )
       : undefined;
+  const columns = prepared?.columns;
   if (name !== undefined) await assertNameFree(db, row.bundleId, name, serviceId);
 
   // Approval (serviceApprovals.ts). Over MCP, a write that changes what the
-  // service does or where it sends data (params, pins, actions, settings, or
-  // which secrets are set) puts it back to waiting for a person; renaming it,
+  // service does, where it sends data or when its runs are cleared (params, pins,
+  // actions, settings, clear_runs_after, or which secrets are set) puts it back
+  // to waiting for a person; renaming it,
   // or sending back what is already stored, does not. Over REST, a write
   // that sends the config is the author's own approval, as a REST create is.
-  // A scoped key is never the person: over REST it is held to the MCP rule,
-  // and any config it sends puts the service back to waiting too (it may
-  // replace a secret's value, which the comparison cannot see).
-  const scopedKey = onScopedKey();
+  // An OAuth token or a scoped key is never the person: over REST it is held
+  // to the MCP rule, and any config it sends puts the service back to waiting
+  // too (it may replace a secret's value, which the comparison cannot see).
+  const delegated = onDelegatedCredential();
   let approval: { approvedAt: string | null; approvedBy: string | null } | undefined;
-  if ((authoring === "mcp" || scopedKey) && def) {
-    const before = approvalShape(def, { params: JSON.parse(row.params), pins: JSON.parse(row.pins), actions: row.actions }, row, env.config.masterKey);
-    const after = approvalShape(def, { params, pins, actions }, columns ?? row, env.config.masterKey);
+  if ((authoring === "mcp" || delegated) && def) {
+    const before = approvalShape(def, { params: JSON.parse(row.params), pins: JSON.parse(row.pins), actions: row.actions, clearRunsAfter: row.clearRunsAfter }, row, env.config.masterKey);
+    const after = approvalShape(def, { params, pins, actions, clearRunsAfter }, columns ?? row, env.config.masterKey);
     if (before !== after) approval = { approvedAt: null, approvedBy: null };
   }
   if (authoring === "rest" && patch.config !== undefined) {
-    approval = scopedKey ? { approvedAt: null, approvedBy: null } : { approvedAt: nowIso(), approvedBy: userId };
+    approval = delegated ? { approvedAt: null, approvedBy: null } : { approvedAt: nowIso(), approvedBy: userId };
   }
 
   const { services, secretRequests, serviceApprovals } = db.tables;
-  const fields: string[] = (["name", "description", "params", "pins", "actions", "config"] as const).filter(
+  const fields: string[] = (["name", "description", "params", "pins", "actions", "clear_runs_after", "config"] as const).filter(
     (f) => patch[f] !== undefined,
   );
   if (approval && (approval.approvedAt !== null) !== (row.approvedAt !== null)) fields.push("approved");
@@ -1076,16 +1162,17 @@ export async function updateService(
         ...(patch.params !== undefined ? { params: JSON.stringify(params) } : {}),
         ...(patch.pins !== undefined ? { pins: JSON.stringify(pins) } : {}),
         ...(patch.actions !== undefined ? { actions } : {}),
+        ...(patch.clear_runs_after !== undefined ? { clearRunsAfter } : {}),
         ...(columns ?? {}),
         ...(approval ?? {}),
         updatedAt: nowIso(),
       })
-      // Over MCP, and for a scoped key, the approval decision above was made
-      // against the row as read, so the write lands only on that row: a write
-      // in between (another update, an approval) fails this one rather than
+      // Over MCP, and for a delegated credential, the approval decision above
+      // was made against the row as read, so the write lands only on that row: a write
+      // in between (another update, a secret entered) fails this one rather than
       // letting it keep an approval given to something else.
       .where(
-        authoring === "mcp" || scopedKey
+        authoring === "mcp" || delegated
           ? and(eq(services.id, serviceId), eq(services.updatedAt, row.updatedAt), eq(services.configEncrypted, row.configEncrypted))
           : eq(services.id, serviceId),
       )
@@ -1107,8 +1194,10 @@ export async function updateService(
     pins: pins as ServicePins,
     ...configView(def, columns ?? row, env.config.masterKey),
     approved: (approval ?? row).approvedAt !== null,
+    clear_runs_after: clearRunsAfter,
     approvedAt: (approval ?? row).approvedAt,
     approvedBy: (approval ?? row).approvedBy,
+    ...(prepared?.dropped.length ? { secretsDropped: prepared.dropped.map((d) => d.path) } : {}),
   };
 }
 

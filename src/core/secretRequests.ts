@@ -55,6 +55,7 @@ import { SCOPED_KEY_LOGIN_REFUSED } from "./keys.js";
 import { loginOptions, type LoginOptions } from "./oidc.js";
 import { identifyPerson, loginRefusedMessage, type KeyLoginRefusalWords } from "./personLogin.js";
 import {
+  bindingsOf,
   isSplit,
   mergeConfig,
   pendingSecretCandidates,
@@ -184,7 +185,7 @@ function defaultPaths(def: DriverDefinition, settings: ConfigObject, secrets: Co
 function destinationsFor(def: DriverDefinition, row: Loaded["row"], settings: ConfigObject, paths: string[]): DestinationView[] {
   const bound: string[] = [];
   for (const path of paths) {
-    for (const setting of secretFieldFor(def, path)?.boundTo ?? []) if (!bound.includes(setting)) bound.push(setting);
+    for (const setting of bindingsOf(def, path.split("."))) if (!bound.includes(setting)) bound.push(setting);
   }
   return describeDestinations(
     def,

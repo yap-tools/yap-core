@@ -1,6 +1,6 @@
 # Service approval
 
-A service written over MCP does not run until a person approves it. A service can send data out of the instance, and an agent can be steered by something it read, so over MCP the agent proposes and a person decides.
+A service written over MCP, or over REST with an OAuth token or a scoped access key, does not run until a person approves it. A service can send data out of the instance, and an agent can be steered by something it read, so the agent proposes and a person decides.
 
 This sits on top of MCP authoring ([mcp-service-authoring.md](mcp-service-authoring.md)): the agent writes the settings, a person enters the secrets through a secret form, and a person approves the result through an approve page. The code is in `src/core/serviceApprovals.ts` (requests, the view, the decision), `src/core/services.ts` (setting and clearing the state), `src/core/runs.ts` (`prepareRun`, the gate) and `src/widgets/registry.ts` (the `service-approve` widget).
 
@@ -11,17 +11,21 @@ Two columns on the service: `approved_at` (when a person last approved it as it 
 | Write | Effect |
 |---|---|
 | `create_service` over MCP | waiting |
-| `update_service` over MCP that changes params, pins, actions, settings, or which secrets are set | waiting again |
+| `update_service` over MCP that changes params, pins, actions, settings, `clear_runs_after`, or which secrets are set | waiting again |
 | `update_service` over MCP that renames or re-describes it, or sends back what is stored | unchanged |
 | A secret entered through a secret form (which needs the person's login) | unchanged |
-| Create over REST (`POST /v1/bundles/:id/services`) | approved, by the author |
-| Update over REST that sends `config` | approved, by the author |
-| Create, or update that sends `config`, over REST with a scoped access key | waiting |
-| Update over REST with a scoped access key that changes params, pins or actions | waiting again (renaming or re-describing keeps it) |
-| Update over REST without `config` | unchanged |
+| Create over REST (`POST /v1/bundles/:id/services`) with a full (unscoped) access key | approved, by the author |
+| Update over REST with a full key that sends `config` | approved, by the author |
+| Create, or update that sends `config`, over REST with an OAuth token or a scoped access key | waiting |
+| Update over REST with an OAuth token or a scoped access key that changes params, pins, actions or `clear_runs_after` | waiting again (renaming or re-describing keeps it) |
+| Update over REST with a full key, without `config` | unchanged |
 | Services that existed before migration 0015 | approved (backfilled with their `updated_at`) |
 
-A REST author sends the whole config, secrets included, so their write is their approval. A scoped access key is a machine standing in for its user, never the user in person, so its REST write is held to the MCP rule: a create, any write of the config, or a change to params, pins or actions waits for a person. The MCP comparison is of what an approval covers: params, pins, the allowlist, settings, and the list of set secret paths. Sending back exactly what `get_service` returned changes none of them. A secret dropped because the setting it is bound to moved (`boundTo`) changes the list, so that write also puts the service back to waiting.
+A REST author with a full access key sends the whole config, secrets included, so their write is their approval. An OAuth token and a scoped access key are delegated credentials: they stand in for their user, at any role, and are never the user in person. Their REST writes are held to the MCP rule: a create, any write of the config, or a change to params, pins, actions or `clear_runs_after` waits for a person. The MCP comparison is of what an approval covers: params, pins, the allowlist, settings, `clear_runs_after` (when the content of its runs is cleared: [clearing-runs.md](clearing-runs.md)), and the list of set secret paths. Sending back exactly what `get_service` returned changes none of them. A secret dropped because the setting it is bound to moved (`boundTo`) changes the list, so that write also puts the service back to waiting. The drop itself does not depend on approval: it happens on every update, with a full key too ([service-config.md](service-config.md#when-a-destination-changes)).
+
+Where key login is switched off, for the instance or for the person ([key-login.md](key-login.md)), every REST write comes from an OAuth token. So every service created over REST, or changed there in its config, params, pins, actions or `clear_runs_after`, then waits for the approve page, where a person signs in through the login provider.
+
+A service whose config is one sealed secret ([mcp-service-authoring.md](mcp-service-authoring.md#services-with-a-sealed-config)) follows the same rules over REST: a token may change it, and it then waits. The approve page cannot show a sealed config, so `approval_request` refuses it; a REST write of its config with a full key approves it. With key login off for the instance there is no such key, so a service on a driver that publishes no config schema cannot be approved there: give the driver a schema. Where the driver has one and only the boot split failed, sending a valid config over REST splits it, and the page can then show it.
 
 Listings say where a service stands: `approved` (true or false) in every service listing, including `load_bundle` and `get_service` for a runner, and `approvedAt` / `approvedBy` in the author's view (REST listing to `edit_services` holders, MCP `get_service`).
 
@@ -30,7 +34,7 @@ Listings say where a service stands: `approved` (true or false) in every service
 `prepareRun` refuses a waiting service before it looks at anything else:
 
 ```
-service "notify" is waiting for approval: it was written or changed over MCP, and it does not run until a
+service "notify" is waiting for approval: it was written or changed by an agent or an app, and it does not run until a
 person who holds edit_services on this bundle approves it (approval_request gives them the page)
 ```
 
@@ -62,7 +66,8 @@ The page shows the service as the server has it, never as the agent describes it
 3. The allowed actions, each with the parameters a run supplies.
 4. Pinned parameters and their values.
 5. The settings, as JSON.
-6. Which secret paths are set: names only.
+6. When the params and result of its runs are cleared, or that they are not.
+7. Which secret paths are set: names only.
 
 Then the login and two buttons, Approve and Reject. The login is an access-key field, preceded by a "Continue with {provider}" link per login provider when the operator configured any ([oidc-login.md](oidc-login.md)). In a host's frame those links open a tab of their own, and the login and the decision happen there. After a provider login the page is rendered again with "Logged in as {name}" in place of the key field.
 
@@ -87,15 +92,15 @@ A provider login is the stronger proof that a person approved: an agent holding 
 
 ### Known limit
 
-An agent that holds a full (unscoped) access key itself (a key pasted into its MCP configuration, a script that runs with one) can open the page and approve with that key, and enter secrets on a form with it. That is discouraged, not prevented. The way to prevent it is to give the agent a scoped key instead (`POST /v1/keys` with `{"scope": {"role": ...}}`): even a scoped `manager` key, which masks no capability, is refused here and on the secret form. Passkeys and a separate approval key were considered and not taken. The MCP help says this plainly. Switching key login off ([key-login.md](key-login.md)) closes this gap altogether: no key is accepted on the page.
+An agent that holds a full (unscoped) access key itself (a key pasted into its MCP configuration, a script that runs with one) can open the page and approve with that key, and enter secrets on a form with it. That is discouraged, not prevented. An app connected over OAuth with the role `manager` can reach the same place where key login is on: that role may manage its user's keys, so it can create a full key and use it. Connect an agent with `editor` or lower to rule that out. For an agent that works with a key, the way to prevent it is to give it a scoped key instead (`POST /v1/keys` with `{"scope": {"role": ...}}`): even a scoped `manager` key, which masks no capability, is refused here and on the secret form. Passkeys and a separate approval key were considered and not taken. The MCP help says this plainly. Switching key login off ([key-login.md](key-login.md)) closes this gap altogether: no key is accepted on the page.
 
 ### Approving what was shown
 
 The view carries a fingerprint: a SHA-256 of the view (everything but the `approved` flag), in canonical JSON. Approve sends it back. The server builds the view again, compares, and refuses with 409 if they differ. It then writes the approval inside one transaction that also claims the page, and only onto the row it read (`updated_at` and the sealed config column unchanged), so a write landing in between fails the approval rather than approving something nobody saw.
 
-An MCP write that puts the service back to waiting also deletes its open approve pages, so a page opened before the change answers 401 like an expired one. A secret replaced through the form changes no fingerprint, so a page stays good across a rotation; a secret newly set or removed changes the set paths the page showed, so the person reloads it and sees the new list.
+A write that puts the service back to waiting also deletes its open approve pages, so a page opened before the change answers 401 like an expired one. A secret replaced through the form changes no fingerprint, so a page stays good across a rotation; a secret newly set or removed changes the set paths the page showed, so the person reloads it and sees the new list.
 
-The MCP update side has the matching guard: `update_service` decides whether a write keeps the approval against the row it read, and lands only on that row (`updated_at` and the sealed config column unchanged). A write in between (another update, a secret entered, an approval) fails it with 409, rather than letting a stale write keep an approval given to something else.
+The update side has the matching guard: `update_service`, and a REST update with an OAuth token or a scoped key, decides whether a write keeps the approval against the row it read, and lands only on that row (`updated_at` and the sealed config column unchanged). A write in between (another update, a secret entered) fails it with 409, rather than letting a stale write keep an approval given to something else.
 
 ### Reject
 

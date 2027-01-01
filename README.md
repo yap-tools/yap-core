@@ -590,12 +590,13 @@ not found, and comes up on the new code at its next restart.
 | `YAP_EGRESS_ALLOW_HOSTS` | *(empty)* | Comma list of exact host names and IP addresses that may reach private addresses through any driver's egress (the SSRF guard's exceptions). No wildcards or CIDR ranges: an entry with `*` or `/` stops startup. An allowed name stands for every address it resolves to, private and metadata addresses included, so list only names you control. The older names `YAP_HOOK_TIMEOUT_MS` and `YAP_HOOK_ALLOW_HOSTS` are still read when the new one is unset, with a warning at startup |
 | `YAP_RUN_WAIT_CAP_MS` | 25000 | Ceiling on a caller's `wait_ms`: how long `run_service`/`POST /v1/services/:id/run` may block before returning a still-running run |
 | `YAP_RUN_TIMEOUT_CAP_MS` | *(unset = uncapped)* | Operator ceiling on any driver action's own `timeoutMs` |
-| `YAP_RUN_RETENTION_DAYS` | 7 | Terminal runs (`succeeded`/`failed`) older than this are pruned |
+| `YAP_MAX_RUNS_IN_FLIGHT_PER_USER` | 50 | Service runs one user may have in flight on one process, over all bundles; a start beyond it is refused with 429. `0` = no limit (see *Runs in flight*) |
+| `YAP_RUN_RETENTION_DAYS` | 7 | Terminal runs (`succeeded`/`failed`) older than this are pruned. A service can have its runs' params and result cleared sooner (`clear_runs_after`) |
 | `YAP_EVENT_RETENTION_DAYS` | 7 | Change-log events older than this are pruned, in batches, on the sweep interval; `0` keeps them forever ([docs/change-log.md](docs/change-log.md)) |
 | `YAP_EVENTS_MAX_CONNECTIONS` | 500 | Open event-feed connections (`GET /v1/events`) one process serves at once; beyond it, 429 ([docs/events-feed.md](docs/events-feed.md)) |
 | `YAP_EVENTS_MAX_PER_USER` | 20 | Open event-feed connections one user may hold on one process; beyond it, 429 |
 | `YAP_SCHEDULER` | `on` | Whether this process fires service schedules: `on` or `off`. Turn it on in exactly one process per database (see *Schedules*) |
-| `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup; the interval also paces run and change-log retention |
+| `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup; the interval also paces run and change-log retention, and removing the params and result of cleared runs |
 | `YAP_BACKUP_BEFORE_MIGRATE` | `true` | Snapshot automatically before pending schema migrations |
 | `YAP_BACKUP_SINK` | `fs` | Where archives go: `fs` or `s3` |
 | `YAP_BACKUP_FS_ROOT` | `./data/backups` | Local archive directory |
@@ -669,6 +670,8 @@ it out, since reading it means downloading the archive.
 
 The bytes of files and of artifact assets are both in the archive.
 Backups include the change log (see below), and a restore keeps its ids.
+An archive made before a run's content was cleared still holds it
+([docs/clearing-runs.md](docs/clearing-runs.md)).
 
 ## Change log
 
@@ -814,15 +817,15 @@ therefore not secret: data belongs in the bundle's items, never in the page.
 
 `show_artifact {space_id, bundle_id, artifact}` opens one in the chat, on a host
 that renders widgets. The page runs in a locked frame without network and gets
-one object, `yap`: `yap.call(op, params)` to read and write the bundle,
-`yap.dataURL(ref)` for an image to show, `yap.file(ref)` for a file's bytes and
+one object, `yap`: `yap.call(op, params)` to read and write the bundle and run
+its services, `yap.dataURL(ref)` for an image to show, `yap.file(ref)` for a file's bytes and
 `yap.script`, `yap.style` and `yap.assetURL` for its assets, and
 `yap.context` for the schema, the viewer's capabilities and the theme. The guide
 to writing a page, with two examples, is [docs/artifacts.md](docs/artifacts.md);
 an agent gets it over MCP with `help {topic: "artifacts"}`. How the page is held
 and the known limits are in [docs/artifact-frame.md](docs/artifact-frame.md). One of those limits matters for
 who may write one: a page has ways to send data out that browsers do not close,
-so keep artifacts to bundles where you trust everyone who holds `edit_bundles`.
+and it can act through any service its viewer may run, so keep artifacts to bundles where you trust everyone who holds `edit_bundles`.
 
 Behind `yap` is one MCP tool, `artifact_data`, and the widget forwards calls to
 no other, always for the one artifact it shows. The server itself cannot tell a
@@ -837,12 +840,13 @@ looked up from the artifact, never taken from the caller. The ops:
 | `query_items`, `get_items`, `create_items`, `update_items`, `delete_items` | the bundle's items |
 | `get_doc`, `read_docs` | the bundle's docs |
 | `list_files`, `show_file` | the bundle's files; `show_file` takes only a `file://` reference to a file in this bundle, never a web address |
+| `run_service`, `get_run` | the bundle's services: start a run, read one back. Needs `run_services`; approval, allowed actions, params and pins hold as for any caller |
 
 Each op after those two is the `call` tool of the same name, with its params,
 results and errors. The answer is `{op, ok, durationMs, result}`, or
 `{op, ok: false, durationMs, error: {code, message, details?}}`. Anything else
-(services, schema, roles, doc and file writes) is refused as an unknown op, and
-an artifact the user cannot reach is `not_found`.
+(the run log, schedules, writing services, schema, roles, doc and file writes)
+is refused as an unknown op, and an artifact the user cannot reach is `not_found`.
 
 It runs as the connected user, checked on every call: their current role,
 narrowed by the scope of their key or connection. The artifact has no rights of
@@ -1068,9 +1072,9 @@ where it needs them. A scoped key, at any role, cannot manage keys or
 connected apps. The pages where a person decides for themself (the OAuth
 consent screen, connected apps, a service's secret form and its approve page)
 refuse it, and a service it writes waits for a person even over REST, where a
-full key's write counts as its author's approval. So an agent holding a
-scoped `editor` or `manager` key can write a service but never approve it. Creating spaces needs a
-scoped `manager` key. Key listings show each key's `scope` (`null` for a full
+full key's write counts as its author's approval (an OAuth token's write waits
+the same way). So an agent holding a scoped `editor` or `manager` key can write
+a service but never approve it. Creating spaces needs a scoped `manager` key. Key listings show each key's `scope` (`null` for a full
 key), and `whoami` reports the calling key's as `keyScope`. A schedule made
 with a scoped key runs as its owner and outlives the key; revoking the key
 does not stop it.
@@ -1245,7 +1249,15 @@ be the instance's externally reachable origin (https except on loopback).
   secret paths are set (`secretsSet`). An update that sends `config`
   replaces the settings and keeps any secret it leaves out, as long as the
   object holding it is still there (`null` removes one), so an author can
-  edit a service without retyping its credentials.
+  edit a service without retyping its credentials. The exception is an
+  update, over REST or MCP and with any credential, that changes where a
+  secret is sent (an http `url`, a mail server: the secret's `boundTo` in the
+  driver's schema). It drops that stored secret, so nobody can point a
+  credential they cannot read at another server: send the secret again in the
+  same REST request, or enter it through the secret form below. A REST
+  update left without a secret its driver needs is refused before it connects
+  anywhere, and an update that goes through lists what it dropped in
+  `secretsDropped`.
   **Agents author services too**, over MCP: `create_service` and
   `update_service` take the settings, refuse any value at a secret path, and
   check the config as if the missing secrets were filled in; `secret_request`
@@ -1255,25 +1267,26 @@ be the instance's externally reachable origin (https except on loopback).
   the agent can see the form's token, so the token alone does not save a
   secret. The form takes one
   submission, closes if the service's config changes, and expires after `YAP_SECRET_REQUEST_TTL_SECONDS` (default
-  600). An MCP update that changes where a secret is sent (an http `url`, a
-  mail server: the secret's `boundTo` in the driver's schema) drops that
-  secret, so an agent cannot point a credential at a server of its own.
+  600).
   `get_service` shows an author the settings, pins and `secretsSet`.
   The whole flow is in
   [docs/mcp-service-authoring.md](docs/mcp-service-authoring.md).
   **A service an agent writes stays off until a person approves it.** A
   service can send data out, and an agent can be steered by what it read, so
   `run_service` and schedules refuse a service created over MCP, or changed
-  there in what it does or where data goes, until someone approves it.
+  there in what it does, where data goes or when its runs are cleared, until
+  someone approves it.
   `approval_request` gives them a one-off page (widget or signed link) that
   shows the service as the server has it, where data goes first, and
   approves it once they log in (a full user access key, or a configured login
   provider) and hold
   `edit_services`; the link alone, an OAuth token, a scoped key and the
   sysadmin key are not enough. Services written over REST with a full key,
-  and every service from before, count as approved, and listings show `approved`. Entering a secret
-  through the form keeps the approval. Details, and the known limit for an
-  agent that holds a raw access key, in
+  and every service from before, count as approved; a REST create
+  or change with an OAuth token or a scoped key waits as it would over MCP
+  (a rename does not), and with key login off every REST write is such a write.
+  Listings show `approved`. Entering a secret through the form keeps the approval.
+  Details, and the known limit for an agent that holds a raw access key, in
   [docs/service-approval.md](docs/service-approval.md).
   A driver without a schema keeps its whole config as one encrypted blob
   that nobody reads back. Either way the full config is decrypted only in
@@ -1347,7 +1360,9 @@ be the instance's externally reachable origin (https except on loopback).
   driver list` shows what's installed, with its actions. Services then
   reference an installed driver by name when they're authored. A driver may
   also publish a **config schema**: a JSON Schema for its service config plus
-  the paths in it that hold secrets, each with a label and description.
+  the paths in it that hold secrets, each with a label, a description and the
+  settings that decide where it is sent (`boundTo`; a secret without one is
+  named in a warning when the driver loads).
   `GET /v1/drivers` (and `/v1/drivers/:name`, and MCP `list_drivers`) return
   every installed driver's contract with that schema, or `configSchema: null`
   for a driver that has none, so a client can build a config form and know
@@ -1399,6 +1414,29 @@ be the instance's externally reachable origin (https except on loopback).
   for the legacy fire surfaces, or `schedule`) and, for a scheduled run,
   `scheduleId`. Runs recorded before these fields existed carry them as null.
 
+  **Clearing a run's content.** A service that returns private content can
+  have it leave the run log early: with `clear_runs_after` set (whole seconds,
+  at least 60), a run's params and result are cleared that long after it
+  finishes, for every reader, while the record that it ran stays until it is
+  pruned. A finished run shows `clearsAt` until then and `clearedAt` after, so
+  read the result in time, and do not run an action with side effects again
+  because its result was cleared. Every reader of the bundle sees the setting,
+  and a person approves it like the rest of the service. It makes the history
+  shorter; it is not secure erasure. What stays, and where copies can be left:
+  [docs/clearing-runs.md](docs/clearing-runs.md).
+
+  **Runs in flight.** One user can have at most
+  `YAP_MAX_RUNS_IN_FLIGHT_PER_USER` runs going at once (default 50, `0` for no
+  limit), counted over all bundles and however they were started: MCP, REST,
+  an artifact's page, the legacy hook paths, or a schedule, which counts
+  against its owner. At the limit a start is refused with `too_many_requests`
+  (429, `details: {limit}`) before a run is created. Nothing is queued: wait
+  for a run to finish, then start it again. A run holds its place until it has
+  ended, also after the caller's `wait_ms` has run out. The count is kept in
+  memory, per process: a restart sets it to zero, and several processes
+  sharing a database each allow that many. It limits runs, not the machine: a
+  driver that ignores its timeout can go on working after its run has ended.
+
 - **Schedules** run a service on a cron, inside the server — no outside cron
   needed. A schedule is its own object in the bundle, not a field on the
   service, so one service can carry several (different params, different
@@ -1438,8 +1476,9 @@ be the instance's externally reachable origin (https except on loopback).
   schedule's previous run is still `queued` or `running` is skipped and
   recorded in `lastSkippedAt`, not as a failed run. Any other refusal — the
   service's params or pins changed under the schedule, its driver was
-  uninstalled — lands in `lastError` and the schedule stays on. Missed ticks
-  (the server was down) are not caught up; the next one fires normally.
+  uninstalled, the owner has too many runs in flight — lands in `lastError`
+  and the schedule stays on. Missed ticks (the server was down) are not
+  caught up; the next one fires normally.
   Deleting a service deletes its schedules; deleting a schedule keeps its
   runs. Failure notifications and retries are not part of Core: a scheduled
   run's outcome is its ordinary run record.
@@ -1505,8 +1544,8 @@ be the instance's externally reachable origin (https except on loopback).
   `POST /v1/secret-requests/:id/submit` with its own signed token (saving
   needs the login, as approving does), and then shows "Saved" and nothing else; its origin page is
   `/w/secret-input?token=…`. The service approve page (`approval_request`'s
-  pointer, origin page `/w/service-approve?token=…`) shows a service written
-  over MCP for a person to approve or reject. Both read what they show from
+  pointer, origin page `/w/service-approve?token=…`) shows a service that
+  waits for a person to approve or reject. Both read what they show from
   the server (`POST …/view`) rather than from data a host passed through the
   model, and both send only to the instance their HTML was served by.
 

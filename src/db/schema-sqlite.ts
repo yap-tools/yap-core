@@ -357,11 +357,15 @@ export const services = sqliteTable(
     settings: text("settings"),
     secretsEncrypted: text("secrets_encrypted"),
     // When a person approved the service as it now stands (core/serviceApprovals.ts);
-    // null while it waits for approval, which an MCP write puts it into, and then
-    // it cannot run. REST writes and services from before the column count as
+    // null while it waits for approval, which an MCP write puts it into, and a
+    // REST write with an OAuth token or a scoped key, and then it cannot run.
+    // REST writes with a full key and services from before the column count as
     // approved. approved_by is the approver's user id: history, not a link.
     approvedAt: text("approved_at"),
     approvedBy: text("approved_by"),
+    // Seconds after a run finishes until its params and result are cleared;
+    // null keeps them until the run is pruned. Copied to each run at its start.
+    clearRunsAfter: integer("clear_runs_after"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -432,7 +436,7 @@ export const secretRequests = sqliteTable(
   (t) => [index("secret_requests_service_idx").on(t.serviceId)],
 );
 
-/** One-off approval pages for a service written over MCP (core/serviceApprovals.ts).
+/** One-off approval pages for a service that waits (core/serviceApprovals.ts).
  * An agent asks for one; a person logs in on it and approves or rejects the
  * service as it stands. Each row takes one decision until it expires, and dies
  * with its service and with the user who asked for it. */
@@ -487,6 +491,13 @@ export const runs = sqliteTable(
     userId: text("user_id"),
     source: text("source"), // 'mcp' | 'rest' | 'hook' | 'schedule'
     scheduleId: text("schedule_id").references(() => schedules.id, { onDelete: "set null" }),
+    // The service's clear_runs_after as it was when the run started.
+    clearAfter: integer("clear_after"),
+    // When params and result are due to be cleared (finished_at + clear_after),
+    // set when the run finishes. The sweep that removes the values moves it to
+    // cleared_at, so a row has at most one of the two.
+    clearsAt: text("clears_at"),
+    clearedAt: text("cleared_at"),
   },
   (t) => [
     index("runs_bundle_created_idx").on(t.bundleId, t.createdAt),
@@ -497,6 +508,8 @@ export const runs = sqliteTable(
     // The scheduler's overlap check reads a run by id, but deleting a schedule
     // nulls its runs' pointer — without this that is a scan of every run.
     index("runs_schedule_idx").on(t.scheduleId),
+    // The clearing sweep's predicate; null on every run that has nothing due.
+    index("runs_clears_idx").on(t.clearsAt),
   ],
 );
 

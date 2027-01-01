@@ -424,6 +424,8 @@ describeEachAdapter("service authoring over MCP", (adapter) => {
           { pins: JSON.parse(row.pins) },
           { actions: ["go"] },
           { actions: null },
+          { clear_runs_after: 60 },
+          { clear_runs_after: null },
         ];
         const refused = [
           {},

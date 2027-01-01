@@ -17,11 +17,15 @@ import { escapeForInlineJson, UI_SCHEME_PREFIX, type WidgetDef } from "./registr
 /**
  * The page's own policy, the first thing in its document so nothing precedes
  * it. A srcdoc frame also inherits the widget's policy; this one holds whatever
- * the host allows. `webrtc` is not enforced by today's browsers.
+ * the host allows. `script-src-attr` stops handler attributes such as `onerror=`,
+ * the common way a value put into `innerHTML` runs script; it leaves script
+ * elements and handlers set from script alone. `webrtc` is not enforced by
+ * today's browsers.
  */
 export const ARTIFACT_PAGE_CSP = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
+  "script-src-attr 'none'",
   "style-src 'unsafe-inline'",
   "img-src data: blob:",
   "font-src data: blob:",

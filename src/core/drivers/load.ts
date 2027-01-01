@@ -24,6 +24,7 @@ import { pathToFileURL } from "node:url";
 import type { YapLogger } from "../../logger.js";
 import { validateDriverDefinition } from "./registry.js";
 import type { DriverRegistry } from "./registry.js";
+import { unboundSecretsWarning } from "./schema.js";
 import { DRIVER_API, type DriverDefinition } from "./types.js";
 
 /** A driver the operator installed could not be loaded. Always names the folder. */
@@ -138,5 +139,7 @@ export async function loadExternalDrivers(
     const def = await loadDriverFolder(dir);
     registry.register(def);
     logger.info(`driver "${def.name}" loaded from ${dir} (${Object.keys(def.actions).length} actions)`);
+    const warning = unboundSecretsWarning(def.name, def.configSchema);
+    if (warning) logger.warn(warning);
   }
 }

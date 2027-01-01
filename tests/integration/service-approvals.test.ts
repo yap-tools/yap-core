@@ -12,7 +12,8 @@
  *   showed: a change in between fails it;
  * - an MCP change to params, pins, actions or settings revokes approval and
  *   stops a schedule's runs; a rename, a no-op write, or a secret entered
- *   through the form does not; a REST config write approves;
+ *   through the form does not; a REST config write with a full key approves,
+ *   one with an OAuth token or a scoped key never does;
  * - the secret form needs the same login, so the agent holding its token
  *   cannot enter a secret itself, and it shows where its secrets are sent,
  *   with pins filled in.
@@ -23,6 +24,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { signToken } from "../../src/crypto.js";
+import { DRIVER_API, type DriverDefinition } from "../../src/core/drivers/types.js";
 import { readEvents } from "../../src/core/events.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
@@ -32,6 +34,26 @@ import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 import { connectApp } from "../helpers/oauth.js";
 
 const HEADER_SECRET = "Bearer approval-SECRET-55c1";
+
+/** Set by a test to hold the next config write open between its read of the service and its write. */
+let onlineCheck: (() => Promise<void>) | undefined;
+const slowDriver: DriverDefinition = {
+  name: "slow",
+  api: DRIVER_API,
+  description: "Test driver whose online check can be held open.",
+  egress: false,
+  configSchema: { jsonSchema: { type: "object", properties: { mode: { type: "string" } } }, secrets: [] },
+  validateConfig() {},
+  async validateConfigOnline() {
+    await onlineCheck?.();
+  },
+  actions: { go: { description: "Nothing.", params: [], timeoutMs: 5000 } },
+  async run() {
+    return {};
+  },
+};
+/** No schema: its config is one sealed secret. */
+const sealedDriver: DriverDefinition = { ...slowDriver, name: "sealed", configSchema: undefined };
 
 describeEachAdapter("service approvals", (adapter) => {
   let app: TestApp;
@@ -99,6 +121,8 @@ describeEachAdapter("service approvals", (adapter) => {
     targetPort = await listenOnLoopback(target);
 
     app = await bootTestApp({ YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1" }, await adapter.makeDb());
+    app.server.registry.register(slowDriver);
+    app.server.registry.register(sealedDriver);
     const sysadmin = apiClient(app.baseUrl, TEST_SYSADMIN_KEY);
     const a = await sysadmin.post("/v1/users", { name: "Alice" });
     aliceKey = a.body.initialKey.key;
@@ -319,7 +343,7 @@ describeEachAdapter("service approvals", (adapter) => {
       // Without a config, a change to what it does waits too; a rename does not.
       await approve("rest-scoped");
       expect((await scoped.patch(`/v1/services/${created.body.id}`, { description: "renamed" })).body.approved).toBe(true);
-      for (const change of [{ pins: { slot: "elsewhere" } }, { params: [...params, { name: "extra" }] }]) {
+      for (const change of [{ pins: { slot: "elsewhere" } }, { params: [...params, { name: "extra" }] }, { clear_runs_after: 60 }]) {
         expect((await alice.patch(`/v1/services/${created.body.id}`, { config })).body.approved).toBe(true);
         const res = await scoped.patch(`/v1/services/${created.body.id}`, change);
         expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -330,6 +354,117 @@ describeEachAdapter("service approvals", (adapter) => {
       const byAlice = await alice.patch(`/v1/services/${created.body.id}`, { config });
       expect(byAlice.body.approved).toBe(true);
       expect((await run("rest-scoped")).ok).toBe(true);
+    });
+
+    it("an OAuth token's REST create or config write waits for a person, and a stored secret does not follow a changed url", async () => {
+      const oauth = apiClient(app.baseUrl, oauthToken);
+      const config = { ...settings(), headers: { authorization: HEADER_SECRET } };
+      const created = await oauth.post(`/v1/bundles/${bundleId}/services`, { name: "rest-oauth", params, pins: { slot: "r" }, config });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      expect(created.body).toMatchObject({ approved: false, approvedAt: null, approvedBy: null });
+      hits.length = 0;
+      expect((await run("rest-oauth", oauthMcp)).ok).toBe(false);
+
+      await approve("rest-oauth");
+      // Repointed, with the secret left out and so dropped: it must not run as it is.
+      const moved = await oauth.patch(`/v1/services/${created.body.id}`, { config: { ...settings("elsewhere"), headers: {} } });
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+      expect(moved.body).toMatchObject({ approved: false, approvedAt: null, approvedBy: null, secretsSet: [], secretsDropped: ["headers.authorization"] });
+      expect((await run("rest-oauth", oauthMcp)).ok).toBe(false);
+      expect(hits).toEqual([]);
+
+      // Any config waits, also one that reads the same: it could carry a new secret value.
+      await approve("rest-oauth");
+      const same = await oauth.patch(`/v1/services/${created.body.id}`, { config: { ...settings("elsewhere"), headers: {} } });
+      expect(same.body.approved).toBe(false);
+
+      // The same write with Alice's full key is her approval.
+      const byAlice = await alice.patch(`/v1/services/${created.body.id}`, { config: settings() });
+      expect(byAlice.body).toMatchObject({ approved: true, approvedBy: aliceId });
+    });
+
+    it("an OAuth token's REST change to params, pins or actions takes the approval away; a rename or a full key's change does not", async () => {
+      const oauth = apiClient(app.baseUrl, oauthToken);
+      const created = await alice.post(`/v1/bundles/${bundleId}/services`, {
+        name: "rest-oauth-patched",
+        params,
+        pins: { slot: "r" },
+        config: settings(),
+      });
+      expect(created.body.approved).toBe(true);
+      const url = `/v1/services/${created.body.id}`;
+
+      const renamed = await oauth.patch(url, { name: "rest-oauth-renamed", description: "renamed" });
+      expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
+      expect(renamed.body).toMatchObject({ name: "rest-oauth-renamed", approved: true, approvedBy: aliceId });
+      // Sending back what is stored changes nothing either.
+      expect((await oauth.patch(url, { params, pins: { slot: "r" } })).body.approved).toBe(true);
+
+      for (const change of [{ pins: { slot: "elsewhere" } }, { params: [...params, { name: "extra" }] }, { actions: ["fire"] }, { clear_runs_after: 60 }, { clear_runs_after: null }]) {
+        expect((await alice.patch(url, { config: settings() })).body.approved).toBe(true);
+        const res = await oauth.patch(url, change);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(res.body.approved, JSON.stringify(change)).toBe(false);
+        expect((await run("rest-oauth-renamed")).ok, JSON.stringify(change)).toBe(false);
+      }
+
+      expect((await alice.patch(url, { config: settings() })).body.approved).toBe(true);
+      expect((await alice.patch(url, { pins: { slot: "by-alice" } })).body.approved).toBe(true);
+      expect((await alice.patch(url, { clear_runs_after: 90 })).body).toMatchObject({ approved: true, clear_runs_after: 90 });
+      // Sending back what is stored is no change.
+      expect((await oauth.patch(url, { clear_runs_after: 90 })).body.approved).toBe(true);
+    });
+
+    it("an OAuth token's REST write that raced another change is refused", async () => {
+      const oauth = apiClient(app.baseUrl, oauthToken);
+      const created = await alice.post(`/v1/bundles/${bundleId}/services`, { name: "raced", driver: "slow", config: { mode: "a" } });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      const url = `/v1/services/${created.body.id}`;
+      let between: { status: number } | undefined;
+      // Runs after the token's write has read the service and before it lands.
+      onlineCheck = async () => {
+        onlineCheck = undefined;
+        between = await alice.patch(url, { description: "changed in between" });
+      };
+      try {
+        const raced = await oauth.patch(url, { config: { mode: "b" } });
+        expect(between?.status).toBe(200);
+        expect(raced.status, JSON.stringify(raced.body)).toBe(409);
+      } finally {
+        onlineCheck = undefined;
+      }
+      const listed = (await alice.get(`/v1/bundles/${bundleId}/services`)).body.data;
+      expect(listed.find((s: any) => s.name === "raced")).toMatchObject({
+        description: "changed in between",
+        settings: { mode: "a" },
+        approved: true,
+      });
+    });
+
+    it("a service with a sealed config waits after an OAuth token's REST write, and a full key's config write approves it", async () => {
+      const oauth = apiClient(app.baseUrl, oauthToken);
+      const created = await alice.post(`/v1/bundles/${bundleId}/services`, { name: "sealed-rest", driver: "sealed", config: { k: 1 } });
+      expect(created.body.approved).toBe(true);
+      const url = `/v1/services/${created.body.id}`;
+      expect((await oauth.patch(url, { config: { k: 2 } })).body.approved).toBe(false);
+      // The page cannot show a sealed config, so it says what does approve it.
+      const asked = await one(aliceMcp, "approval_request", { id: "sealed-rest" });
+      expect(asked.ok).toBe(false);
+      expect(asked.error.message).toContain("one sealed secret");
+      expect((await alice.patch(url, { config: { k: 2 } })).body.approved).toBe(true);
+    });
+
+    it("shows when the service's runs are cleared, and approves only the time it showed", async () => {
+      await create("clearing", { clear_runs_after: 5400 });
+      const page = await openPage("clearing");
+      expect(page.view.clear_runs_after).toBe(5400);
+      const serviceId = (await one(aliceMcp, "get_service", { id: "clearing" })).result.id as string;
+      expect((await alice.patch(`/v1/services/${serviceId}`, { clear_runs_after: 60 })).status).toBe(200);
+      expect((await decide(page, { decision: "approve", access_key: aliceKey })).status).toBe(409);
+      expect((await one(aliceMcp, "get_service", { id: "clearing" })).result.approved).toBe(false);
+      await approve("clearing");
+      const updates = (await readEvents(app.db, { filter: { bundleIds: [bundleId] }, limit: 1000 })).filter((e) => e.entityId === serviceId && e.op === "update");
+      expect(updates.map((e) => e.fields)).toEqual([["clear_runs_after"], ["approved"]]);
     });
 
     it("reject leaves the service off and uses the page up", async () => {
@@ -381,6 +516,9 @@ describeEachAdapter("service approvals", (adapter) => {
         { params: [...params, { name: "extra" }] },
         { actions: ["fire"] },
         { settings: { ...settings(), method: "PUT" } },
+        { clear_runs_after: 3600 },
+        { clear_runs_after: 60 },
+        { clear_runs_after: null },
       ]) {
         await approve("revoked");
         expect((await run("revoked")).result.status).toBe("succeeded");
