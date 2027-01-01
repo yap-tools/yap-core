@@ -45,8 +45,8 @@ reads back to its authors as
 
 | Caller | Sees |
 |---|---|
-| Holds `edit_services` on the bundle | id, name, description, driver, actions, plus the record's `params` and `pins`, `settings` and `secretsSet`. Returned by `GET /v1/bundles/:id/services`, by MCP `get_service`, and by the create and update calls on both surfaces. |
-| Any other reader of the bundle, and `load_bundle` for everyone | id, name, description, driver and actions, as before. No settings: they can carry a destination host or an account name, which an agent running the service does not need. |
+| Holds `edit_services` on the bundle | id, name, description, driver, actions, `clear_runs_after`, plus the record's `params` and `pins`, `settings` and `secretsSet`. Returned by `GET /v1/bundles/:id/services`, by MCP `get_service`, and by the create and update calls on both surfaces. |
+| Any other reader of the bundle, and `load_bundle` for everyone | id, name, description, driver, actions and `clear_runs_after`. No settings: they can carry a destination host or an account name, which an agent running the service does not need. |
 | Nobody | A secret's value. It leaves the database only inside a run, in memory. |
 
 `settings` and `secretsSet` are `null` when the config is one sealed blob: the driver has no schema, or the boot split (below) left the service alone.

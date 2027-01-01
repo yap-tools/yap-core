@@ -14,9 +14,9 @@
  *   after the secret form's TTL. Expired rows are swept when a new one is made.
  * - The page shows the service as the server has it, never as the agent
  *   describes it: name, driver, where data goes (`destinations`), the allowed
- *   actions with their parameters, pins, settings, and which secret paths are
- *   set (names only). In a host's frame the widget fetches that view itself,
- *   with the page's own signed token, from the instance it was served by.
+ *   actions with their parameters, pins, settings, when its runs are cleared,
+ *   and which secret paths are set (names only). In a host's frame the widget
+ *   fetches that view itself, with the page's own signed token, from the instance it was served by.
  * - Approve needs a person's login, through the same personLogin.ts the
  *   OAuth consent screen uses: a provider login, or an unscoped user access
  *   key where key login is on. The signed token alone is not
@@ -176,6 +176,8 @@ export interface ApprovalView {
   settings: ConfigObject;
   /** Which secret paths hold a value: names only. */
   secrets_set: string[];
+  /** Seconds after a run finishes until its params and result are cleared; null = not before it is pruned. */
+  clear_runs_after: number | null;
 }
 
 interface Loaded {
@@ -223,6 +225,7 @@ async function loadView(env: ServiceEnv, serviceId: string): Promise<Loaded> {
     pins,
     settings,
     secrets_set: secretsSet(def, secrets),
+    clear_runs_after: row.clearRunsAfter,
   };
   // `approved` is left out: approving a service someone approved meanwhile is fine.
   const { approved: _approved, ...shown } = view;

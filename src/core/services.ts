@@ -41,8 +41,8 @@
  * A service written over MCP does not run until a person approves it
  * (serviceApprovals.ts): a service can send data out of the instance, and an
  * agent can be steered by something it read. An MCP create leaves it waiting;
- * an MCP update that changes what it does or where data goes puts it back to
- * waiting; a REST write counts as approved, since its author sent the whole
+ * an MCP update that changes what it does, where data goes or when its runs
+ * are cleared puts it back to waiting; a REST write counts as approved, since its author sent the whole
  * config — unless it came with a delegated credential (an OAuth token or a
  * scoped access key), which stands in for its user and is never their
  * approval, so it is held to the MCP rule (and any config it sends waits
@@ -166,6 +166,10 @@ export interface ServiceInfo {
    *  changed over MCP, or over REST with an OAuth token or a scoped key, and it
    *  does not run until approved (serviceApprovals.ts). */
   approved: boolean;
+  /** Seconds after a run finishes until its params and result are cleared;
+   *  null = they stay until the run is pruned. Shown to every reader: it is how
+   *  long a caller has to read a result. */
+  clear_runs_after: number | null;
 }
 
 /**
@@ -220,6 +224,7 @@ interface ServiceRow {
   secretsEncrypted: string | null;
   approvedAt: string | null;
   approvedBy: string | null;
+  clearRunsAfter: number | null;
 }
 
 // ---- Validation -------------------------------------------------------------
@@ -286,6 +291,23 @@ function validateActions(def: DriverDefinition, actions: string[]): void {
   const unknown = actions.find((name) => !declared.includes(name));
   if (unknown !== undefined) {
     throw invalid(`unknown action "${unknown}" for driver "${def.name}" (declared: ${declared.join(", ") || "none"})`);
+  }
+}
+
+const MIN_CLEAR_RUNS_AFTER = 60;
+/** What the column holds on both databases (a 32-bit integer): some 68 years. */
+const MAX_CLEAR_RUNS_AFTER = 2_147_483_647;
+
+function validateClearRunsAfter(seconds: unknown): void {
+  if (
+    !Number.isInteger(seconds) ||
+    (seconds as number) < MIN_CLEAR_RUNS_AFTER ||
+    (seconds as number) > MAX_CLEAR_RUNS_AFTER
+  ) {
+    throw invalid(
+      `clear_runs_after must be a whole number of seconds from ${MIN_CLEAR_RUNS_AFTER} to ${MAX_CLEAR_RUNS_AFTER}, ` +
+        "or null to keep a run's params and result until the run is pruned",
+    );
   }
 }
 
@@ -704,6 +726,7 @@ function toInfo(
     driver: row.driver,
     actions: effectiveActions(def, params, pins, row.actions),
     approved: row.approvedAt !== null,
+    clear_runs_after: row.clearRunsAfter,
   };
 }
 
@@ -751,6 +774,7 @@ export async function listServicesUnchecked(env: ServiceEnv, bundleId: string): 
       pins: services.pins,
       actions: services.actions,
       approvedAt: services.approvedAt,
+      clearRunsAfter: services.clearRunsAfter,
     })
     .from(services)
     .where(eq(services.bundleId, bundleId))
@@ -786,6 +810,7 @@ export async function listServices(
       secretsEncrypted: services.secretsEncrypted,
       approvedAt: services.approvedAt,
       approvedBy: services.approvedBy,
+      clearRunsAfter: services.clearRunsAfter,
     })
     .from(services)
     .where(eq(services.bundleId, bundleId))
@@ -878,6 +903,9 @@ export async function createService(
     pins?: ServicePins;
     /** Which of the driver's actions this service exposes; absent or null = all. */
     actions?: string[] | null;
+    /** Seconds after a run finishes until its params and result are cleared;
+     *  absent or null = not before the run is pruned. */
+    clear_runs_after?: number | null;
     /** The whole config over REST; the settings only over MCP. */
     config: unknown;
   },
@@ -900,6 +928,8 @@ export async function createService(
   validatePins(pins, declaredNames(def, params));
   if (input.actions != null) validateActions(def, input.actions);
   const actions = input.actions == null ? null : JSON.stringify(input.actions);
+  const clearRunsAfter = input.clear_runs_after ?? null;
+  if (clearRunsAfter !== null) validateClearRunsAfter(clearRunsAfter);
   const { columns } = await prepareConfigWrite(env, def, input.config, null, authoring);
   await assertNameFree(db, bundleId, name);
 
@@ -928,6 +958,7 @@ export async function createService(
         ...columns,
         approvedAt,
         approvedBy,
+        clearRunsAfter,
         createdAt: now,
         updatedAt: now,
       }),
@@ -943,6 +974,7 @@ export async function createService(
     pins: pins as ServicePins,
     ...configView(def, columns, env.config.masterKey),
     approved: approvedAt !== null,
+    clear_runs_after: clearRunsAfter,
     approvedAt,
     approvedBy,
   };
@@ -950,13 +982,14 @@ export async function createService(
 
 /**
  * What an approval covers, as one comparable string: everything that decides
- * what a service does and where its data goes. Name and description are not
+ * what a service does, where its data goes and how long the record of what it
+ * was used for is kept. Name and description are not
  * in it (they change what an agent reads, not what a run does), nor secret
  * values, only which secret paths are set.
  */
 function approvalShape(
   def: DriverDefinition | undefined,
-  fields: { params: unknown; pins: unknown; actions: string | null },
+  fields: { params: unknown; pins: unknown; actions: string | null; clearRunsAfter: number | null },
   columns: Pick<StoredConfigColumns, "settings" | "secretsEncrypted">,
   masterKey: Buffer,
 ): string {
@@ -972,6 +1005,7 @@ function approvalShape(
     params: fields.params,
     pins: fields.pins,
     actions,
+    clearRunsAfter: fields.clearRunsAfter,
     settings: view.settings,
     secretsSet: view.secretsSet,
   });
@@ -997,6 +1031,9 @@ export async function updateService(
     pins?: ServicePins | null;
     /** An array replaces the allowlist wholesale; null clears it (all actions). */
     actions?: string[] | null;
+    /** A number replaces the clearing time, null removes it. Runs that have
+     *  started keep the one they started with. */
+    clear_runs_after?: number | null;
     /** For a driver with a config schema: replaces the settings, merges the
      *  secrets (left out = kept, unless a setting it is bound to changes;
      *  null = removed). Otherwise replaces the config. */
@@ -1022,7 +1059,11 @@ export async function updateService(
   // to vouch for does not.
   const def = env.registry.has(row.driver) ? env.registry.get(row.driver) : undefined;
   const needsDriver =
-    patch.params !== undefined || patch.pins !== undefined || patch.actions !== undefined || patch.config !== undefined;
+    patch.params !== undefined ||
+    patch.pins !== undefined ||
+    patch.actions !== undefined ||
+    patch.clear_runs_after !== undefined ||
+    patch.config !== undefined;
   if (needsDriver && !def) {
     throw invalid(
       `service "${row.name}" needs the "${row.driver}" driver, which is not installed on this server; ` +
@@ -1048,6 +1089,8 @@ export async function updateService(
   // Mirrors pins: an array replaces, null clears, absent keeps the row's.
   if (Array.isArray(patch.actions)) validateActions(def!, patch.actions);
   const actions = patch.actions === undefined ? row.actions : patch.actions && JSON.stringify(patch.actions);
+  if (patch.clear_runs_after != null) validateClearRunsAfter(patch.clear_runs_after);
+  const clearRunsAfter = patch.clear_runs_after === undefined ? row.clearRunsAfter : patch.clear_runs_after;
   const prepared =
     patch.config !== undefined
       ? await prepareConfigWrite(
@@ -1068,8 +1111,9 @@ export async function updateService(
   if (name !== undefined) await assertNameFree(db, row.bundleId, name, serviceId);
 
   // Approval (serviceApprovals.ts). Over MCP, a write that changes what the
-  // service does or where it sends data (params, pins, actions, settings, or
-  // which secrets are set) puts it back to waiting for a person; renaming it,
+  // service does, where it sends data or when its runs are cleared (params, pins,
+  // actions, settings, clear_runs_after, or which secrets are set) puts it back
+  // to waiting for a person; renaming it,
   // or sending back what is already stored, does not. Over REST, a write
   // that sends the config is the author's own approval, as a REST create is.
   // An OAuth token or a scoped key is never the person: over REST it is held
@@ -1078,8 +1122,8 @@ export async function updateService(
   const delegated = onDelegatedCredential();
   let approval: { approvedAt: string | null; approvedBy: string | null } | undefined;
   if ((authoring === "mcp" || delegated) && def) {
-    const before = approvalShape(def, { params: JSON.parse(row.params), pins: JSON.parse(row.pins), actions: row.actions }, row, env.config.masterKey);
-    const after = approvalShape(def, { params, pins, actions }, columns ?? row, env.config.masterKey);
+    const before = approvalShape(def, { params: JSON.parse(row.params), pins: JSON.parse(row.pins), actions: row.actions, clearRunsAfter: row.clearRunsAfter }, row, env.config.masterKey);
+    const after = approvalShape(def, { params, pins, actions, clearRunsAfter }, columns ?? row, env.config.masterKey);
     if (before !== after) approval = { approvedAt: null, approvedBy: null };
   }
   if (authoring === "rest" && patch.config !== undefined) {
@@ -1087,7 +1131,7 @@ export async function updateService(
   }
 
   const { services, secretRequests, serviceApprovals } = db.tables;
-  const fields: string[] = (["name", "description", "params", "pins", "actions", "config"] as const).filter(
+  const fields: string[] = (["name", "description", "params", "pins", "actions", "clear_runs_after", "config"] as const).filter(
     (f) => patch[f] !== undefined,
   );
   if (approval && (approval.approvedAt !== null) !== (row.approvedAt !== null)) fields.push("approved");
@@ -1118,6 +1162,7 @@ export async function updateService(
         ...(patch.params !== undefined ? { params: JSON.stringify(params) } : {}),
         ...(patch.pins !== undefined ? { pins: JSON.stringify(pins) } : {}),
         ...(patch.actions !== undefined ? { actions } : {}),
+        ...(patch.clear_runs_after !== undefined ? { clearRunsAfter } : {}),
         ...(columns ?? {}),
         ...(approval ?? {}),
         updatedAt: nowIso(),
@@ -1149,6 +1194,7 @@ export async function updateService(
     pins: pins as ServicePins,
     ...configView(def, columns ?? row, env.config.masterKey),
     approved: (approval ?? row).approvedAt !== null,
+    clear_runs_after: clearRunsAfter,
     approvedAt: (approval ?? row).approvedAt,
     approvedBy: (approval ?? row).approvedBy,
     ...(prepared?.dropped.length ? { secretsDropped: prepared.dropped.map((d) => d.path) } : {}),

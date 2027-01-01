@@ -44,11 +44,18 @@
  * them: `runService` is the only way a run starts, so the limit sits there.
  * See `takePlace`.
  *
+ * A service can have its runs' content cleared a set time after they finish
+ * (`clear_runs_after`). The run takes its own copy of the setting at its start,
+ * so a later change to the service, or its deletion, does not reach it, and
+ * finishing it fixes the moment (`clears_at`). `toRecord`, which every read
+ * goes through, hides params and result from that moment on; `clearDueRuns`
+ * removes them from the row some time after.
+ *
  * The outcome is serialized inside the attempt, not while writing the row: a
  * result JSON cannot represent (circular, BigInt) is the driver's bug and
  * becomes an ordinary failure, never a run stranded in `running`.
  */
-import { and, desc, eq, inArray, isNotNull, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, lt, lte, sql } from "drizzle-orm";
 
 import type { BlobStore } from "../blob/index.js";
 import type { YapConfig } from "../config.js";
@@ -99,8 +106,9 @@ export interface RunRecord {
   action: string;
   status: RunStatus;
   /** Only what the caller supplied — pinned values are configuration and never
-   *  land on the row. See `buildParams`. */
+   *  land on the row. See `buildParams`. Empty once the run is cleared. */
   params: Record<string, string>;
+  /** Null once the run is cleared. */
   result: unknown | null;
   error: string | null;
   /** The `YapError` code behind `error`, so a translating caller (the legacy
@@ -118,6 +126,12 @@ export interface RunRecord {
   /** The schedule that started it; null for every other source, and once the
    *  schedule is deleted. */
   scheduleId: string | null;
+  /** When `params` and `result` will be cleared. Only on a finished run of a
+   *  service with `clear_runs_after`, and only until that moment. */
+  clearsAt?: string;
+  /** When they were cleared: the same moment, never the time of the sweep. Its
+   *  presence tells a cleared result from one that was null. */
+  clearedAt?: string;
 }
 
 export interface RunEnv {
@@ -146,6 +160,8 @@ export interface ServiceRow {
   secretsEncrypted: string | null;
   /** Null while the service waits for a person's approval (serviceApprovals.ts). */
   approvedAt: string | null;
+  /** Seconds from a run's finish until its content is cleared; null = never. */
+  clearRunsAfter: number | null;
 }
 
 interface RunRow {
@@ -166,9 +182,26 @@ interface RunRow {
   userId: string | null;
   source: string | null;
   scheduleId: string | null;
+  clearsAt: string | null;
+  clearedAt: string | null;
 }
 
+/**
+ * When a run that finished at `finishedAt` is due to be cleared, or null if it
+ * never is.
+ */
+function clearsAtFor(finishedAt: string, clearAfter: number | null): string | null {
+  return clearAfter === null ? null : new Date(Date.parse(finishedAt) + clearAfter * 1000).toISOString();
+}
+
+/**
+ * A row as the API shows it. A run that is due reads as cleared whether or not
+ * `clearDueRuns` has reached it, so what a caller sees never depends on when
+ * the sweep runs.
+ */
 function toRecord(row: RunRow): RunRecord {
+  const due = row.clearsAt !== null && row.clearsAt <= nowIso();
+  const clearedAt = row.clearedAt ?? (due ? row.clearsAt : null);
   return {
     id: row.id,
     serviceId: row.serviceId,
@@ -176,8 +209,8 @@ function toRecord(row: RunRow): RunRecord {
     bundleId: row.bundleId,
     action: row.action,
     status: row.status as RunStatus,
-    params: JSON.parse(row.params) as Record<string, string>,
-    result: row.result === null ? null : (JSON.parse(row.result) as unknown),
+    params: clearedAt !== null ? {} : (JSON.parse(row.params) as Record<string, string>),
+    result: clearedAt !== null || row.result === null ? null : (JSON.parse(row.result) as unknown),
     error: row.error,
     // The column is text; every value in it was written from a `YapError` code
     // by `execute`, so the narrowing is the row's own history, not a guess.
@@ -189,6 +222,7 @@ function toRecord(row: RunRow): RunRecord {
     userId: row.userId,
     source: row.source as RunSource | null,
     scheduleId: row.scheduleId,
+    ...(clearedAt !== null ? { clearedAt } : row.clearsAt !== null ? { clearsAt: row.clearsAt } : {}),
   };
 }
 
@@ -369,6 +403,8 @@ interface Job {
   storedConfig: StoredConfigColumns;
   /** Whoever started the run: its status changes are logged as theirs. */
   origin: ChangeOrigin;
+  /** The run's own copy of the service's `clear_runs_after`. */
+  clearAfter: number | null;
 }
 
 /** A run's status change, for the change log. */
@@ -596,6 +632,7 @@ async function execute(env: RunEnv, job: Job): Promise<void> {
   const outcome = await attempt(env, job);
   if (outcome.status === "failed") logFailure(env, job, outcome);
   const { runs } = env.db.tables;
+  const finishedAt = nowIso();
   try {
     await transact(
       env.db,
@@ -608,7 +645,8 @@ async function execute(env: RunEnv, job: Job): Promise<void> {
               ? { result: outcome.result }
               : { error: outcome.error, errorCode: outcome.errorCode }),
             writes: JSON.stringify(outcome.writes),
-            finishedAt: nowIso(),
+            finishedAt,
+            clearsAt: clearsAtFor(finishedAt, job.clearAfter),
           })
           .where(eq(runs.id, job.runId));
         record(statusChange(job, outcome.status));
@@ -733,6 +771,7 @@ export async function runService(
     userId,
     source: input.source,
     scheduleId: input.scheduleId ?? null,
+    clearAfter: service.clearRunsAfter,
   };
   const givePlaceBack = takePlace(userId, env.config.maxRunsInFlightPerUser);
   try {
@@ -767,6 +806,7 @@ export async function runService(
       secretsEncrypted: service.secretsEncrypted,
     },
     origin,
+    clearAfter: service.clearRunsAfter,
   })
     .catch(() => {
       // `execute` funnels everything into the row and does not reject; this is
@@ -879,9 +919,19 @@ export async function listRuns(
  */
 export async function recoverInterruptedRuns(db: Db): Promise<number> {
   const { runs } = db.tables;
-  const stranded = await db.client.select({ id: runs.id }).from(runs).where(inArray(runs.status, IN_FLIGHT));
+  const stranded = await db.client
+    .select({ id: runs.id, clearAfter: runs.clearAfter })
+    .from(runs)
+    .where(inArray(runs.status, IN_FLIGHT));
   if (stranded.length === 0) return 0;
-  const strandedIds = stranded.map((row) => row.id);
+  // One UPDATE per clearing time, since that decides the row's clears_at.
+  const idsByClearAfter = new Map<number | null, string[]>();
+  for (const { id, clearAfter } of stranded) {
+    const ids = idsByClearAfter.get(clearAfter);
+    if (ids) ids.push(id);
+    else idsByClearAfter.set(clearAfter, [id]);
+  }
+  const finishedAt = nowIso();
   // `returning()` is portable across both adapters (see files.ts's single-use
   // upload claim), so the ids the UPDATE actually touched come back from the
   // UPDATE itself — no third statement, and no inferring the count from a
@@ -890,22 +940,43 @@ export async function recoverInterruptedRuns(db: Db): Promise<number> {
   const recovered = await transact(
     db,
     function* (tx, record) {
-      const rows: { id: string; bundleId: string }[] = yield tx
-        .update(runs)
-        .set({
-          status: "failed",
-          error: "interrupted by server restart",
-          errorCode: "internal",
-          finishedAt: nowIso(),
-        })
-        .where(and(inArray(runs.id, strandedIds), inArray(runs.status, IN_FLIGHT)))
-        .returning({ id: runs.id, bundleId: runs.bundleId });
+      const rows: { id: string; bundleId: string }[] = [];
+      for (const [clearAfter, ids] of idsByClearAfter) {
+        const updated: { id: string; bundleId: string }[] = yield tx
+          .update(runs)
+          .set({
+            status: "failed",
+            error: "interrupted by server restart",
+            errorCode: "internal",
+            finishedAt,
+            clearsAt: clearsAtFor(finishedAt, clearAfter),
+          })
+          .where(and(inArray(runs.id, ids), inArray(runs.status, IN_FLIGHT)))
+          .returning({ id: runs.id, bundleId: runs.bundleId });
+        rows.push(...updated);
+      }
       record(...rows.map((r) => statusChange({ runId: r.id, bundleId: r.bundleId }, "failed")));
       return rows;
     },
     { origin: { source: "system", actorUserId: null } },
   );
   return recovered.length;
+}
+
+/**
+ * Clearing sweep: removes params and result from every run that is due. Reads
+ * already show those runs as cleared (`toRecord`), so this changes what the
+ * database holds and not what a caller sees, and it logs no event: a run event
+ * would say again that the run finished.
+ */
+export async function clearDueRuns(db: Db): Promise<number> {
+  const { runs } = db.tables;
+  const cleared = await db.client
+    .update(runs)
+    .set({ params: "{}", result: null, clearedAt: sql`${runs.clearsAt}`, clearsAt: null })
+    .where(lte(runs.clearsAt, nowIso()))
+    .returning({ id: runs.id });
+  return cleared.length;
 }
 
 /** Retention sweep: finished runs older than the window are deleted. */

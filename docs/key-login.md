@@ -37,8 +37,8 @@ On unless set to `false`. With it off:
   brings those grants back.
 - **Services written over REST wait for approval.** Every REST write then comes
   from an OAuth token, which never counts as the person's approval, so a
-  service created over REST, or changed there in its config, params, pins or
-  actions, is off until a person approves it on its approve page, logged in
+  service created over REST, or changed there in its config, params, pins,
+  actions or `clear_runs_after`, is off until a person approves it on its approve page, logged in
   through the provider
   ([service-approval.md](service-approval.md#the-state)).
 - **The sysadmin key is unaffected.** It is not a user key: it keeps working

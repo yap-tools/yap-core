@@ -11,19 +11,19 @@ Two columns on the service: `approved_at` (when a person last approved it as it 
 | Write | Effect |
 |---|---|
 | `create_service` over MCP | waiting |
-| `update_service` over MCP that changes params, pins, actions, settings, or which secrets are set | waiting again |
+| `update_service` over MCP that changes params, pins, actions, settings, `clear_runs_after`, or which secrets are set | waiting again |
 | `update_service` over MCP that renames or re-describes it, or sends back what is stored | unchanged |
 | A secret entered through a secret form (which needs the person's login) | unchanged |
 | Create over REST (`POST /v1/bundles/:id/services`) with a full (unscoped) access key | approved, by the author |
 | Update over REST with a full key that sends `config` | approved, by the author |
 | Create, or update that sends `config`, over REST with an OAuth token or a scoped access key | waiting |
-| Update over REST with an OAuth token or a scoped access key that changes params, pins or actions | waiting again (renaming or re-describing keeps it) |
+| Update over REST with an OAuth token or a scoped access key that changes params, pins, actions or `clear_runs_after` | waiting again (renaming or re-describing keeps it) |
 | Update over REST with a full key, without `config` | unchanged |
 | Services that existed before migration 0015 | approved (backfilled with their `updated_at`) |
 
-A REST author with a full access key sends the whole config, secrets included, so their write is their approval. An OAuth token and a scoped access key are delegated credentials: they stand in for their user, at any role, and are never the user in person. Their REST writes are held to the MCP rule: a create, any write of the config, or a change to params, pins or actions waits for a person. The MCP comparison is of what an approval covers: params, pins, the allowlist, settings, and the list of set secret paths. Sending back exactly what `get_service` returned changes none of them. A secret dropped because the setting it is bound to moved (`boundTo`) changes the list, so that write also puts the service back to waiting. The drop itself does not depend on approval: it happens on every update, with a full key too ([service-config.md](service-config.md#when-a-destination-changes)).
+A REST author with a full access key sends the whole config, secrets included, so their write is their approval. An OAuth token and a scoped access key are delegated credentials: they stand in for their user, at any role, and are never the user in person. Their REST writes are held to the MCP rule: a create, any write of the config, or a change to params, pins, actions or `clear_runs_after` waits for a person. The MCP comparison is of what an approval covers: params, pins, the allowlist, settings, `clear_runs_after` (when the content of its runs is cleared: [clearing-runs.md](clearing-runs.md)), and the list of set secret paths. Sending back exactly what `get_service` returned changes none of them. A secret dropped because the setting it is bound to moved (`boundTo`) changes the list, so that write also puts the service back to waiting. The drop itself does not depend on approval: it happens on every update, with a full key too ([service-config.md](service-config.md#when-a-destination-changes)).
 
-Where key login is switched off, for the instance or for the person ([key-login.md](key-login.md)), every REST write comes from an OAuth token. So every service created over REST, or changed there in its config, params, pins or actions, then waits for the approve page, where a person signs in through the login provider.
+Where key login is switched off, for the instance or for the person ([key-login.md](key-login.md)), every REST write comes from an OAuth token. So every service created over REST, or changed there in its config, params, pins, actions or `clear_runs_after`, then waits for the approve page, where a person signs in through the login provider.
 
 A service whose config is one sealed secret ([mcp-service-authoring.md](mcp-service-authoring.md#services-with-a-sealed-config)) follows the same rules over REST: a token may change it, and it then waits. The approve page cannot show a sealed config, so `approval_request` refuses it; a REST write of its config with a full key approves it. With key login off for the instance there is no such key, so a service on a driver that publishes no config schema cannot be approved there: give the driver a schema. Where the driver has one and only the boot split failed, sending a valid config over REST splits it, and the page can then show it.
 
@@ -66,7 +66,8 @@ The page shows the service as the server has it, never as the agent describes it
 3. The allowed actions, each with the parameters a run supplies.
 4. Pinned parameters and their values.
 5. The settings, as JSON.
-6. Which secret paths are set: names only.
+6. When the params and result of its runs are cleared, or that they are not.
+7. Which secret paths are set: names only.
 
 Then the login and two buttons, Approve and Reject. The login is an access-key field, preceded by a "Continue with {provider}" link per login provider when the operator configured any ([oidc-login.md](oidc-login.md)). In a host's frame those links open a tab of their own, and the login and the decision happen there. After a provider login the page is rendered again with "Logged in as {name}" in place of the key field.
 

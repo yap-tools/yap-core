@@ -591,12 +591,12 @@ not found, and comes up on the new code at its next restart.
 | `YAP_RUN_WAIT_CAP_MS` | 25000 | Ceiling on a caller's `wait_ms`: how long `run_service`/`POST /v1/services/:id/run` may block before returning a still-running run |
 | `YAP_RUN_TIMEOUT_CAP_MS` | *(unset = uncapped)* | Operator ceiling on any driver action's own `timeoutMs` |
 | `YAP_MAX_RUNS_IN_FLIGHT_PER_USER` | 50 | Service runs one user may have in flight on one process, over all bundles; a start beyond it is refused with 429. `0` = no limit (see *Runs in flight*) |
-| `YAP_RUN_RETENTION_DAYS` | 7 | Terminal runs (`succeeded`/`failed`) older than this are pruned |
+| `YAP_RUN_RETENTION_DAYS` | 7 | Terminal runs (`succeeded`/`failed`) older than this are pruned. A service can have its runs' params and result cleared sooner (`clear_runs_after`) |
 | `YAP_EVENT_RETENTION_DAYS` | 7 | Change-log events older than this are pruned, in batches, on the sweep interval; `0` keeps them forever ([docs/change-log.md](docs/change-log.md)) |
 | `YAP_EVENTS_MAX_CONNECTIONS` | 500 | Open event-feed connections (`GET /v1/events`) one process serves at once; beyond it, 429 ([docs/events-feed.md](docs/events-feed.md)) |
 | `YAP_EVENTS_MAX_PER_USER` | 20 | Open event-feed connections one user may hold on one process; beyond it, 429 |
 | `YAP_SCHEDULER` | `on` | Whether this process fires service schedules: `on` or `off`. Turn it on in exactly one process per database (see *Schedules*) |
-| `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup; the interval also paces run and change-log retention |
+| `YAP_ORPHAN_SWEEP_INTERVAL_MS` / `YAP_ORPHAN_MAX_AGE_MS` | 10 min / 60 min | Reserved-placeholder cleanup; the interval also paces run and change-log retention, and removing the params and result of cleared runs |
 | `YAP_BACKUP_BEFORE_MIGRATE` | `true` | Snapshot automatically before pending schema migrations |
 | `YAP_BACKUP_SINK` | `fs` | Where archives go: `fs` or `s3` |
 | `YAP_BACKUP_FS_ROOT` | `./data/backups` | Local archive directory |
@@ -670,6 +670,8 @@ it out, since reading it means downloading the archive.
 
 The bytes of files and of artifact assets are both in the archive.
 Backups include the change log (see below), and a restore keeps its ids.
+An archive made before a run's content was cleared still holds it
+([docs/clearing-runs.md](docs/clearing-runs.md)).
 
 ## Change log
 
@@ -1272,7 +1274,8 @@ be the instance's externally reachable origin (https except on loopback).
   **A service an agent writes stays off until a person approves it.** A
   service can send data out, and an agent can be steered by what it read, so
   `run_service` and schedules refuse a service created over MCP, or changed
-  there in what it does or where data goes, until someone approves it.
+  there in what it does, where data goes or when its runs are cleared, until
+  someone approves it.
   `approval_request` gives them a one-off page (widget or signed link) that
   shows the service as the server has it, where data goes first, and
   approves it once they log in (a full user access key, or a configured login
@@ -1410,6 +1413,17 @@ be the instance's externally reachable origin (https except on loopback).
   records who started it and how: `userId`, `source` (`mcp`, `rest`, `hook`
   for the legacy fire surfaces, or `schedule`) and, for a scheduled run,
   `scheduleId`. Runs recorded before these fields existed carry them as null.
+
+  **Clearing a run's content.** A service that returns private content can
+  have it leave the run log early: with `clear_runs_after` set (whole seconds,
+  at least 60), a run's params and result are cleared that long after it
+  finishes, for every reader, while the record that it ran stays until it is
+  pruned. A finished run shows `clearsAt` until then and `clearedAt` after, so
+  read the result in time, and do not run an action with side effects again
+  because its result was cleared. Every reader of the bundle sees the setting,
+  and a person approves it like the rest of the service. It makes the history
+  shorter; it is not secure erasure. What stays, and where copies can be left:
+  [docs/clearing-runs.md](docs/clearing-runs.md).
 
   **Runs in flight.** One user can have at most
   `YAP_MAX_RUNS_IN_FLIGHT_PER_USER` runs going at once (default 50, `0` for no

@@ -138,9 +138,9 @@ items), static files, and services.
 - **Approval** — a service you create over MCP is off until a person
   approves it, because a service can send data out and you may have been
   steered by something you read. run_service and schedules refuse it, and
-  listings show approved: false. Changing its params, pins, actions or
-  settings over MCP turns it off again; renaming it, or entering secrets
-  through secret_request, does not. ${
+  listings show approved: false. Changing its params, pins, actions,
+  clear_runs_after or settings over MCP turns it off again; renaming it, or
+  entering secrets through secret_request, does not. ${
     keys
       ? `Services written over REST with a full
   key count as approved; with an app's OAuth token or a scoped key they wait
@@ -149,7 +149,8 @@ items), static files, and services.
   like yours do.`
   } Enter the secrets first, then call approval_request and give the
   user its page (a service-approve widget, or origin_url): it shows where
-  data goes, the actions, params, pins, settings and which secrets are set,
+  data goes, the actions, params, pins, settings, when its runs are cleared
+  and which secrets are set,
   and the person approves by logging in, ${
     keys
       ? `through a login provider the operator
@@ -176,6 +177,12 @@ items), static files, and services.
   included: beyond that a start is refused with too_many_requests and no run
   is created, so wait for one to finish. list_runs is the bundle's run log.
   All three need run_services.
+  A service can have the content of its runs cleared (clear_runs_after, in
+  seconds, set by its author, never by the caller): that long after a run
+  finishes, its params and result are gone for every reader. Until then the
+  finished run shows clearsAt; afterwards it shows clearedAt, with params {}
+  and result null. Read the result in time. A cleared run did run: do not run
+  an action with side effects again because its result was cleared.
   A run records who started it (user_id) and how (source: mcp, rest, hook, or
   schedule — with schedule_id for the last).
 - **Schedule** — a cron (5-field, in an IANA timezone, UTC by default) that

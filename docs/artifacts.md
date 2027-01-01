@@ -83,7 +83,7 @@ async function runService(id, params) {
 - **Do not start it again because no answer came.** The run may have started all the same, and a second one sends the mail twice. If the action does something, say that the outcome is not known, and let the viewer decide. Only an action that just reads can be started again.
 - **Start what acts from a button, never by itself when the page opens.** Turn the button off while the run is going.
 - **A result is text from outside**, such as a mail anyone could have written. Set it with `textContent`. Never put it in HTML, in script or in an address, not even in `src` or `href`.
-- **Params and results are kept** in the bundle's run log for a time, and everyone with `run_services` on the bundle can read them there.
+- **Params and results are kept** in the bundle's run log for a time, and everyone with `run_services` on the bundle can read them there. A service can have them cleared sooner (`clear_runs_after` in `load_bundle`, in seconds after the run finished): a finished run then has `clearsAt`, and from that moment `clearedAt`, with `params` `{}` and `result` `null`. Use the result when it comes. A cleared run did run, so do not start it again for its result.
 - The page runs a service with the viewer's rights. Which actions and params are open, and whether the service is approved, is decided on the service, as for any caller.
 
 ## Images

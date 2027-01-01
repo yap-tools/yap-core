@@ -343,7 +343,7 @@ describeEachAdapter("service approvals", (adapter) => {
       // Without a config, a change to what it does waits too; a rename does not.
       await approve("rest-scoped");
       expect((await scoped.patch(`/v1/services/${created.body.id}`, { description: "renamed" })).body.approved).toBe(true);
-      for (const change of [{ pins: { slot: "elsewhere" } }, { params: [...params, { name: "extra" }] }]) {
+      for (const change of [{ pins: { slot: "elsewhere" } }, { params: [...params, { name: "extra" }] }, { clear_runs_after: 60 }]) {
         expect((await alice.patch(`/v1/services/${created.body.id}`, { config })).body.approved).toBe(true);
         const res = await scoped.patch(`/v1/services/${created.body.id}`, change);
         expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -400,7 +400,7 @@ describeEachAdapter("service approvals", (adapter) => {
       // Sending back what is stored changes nothing either.
       expect((await oauth.patch(url, { params, pins: { slot: "r" } })).body.approved).toBe(true);
 
-      for (const change of [{ pins: { slot: "elsewhere" } }, { params: [...params, { name: "extra" }] }, { actions: ["fire"] }]) {
+      for (const change of [{ pins: { slot: "elsewhere" } }, { params: [...params, { name: "extra" }] }, { actions: ["fire"] }, { clear_runs_after: 60 }, { clear_runs_after: null }]) {
         expect((await alice.patch(url, { config: settings() })).body.approved).toBe(true);
         const res = await oauth.patch(url, change);
         expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -410,6 +410,9 @@ describeEachAdapter("service approvals", (adapter) => {
 
       expect((await alice.patch(url, { config: settings() })).body.approved).toBe(true);
       expect((await alice.patch(url, { pins: { slot: "by-alice" } })).body.approved).toBe(true);
+      expect((await alice.patch(url, { clear_runs_after: 90 })).body).toMatchObject({ approved: true, clear_runs_after: 90 });
+      // Sending back what is stored is no change.
+      expect((await oauth.patch(url, { clear_runs_after: 90 })).body.approved).toBe(true);
     });
 
     it("an OAuth token's REST write that raced another change is refused", async () => {
@@ -449,6 +452,19 @@ describeEachAdapter("service approvals", (adapter) => {
       expect(asked.ok).toBe(false);
       expect(asked.error.message).toContain("one sealed secret");
       expect((await alice.patch(url, { config: { k: 2 } })).body.approved).toBe(true);
+    });
+
+    it("shows when the service's runs are cleared, and approves only the time it showed", async () => {
+      await create("clearing", { clear_runs_after: 5400 });
+      const page = await openPage("clearing");
+      expect(page.view.clear_runs_after).toBe(5400);
+      const serviceId = (await one(aliceMcp, "get_service", { id: "clearing" })).result.id as string;
+      expect((await alice.patch(`/v1/services/${serviceId}`, { clear_runs_after: 60 })).status).toBe(200);
+      expect((await decide(page, { decision: "approve", access_key: aliceKey })).status).toBe(409);
+      expect((await one(aliceMcp, "get_service", { id: "clearing" })).result.approved).toBe(false);
+      await approve("clearing");
+      const updates = (await readEvents(app.db, { filter: { bundleIds: [bundleId] }, limit: 1000 })).filter((e) => e.entityId === serviceId && e.op === "update");
+      expect(updates.map((e) => e.fields)).toEqual([["clear_runs_after"], ["approved"]]);
     });
 
     it("reject leaves the service off and uses the page up", async () => {
@@ -500,6 +516,9 @@ describeEachAdapter("service approvals", (adapter) => {
         { params: [...params, { name: "extra" }] },
         { actions: ["fire"] },
         { settings: { ...settings(), method: "PUT" } },
+        { clear_runs_after: 3600 },
+        { clear_runs_after: 60 },
+        { clear_runs_after: null },
       ]) {
         await approve("revoked");
         expect((await run("revoked")).result.status).toBe("succeeded");

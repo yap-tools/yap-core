@@ -8,7 +8,7 @@ import { DriverLoadError, loadExternalDrivers } from "./core/drivers/load.js";
 import { upgradeLinkTargets } from "./core/linkTargets.js";
 import { sweepOrphans } from "./core/files.js";
 import { pruneEvents } from "./core/events.js";
-import { pruneRuns, recoverInterruptedRuns } from "./core/runs.js";
+import { clearDueRuns, pruneRuns, recoverInterruptedRuns } from "./core/runs.js";
 import { backfillServiceConfigs } from "./core/serviceConfig.js";
 import { createDb } from "./db/index.js";
 import { MigrationRefused } from "./db/migrationGuards.js";
@@ -164,6 +164,10 @@ export async function serve(): Promise<void> {
   const recovered = await recoverInterruptedRuns(db);
   if (recovered > 0) logger.info(`marked ${recovered} run(s) failed: interrupted by the previous shutdown`);
 
+  // Runs that came due while the server was down. Reads show them as cleared
+  // either way, so a failure here is logged and the next sweep tries again.
+  await clearDueRuns(db).catch((err) => logger.error("clearing finished runs failed", err));
+
   const server = buildServer(config, db, blob, logger, registry, build);
   await server.start();
   logger.info(`yap listening on ${config.baseUrl} (REST under /v1, MCP at /mcp)`);
@@ -178,11 +182,18 @@ export async function serve(): Promise<void> {
   // Run retention rides the sweep cadence rather than adding a knob of its
   // own: both are lazy background housekeeping, and the window that matters
   // (YAP_RUN_RETENTION_DAYS) is measured in days.
+  // Clearing the params and result of runs that are due (a service's
+  // clear_runs_after) goes with it.
   // The change log's retention (YAP_EVENT_RETENTION_DAYS) rides the same
   // interval; pruneEvents deletes in batches, so a large backlog never holds
   // the write lock for long.
   const runPruner = setInterval(() => {
-    pruneRuns(db, config.runRetentionDays).catch((err) => logger.error("run retention sweep failed", err));
+    // One after the other: on Postgres two statements locking the same runs in
+    // different orders could deadlock. Each failure is caught on its own.
+    void pruneRuns(db, config.runRetentionDays)
+      .catch((err) => logger.error("run retention sweep failed", err))
+      .then(() => clearDueRuns(db))
+      .catch((err) => logger.error("clearing finished runs failed", err));
     pruneEvents(db, config.eventRetentionDays).catch((err) => logger.error("change log retention sweep failed", err));
   }, config.orphanSweepIntervalMs);
   runPruner.unref();

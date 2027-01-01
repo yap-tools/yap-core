@@ -98,7 +98,8 @@ caches items of that type should refetch them.
   abandoned ones: no listing shows such a file, so it is announced once, as
   `create`, when it is completed.
 - Housekeeping that keeps meaning: run retention (`YAP_RUN_RETENTION_DAYS`),
-  and the startup upgrades that rewrite stored link targets and split service
+  clearing the params and result of finished runs
+  ([clearing-runs.md](clearing-runs.md)), and the startup upgrades that rewrite stored link targets and split service
   configs.
 - User docs: they belong to one user, not to a bundle.
 
