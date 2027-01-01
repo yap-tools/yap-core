@@ -9,8 +9,9 @@
  * `resolveCapability` / `effectiveCapabilities`.
  *
  * The context says where its scope came from (`source`), because the two are
- * not interchangeable outside capability resolution: a manager token may
- * manage credentials, a scoped key never may.
+ * not always interchangeable outside capability resolution: a manager token
+ * may manage credentials, a scoped key never may. Neither is ever the person:
+ * both are delegated credentials (`onDelegatedCredential`).
  *
  * Absence of a context means full authority of the authenticated user — an
  * unscoped access key, sysadmin provisioning, and background jobs all run
@@ -120,12 +121,13 @@ export function assertAccountWrite(): void {
 }
 
 /**
- * Is the request running on a scoped access key? Such a key stands in for its
- * user but is never the user in person, so it cannot give the approvals only
- * a person gives (a REST service write counting as its author's approval).
+ * Is the request running on a delegated credential: an OAuth token or a scoped
+ * access key, at any role? Such a credential stands in for its user but is
+ * never the user in person, so it cannot give the approvals only a person
+ * gives (a REST service write counting as its author's approval).
  */
-export function onScopedKey(): boolean {
-  return currentKeyScope() !== undefined;
+export function onDelegatedCredential(): boolean {
+  return currentScope() !== undefined;
 }
 
 /** The calling key's scope when the request runs on a scoped key. */

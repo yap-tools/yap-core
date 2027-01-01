@@ -348,8 +348,9 @@ export const services = pgTable(
     settings: text("settings"),
     secretsEncrypted: text("secrets_encrypted"),
     // When a person approved the service as it now stands (core/serviceApprovals.ts);
-    // null while it waits for approval, which an MCP write puts it into, and then
-    // it cannot run. REST writes and services from before the column count as
+    // null while it waits for approval, which an MCP write puts it into, and a
+    // REST write with an OAuth token or a scoped key, and then it cannot run.
+    // REST writes with a full key and services from before the column count as
     // approved. approved_by is the approver's user id: history, not a link.
     approvedAt: text("approved_at"),
     approvedBy: text("approved_by"),
@@ -423,7 +424,7 @@ export const secretRequests = pgTable(
   (t) => [index("secret_requests_service_idx").on(t.serviceId)],
 );
 
-/** One-off approval pages for a service written over MCP (core/serviceApprovals.ts).
+/** One-off approval pages for a service that waits (core/serviceApprovals.ts).
  * An agent asks for one; a person logs in on it and approves or rejects the
  * service as it stands. Each row takes one decision until it expires, and dies
  * with its service and with the user who asked for it. */

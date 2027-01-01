@@ -1240,8 +1240,8 @@ export function registerRestRoutes(server: YapServer): void {
     }),
   );
 
-  // A service written over MCP waits for a person. This opens the approve page
-  // for one, as MCP approval_request does; the page itself is where they decide.
+  // A service written over MCP, or here with an OAuth token or a scoped key,
+  // waits for a person. This opens the approve page for one, as MCP approval_request does; the page itself is where they decide.
   app.post(
     "/v1/services/:id/approval-request",
     handle(async (c, auth) => {

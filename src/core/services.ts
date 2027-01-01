@@ -42,9 +42,10 @@
  * agent can be steered by something it read. An MCP create leaves it waiting;
  * an MCP update that changes what it does or where data goes puts it back to
  * waiting; a REST write counts as approved, since its author sent the whole
- * config — unless it came with a scoped access key, which is a machine
- * standing in for its user and never their approval, so it is held to the
- * MCP rule (and any config it sends waits too). Entering secrets through the form leaves the approval as it is. The
+ * config — unless it came with a delegated credential (an OAuth token or a
+ * scoped access key), which stands in for its user and is never their
+ * approval, so it is held to the MCP rule (and any config it sends waits
+ * too). Entering secrets through the form leaves the approval as it is. The
  * runner refuses a service that waits (runs.ts, `prepareRun`), so a run and a
  * schedule both do.
  *
@@ -97,7 +98,7 @@ import {
 import { createEgress } from "./drivers/egress.js";
 import { PARAM_NAME, type DriverRegistry } from "./drivers/registry.js";
 import type { BundleReader, BundleWriter, DriverDefinition, DriverReads } from "./drivers/types.js";
-import { onScopedKey } from "./authScope.js";
+import { onDelegatedCredential } from "./authScope.js";
 import { forbidden, invalid, notFound, tooLarge, YapError } from "./errors.js";
 import { logged, runWithOrigin, transact } from "./events.js";
 import { parseFileRef } from "./fileRefs.js";
@@ -160,7 +161,8 @@ export interface ServiceInfo {
   driver: string;
   actions: ServiceActionInfo[];
   /** False while the service waits for a person's approval: it was written or
-   *  changed over MCP, and it does not run until approved (serviceApprovals.ts). */
+   *  changed over MCP, or over REST with an OAuth token or a scoped key, and it
+   *  does not run until approved (serviceApprovals.ts). */
   approved: boolean;
 }
 
@@ -183,7 +185,7 @@ export interface ServiceAuthorInfo extends ServiceInfo {
   secretsSet: string[] | null;
   /** When a person last approved the service as it stands; null while it waits. */
   approvedAt: string | null;
-  /** The user id of who approved it (a REST author, or the approve page's login). */
+  /** The user id of who approved it (a REST author with a full key, or the approve page's login). */
   approvedBy: string | null;
 }
 
@@ -873,9 +875,9 @@ export async function createService(
   const id = newId();
   const description = input.description ?? "";
   // Written over REST, the author sent the whole config and is the approval.
-  // Written over MCP, or with a scoped key, it waits for a person
-  // (serviceApprovals.ts).
-  const approves = authoring === "rest" && !onScopedKey();
+  // Written over MCP, or with an OAuth token or a scoped key, it waits for a
+  // person (serviceApprovals.ts).
+  const approves = authoring === "rest" && !onDelegatedCredential();
   const approvedAt = approves ? now : null;
   const approvedBy = approves ? userId : null;
   await logged(
@@ -1030,18 +1032,18 @@ export async function updateService(
   // which secrets are set) puts it back to waiting for a person; renaming it,
   // or sending back what is already stored, does not. Over REST, a write
   // that sends the config is the author's own approval, as a REST create is.
-  // A scoped key is never the person: over REST it is held to the MCP rule,
-  // and any config it sends puts the service back to waiting too (it may
-  // replace a secret's value, which the comparison cannot see).
-  const scopedKey = onScopedKey();
+  // An OAuth token or a scoped key is never the person: over REST it is held
+  // to the MCP rule, and any config it sends puts the service back to waiting
+  // too (it may replace a secret's value, which the comparison cannot see).
+  const delegated = onDelegatedCredential();
   let approval: { approvedAt: string | null; approvedBy: string | null } | undefined;
-  if ((authoring === "mcp" || scopedKey) && def) {
+  if ((authoring === "mcp" || delegated) && def) {
     const before = approvalShape(def, { params: JSON.parse(row.params), pins: JSON.parse(row.pins), actions: row.actions }, row, env.config.masterKey);
     const after = approvalShape(def, { params, pins, actions }, columns ?? row, env.config.masterKey);
     if (before !== after) approval = { approvedAt: null, approvedBy: null };
   }
   if (authoring === "rest" && patch.config !== undefined) {
-    approval = scopedKey ? { approvedAt: null, approvedBy: null } : { approvedAt: nowIso(), approvedBy: userId };
+    approval = delegated ? { approvedAt: null, approvedBy: null } : { approvedAt: nowIso(), approvedBy: userId };
   }
 
   const { services, secretRequests, serviceApprovals } = db.tables;
@@ -1080,12 +1082,12 @@ export async function updateService(
         ...(approval ?? {}),
         updatedAt: nowIso(),
       })
-      // Over MCP, and for a scoped key, the approval decision above was made
-      // against the row as read, so the write lands only on that row: a write
-      // in between (another update, an approval) fails this one rather than
+      // Over MCP, and for a delegated credential, the approval decision above
+      // was made against the row as read, so the write lands only on that row: a write
+      // in between (another update, a secret entered) fails this one rather than
       // letting it keep an approval given to something else.
       .where(
-        authoring === "mcp" || scopedKey
+        authoring === "mcp" || delegated
           ? and(eq(services.id, serviceId), eq(services.updatedAt, row.updatedAt), eq(services.configEncrypted, row.configEncrypted))
           : eq(services.id, serviceId),
       )

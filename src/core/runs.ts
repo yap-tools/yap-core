@@ -322,7 +322,8 @@ function buildParams(
  * very same computation a run does at fire time.
  */
 /**
- * A service written over MCP stays off until a person approves it
+ * A service written over MCP, or over REST with an OAuth token or a scoped
+ * key, stays off until a person approves it
  * (serviceApprovals.ts). Checked here, the one gate every run and every
  * schedule goes through, before anything else about the call: an agent that
  * wrote the service learns it must ask for approval, not that its params are off.
@@ -331,7 +332,7 @@ function requireApproved(service: ServiceRow): void {
   if (service.approvedAt) return;
   throw new YapError(
     "forbidden",
-    `service "${service.name}" is waiting for approval: it was written or changed over MCP, and it does not run ` +
+    `service "${service.name}" is waiting for approval: it was written or changed by an agent or an app, and it does not run ` +
       "until a person who holds edit_services on this bundle approves it (approval_request gives them the page)",
   );
 }

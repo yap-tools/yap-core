@@ -141,8 +141,10 @@ items), static files, and services.
   through secret_request, does not. ${
     keys
       ? `Services written over REST with a full
-  key count as approved; with a scoped key they wait like yours do.`
-      : "Services written over REST count as approved."
+  key count as approved; with an app's OAuth token or a scoped key they wait
+  like yours do.`
+      : `Services written over REST wait
+  like yours do.`
   } Enter the secrets first, then call approval_request and give the
   user its page (a service-approve widget, or origin_url): it shows where
   data goes, the actions, params, pins, settings and which secrets are set,

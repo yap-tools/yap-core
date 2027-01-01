@@ -1068,9 +1068,9 @@ where it needs them. A scoped key, at any role, cannot manage keys or
 connected apps. The pages where a person decides for themself (the OAuth
 consent screen, connected apps, a service's secret form and its approve page)
 refuse it, and a service it writes waits for a person even over REST, where a
-full key's write counts as its author's approval. So an agent holding a
-scoped `editor` or `manager` key can write a service but never approve it. Creating spaces needs a
-scoped `manager` key. Key listings show each key's `scope` (`null` for a full
+full key's write counts as its author's approval (an OAuth token's write waits
+the same way). So an agent holding a scoped `editor` or `manager` key can write
+a service but never approve it. Creating spaces needs a scoped `manager` key. Key listings show each key's `scope` (`null` for a full
 key), and `whoami` reports the calling key's as `keyScope`. A schedule made
 with a scoped key runs as its owner and outlives the key; revoking the key
 does not stop it.
@@ -1271,9 +1271,11 @@ be the instance's externally reachable origin (https except on loopback).
   provider) and hold
   `edit_services`; the link alone, an OAuth token, a scoped key and the
   sysadmin key are not enough. Services written over REST with a full key,
-  and every service from before, count as approved, and listings show `approved`. Entering a secret
-  through the form keeps the approval. Details, and the known limit for an
-  agent that holds a raw access key, in
+  and every service from before, count as approved; a REST create
+  or change with an OAuth token or a scoped key waits as it would over MCP
+  (a rename does not), and with key login off every REST write is such a write.
+  Listings show `approved`. Entering a secret through the form keeps the approval.
+  Details, and the known limit for an agent that holds a raw access key, in
   [docs/service-approval.md](docs/service-approval.md).
   A driver without a schema keeps its whole config as one encrypted blob
   that nobody reads back. Either way the full config is decrypted only in
@@ -1505,8 +1507,8 @@ be the instance's externally reachable origin (https except on loopback).
   `POST /v1/secret-requests/:id/submit` with its own signed token (saving
   needs the login, as approving does), and then shows "Saved" and nothing else; its origin page is
   `/w/secret-input?token=…`. The service approve page (`approval_request`'s
-  pointer, origin page `/w/service-approve?token=…`) shows a service written
-  over MCP for a person to approve or reject. Both read what they show from
+  pointer, origin page `/w/service-approve?token=…`) shows a service that
+  waits for a person to approve or reject. Both read what they show from
   the server (`POST …/view`) rather than from data a host passed through the
   model, and both send only to the instance their HTML was served by.
 

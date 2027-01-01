@@ -121,7 +121,7 @@ A run writes into its bundle with the service's authority, not the runner's: a d
 
 ## Approval
 
-A service written over MCP is off until a person approves it: `run_service` and schedules refuse it, and listings show `approved: false`. `update_service` that changes params, pins, actions, settings or which secrets are set turns it off again; renaming it, sending back what is stored, or entering a secret through the form does not. `approval_request` gives the person a page that shows the service as the server has it, where data goes first, and approves it once they log in with a full (unscoped) access key and hold `edit_services`. The full rules, and the known limit for an agent that holds a raw access key, are in [service-approval.md](service-approval.md).
+A service written over MCP is off until a person approves it: `run_service` and schedules refuse it, and listings show `approved: false`. `update_service` that changes params, pins, actions, settings or which secrets are set turns it off again; renaming it, sending back what is stored, or entering a secret through the form does not. A REST write with an OAuth token or a scoped access key is held to the same rule. `approval_request` gives the person a page that shows the service as the server has it, where data goes first, and approves it once they log in with a full (unscoped) access key and hold `edit_services`. The full rules, and the known limit for an agent that holds a raw access key, are in [service-approval.md](service-approval.md).
 
 ## A worked example
 

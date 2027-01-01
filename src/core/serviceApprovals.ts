@@ -1,9 +1,9 @@
 /**
- * Service approvals: a service written over MCP does not run until a person
- * approves it.
+ * Service approvals: a service written over MCP, or over REST with an OAuth
+ * token or a scoped key, does not run until a person approves it.
  *
  * A service can send data out of the instance, and an agent can be steered by
- * something it read. So over MCP the agent proposes and a person decides. The
+ * something it read. So the agent proposes and a person decides. The
  * state lives on the service row (`approved_at`, `approved_by`; services.ts
  * sets and clears it, runs.ts refuses a service without it). This module is
  * the person's side: a one-off approve page.
@@ -28,7 +28,7 @@
  *   vouching for the service as an author does.
  * - The decision is for the service as shown. The page carries a fingerprint
  *   of what it showed; approving checks it against the service now and lands
- *   only on the row it read, so a change in between (another MCP write, which
+ *   only on the row it read, so a change in between (another such write, which
  *   also closes open pages) fails it rather than approving what was not seen.
  *   A secret replaced through the form in between changes no fingerprint; one
  *   newly set or removed does (the page lists the set paths), and the person
@@ -49,7 +49,7 @@ import { transact } from "./events.js";
 import { SCOPED_KEY_LOGIN_REFUSED } from "./keys.js";
 import { loginOptions, type LoginOptions } from "./oidc.js";
 import { identifyPerson, loginRefusedMessage, type KeyLoginRefusalWords } from "./personLogin.js";
-import { isSplit, readParts, secretsSet, type ConfigObject } from "./serviceConfig.js";
+import { isSplit, readParts, secretsSet, splitsConfig, type ConfigObject } from "./serviceConfig.js";
 import {
   allowedActions,
   canonicalJson,
@@ -189,9 +189,18 @@ async function loadView(env: ServiceEnv, serviceId: string): Promise<Loaded> {
   const row = await getServiceRow(env.db, serviceId);
   const def = env.registry.has(row.driver) ? env.registry.get(row.driver) : undefined;
   if (!def) throw invalid(`service "${row.name}" needs the "${row.driver}" driver, which is not installed on this server`);
-  // A service that waits had its config written over MCP, which writes only
-  // split configs; a sealed one is a REST service, approved by its write.
-  if (!isSplit(row)) throw invalid(`service "${row.name}" keeps its config as one sealed secret and is approved by its REST author`);
+  // Nobody can be shown a sealed config, so the page cannot approve one. Such
+  // a service waits after a REST write with an OAuth token or a scoped key; a
+  // config write with a full key approves it. Any config write splits it when
+  // its driver has a schema, and then the page can show it.
+  if (!isSplit(row)) {
+    const way = env.config.keyLogin
+      ? "it is approved by sending its config over REST with a full access key"
+      : splitsConfig(def)
+        ? "send its whole config over REST again, then ask for approval"
+        : "it cannot be approved until its driver publishes a config schema";
+    throw invalid(`service "${row.name}" keeps its config as one sealed secret, which the approve page cannot show: ${way}`);
+  }
   const { settings, secrets } = readParts(row, env.config.masterKey);
   const params = JSON.parse(row.params) as ServiceParamSpec[];
   const pins = JSON.parse(row.pins) as ServicePins;

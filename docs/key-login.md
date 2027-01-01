@@ -35,6 +35,12 @@ On unless set to `false`. With it off:
   counts as made with a refused key: its tokens are refused and it cannot be
   refreshed or exchanged. Nothing is deleted, so switching key login back on
   brings those grants back.
+- **Services written over REST wait for approval.** Every REST write then comes
+  from an OAuth token, which never counts as the person's approval, so a
+  service created over REST, or changed there in its config, params, pins or
+  actions, is off until a person approves it on its approve page, logged in
+  through the provider
+  ([service-approval.md](service-approval.md#the-state)).
 - **The sysadmin key is unaffected.** It is not a user key: it keeps working
   on the sysadmin endpoints and stays refused over MCP, as always.
 - **Agent-facing text** (the `help` tool, tool and second-tier descriptions,
