@@ -196,6 +196,15 @@ export function isUniqueViolation(err: unknown, target: { index: string; column:
   return false;
 }
 
+/** Whether err is a foreign key refusing a write, in either dialect. */
+export function isForeignKeyViolation(err: unknown): boolean {
+  let e = err as { code?: unknown; cause?: unknown } | undefined;
+  for (let depth = 0; e && depth < 3; depth++, e = e.cause as typeof e) {
+    if (e.code === "23503" || e.code === "SQLITE_CONSTRAINT_FOREIGNKEY") return true;
+  }
+  return false;
+}
+
 export async function createDb(
   config: SqliteDbConfig | PgDbConfig,
   /** Where migrateTo keeps its work folder. The CLI and the server run from the instance directory. */

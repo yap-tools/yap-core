@@ -13,7 +13,7 @@ import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 import { connectApp } from "../helpers/oauth.js";
 
 const OPS = [
-  "open", "query_items", "get_items", "create_items", "update_items", "delete_items",
+  "open", "asset", "query_items", "get_items", "create_items", "update_items", "delete_items",
   "get_doc", "read_docs", "list_files", "show_file",
 ];
 const HTML = "<!doctype html><h1>Day sheet</h1>";
@@ -125,6 +125,7 @@ describeEachAdapter("artifact_data", (adapter) => {
           bundle: { name: "days" },
           item_types: loaded.item_types,
           role: loaded.role,
+          assets: [],
         },
       });
       expect(opened.result.item_types[0].properties.map((p: any) => p.name)).toEqual(["title", "status", "scan"]);

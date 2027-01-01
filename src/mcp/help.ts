@@ -50,15 +50,32 @@ items), static files, and services.
   as changing the schema does; reading takes any capability on the bundle. The
   html is therefore not secret: data belongs in items, never in the page.
   show_artifact opens one for the user, as a widget in the chat.
+- **Asset** — script, style, an image or a font a bundle publishes for its
+  artifacts' pages to share. It has a name and numbered revisions that never
+  change; an artifact pins the ones its page may load (assets on
+  create/update/patch_artifact) and moves to a later one only when told to.
+  Everyone who can open the bundle can read its assets. Publishing takes
+  edit_bundles. share_asset lets one revision be imported into other bundles, by
+  people who can already read files here; import_asset makes that copy, which
+  outlives the source and never updates itself. Ask the user before either.
+  sideload_asset publishes a file from an https URL: name one exact version and
+  its browser build (chart.js@4.4.0/dist/chart.umd.min.js), never latest, a range
+  or an unversioned URL. Script needs integrity, a digest of that exact file from
+  a trusted source other than the URL. A tarball's digest, or one computed from
+  the same download, does not authenticate it. With no trusted digest, stop
+  before publishing and ask the user for one or for a verified local file. Every
+  upgrade needs the same checks.
 - **Writing an artifact's page** — call help with {topic: "artifacts"} before
-  the first one: the whole guide, with two examples to start from. In short:
-  the page gets one object, yap. await yap.call(op, params) runs query_items,
-  get_items, create_items, update_items, delete_items, get_doc, read_docs,
-  list_files or show_file on the bundle, as the viewer, and rejects with an
-  error carrying code and message; await yap.file(id) gives a file as a Blob;
-  yap.context holds the item types, the viewer's capabilities (role) and the
-  theme. Script and style must be inline; there is no network, browser
-  storage, form submit, alert or confirm. At most ${ARTIFACT_LIMITS.atOnce} calls run at once and
+  you write or edit one: the whole guide, with two examples to start from. In
+  short: the page gets one object, yap. await yap.call(op, params) runs
+  query_items, get_items, create_items, update_items, delete_items, get_doc,
+  read_docs, list_files or show_file on the bundle, as the viewer, and rejects
+  with an error carrying code and message; img.src = await yap.dataURL(ref) shows an
+  image, by its file id or file:// reference; await yap.file(ref) gives any
+  other file as a Blob; await yap.script(name), yap.style(name) and
+  yap.assetURL(name) load the artifact's assets; yap.context holds the item types, the viewer's
+  capabilities (role) and the theme. Script and style must be inline or assets; there is
+  no network, browser storage, form submit, alert or confirm. At most ${ARTIFACT_LIMITS.atOnce} calls run at once and
   ${ARTIFACT_LIMITS.perMinute} start in a minute. Read data from items, never write it into the page;
   hide what role does not allow; set values with textContent, never innerHTML;
   use buttons with click handlers; save a date or text field from a button, not
@@ -112,7 +129,9 @@ items), static files, and services.
   secret is sent, such as an http url or a mail server, drops it, and the
   user enters it again). The driver's checks
   run as if the missing secrets were filled in; the rest run when they are
-  entered. A driver without a config schema is authored over REST only, and
+  entered. A driver without a config schema is authored over REST only:
+  on such a service (settings: null) update_service takes a new name or
+  description and nothing else, leaving its config and approval alone. And
   a driver that writes into the bundle also needs edit_items / edit_files.
 - **Approval** — a service you create over MCP is off until a person
   approves it, because a service can send data out and you may have been
@@ -163,7 +182,7 @@ items), static files, and services.
 - **Change log** — what changed, never the new values. list_events reads it
   after a cursor, wait_events waits for the next matching event instead of
   polling; both take a bundle (bundle_id) or, without bundle_id, the whole
-  space. An event names the kind (item, file, doc, artifact, item_type,
+  space. An event names the kind (item, file, doc, artifact, asset, item_type,
   service, schedule, run, bundle, space), the op, the entity id, the changed field
   names and, for a run, its new status; refetch the data with the normal
   tools. You only get events you could read there. Always pass the answer's
@@ -204,8 +223,8 @@ items), static files, and services.
 2. **load_space(space_id)** — the space's instructions and its bundles.
 3. **load_bundle(bundle_ids)** — required before calling into a bundle:
    returns docs (autoloaded ones in full — follow them; list and fetch the rest
-   with read_docs), the artifacts by name and description, item-type schemas,
-   files, and services.
+   with read_docs), the artifacts by name and description, their assets,
+   item-type schemas, files, and services.
 4. **get_tools(names?)** — expand the second-tier manifest when you need full
    tool descriptions or parameter specs before calling. Pass names to fetch
    only those full specs; omit names to return the manifest.
@@ -216,6 +235,7 @@ items), static files, and services.
    get_tools; load exposes only the manifest. Second-tier tools:
    items (query/get/create/update/delete), docs (get/read/create/update/patch/delete),
    artifacts (get/create/update/patch/delete — writes need edit_bundles),
+   assets (list/get/read/create/update/sideload/share/import/delete — writes need edit_bundles),
    files (list_files, show_file, upload_request, upload_complete, sideload_file — store
    a file straight from a URL, where the instance allows it — update_file to rename
    one, and delete_file),
@@ -259,10 +279,10 @@ Run the discovery chain silently — do not narrate loading steps.
 
 ${keys ? "Access keys identify you" : "Your connection identifies you"}; the role you were given on a
 space or a bundle decides what you may do. There are four:
-- reader: read_items, read_files, and the bundle's docs and artifacts
+- reader: read_items, read_files, and the bundle's docs, artifacts and assets
 - writer: reader, and edit_items, edit_files, run_services
 - editor: writer, and edit_docs, edit_services, edit_bundles (item types,
-  artifacts, the bundle's name), create_bundles
+  artifacts, assets, the bundle's name), create_bundles
 - manager: editor, and delete_bundles, manage_roles, manage_space
 
 A role on a space holds in every bundle where the person has nothing of their

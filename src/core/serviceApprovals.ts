@@ -192,8 +192,8 @@ async function loadView(env: ServiceEnv, serviceId: string): Promise<Loaded> {
   const row = await getServiceRow(env.db, serviceId);
   const def = env.registry.has(row.driver) ? env.registry.get(row.driver) : undefined;
   if (!def) throw invalid(`service "${row.name}" needs the "${row.driver}" driver, which is not installed on this server`);
-  // A service that waits was written over MCP, and MCP writes only split
-  // configs; a sealed one is a REST service, approved by its write.
+  // A service that waits had its config written over MCP, which writes only
+  // split configs; a sealed one is a REST service, approved by its write.
   if (!isSplit(row)) throw invalid(`service "${row.name}" keeps its config as one sealed secret and is approved by its REST author`);
   const { settings, secrets } = readParts(row, env.config.masterKey);
   const params = JSON.parse(row.params) as ServiceParamSpec[];

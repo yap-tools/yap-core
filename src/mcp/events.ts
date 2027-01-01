@@ -425,7 +425,7 @@ export function createMcpEvents(env: McpEventsEnv): EventsExtension {
   );
   register(
     "yap.change",
-    'Anything in the change log: items, files, docs, artifacts, item-types, services, schedules, runs, bundles and spaces. A service a person approved or rejected, or whose secrets were filled in, is an update of kind "service" with approved, approval_rejected or secrets in `fields`. You get the kinds you may read.',
+    'Anything in the change log: items, files, docs, artifacts, assets, item-types, services, schedules, runs, bundles and spaces. A service a person approved or rejected, or whose secrets were filled in, is an update of kind "service" with approved, approval_rejected or secrets in `fields`. You get the kinds you may read.',
     z.strictObject({
       ...targets,
       kinds: z.array(z.enum(EVENT_KINDS)).min(1).max(EVENT_KINDS.length).optional().describe("Only these kinds of thing."),

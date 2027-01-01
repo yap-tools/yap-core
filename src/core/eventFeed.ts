@@ -72,6 +72,7 @@ export const KIND_CAPABILITY: Record<Exclude<EventKind, "space">, string | null>
   run: "run_services",
   doc: null,
   artifact: null,
+  asset: null,
   item_type: null,
   service: null,
   schedule: null,

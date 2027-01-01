@@ -12,6 +12,7 @@ import { deleteBlobsAfterCommit, type BlobStore } from "../blob/index.js";
 import type { Db } from "../db/index.js";
 import type { YapLogger } from "../logger.js";
 import { requireAccountCapability } from "./accountCapabilities.js";
+import { assetStorageKeys } from "./assetBlobs.js";
 import { assertCanCreateSpaces } from "./authScope.js";
 import { effectiveCapabilities, hasAnyCapability, requireCapability, type SpaceRef } from "./capabilities.js";
 import { invalid, notFound } from "./errors.js";
@@ -230,6 +231,7 @@ export async function deleteSpace(
       .select({ storageKey: files.storageKey })
       .from(files)
       .where(eq(files.spaceId, spaceId));
+    const assetKeys = yield* assetStorageKeys(db, tx, bundleRows.map((b) => b.id));
     yield tx.delete(spaces).where(eq(spaces.id, spaceId));
     yield tx.delete(grants).where(and(eq(grants.resourceType, "space"), eq(grants.resourceId, spaceId)));
     if (bundleRows.length > 0) {
@@ -241,7 +243,7 @@ export async function deleteSpace(
       );
     }
     record({ kind: "space", op: "delete", entityId: spaceId, bundleId: null, spaceId });
-    return fileRows.map((r) => r.storageKey);
+    return [...fileRows.map((r) => r.storageKey), ...assetKeys];
   });
   signalGrantsChanged(db);
   await deleteBlobsAfterCommit(blob, storageKeys, logger);

@@ -8,7 +8,7 @@
  */
 import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 
-import type { BlobStore } from "../blob/index.js";
+import { deleteBlobsAfterCommit, type BlobStore } from "../blob/index.js";
 import { generateAccessKey, hashKey } from "../crypto.js";
 import { isUniqueViolation, type Db, type DbClient } from "../db/index.js";
 import {
@@ -17,6 +17,7 @@ import {
   serializeDeniedCapabilities,
   type AccountCapability,
 } from "./accountCapabilities.js";
+import { assetStorageKeys } from "./assetBlobs.js";
 import { currentKeyScope, type KeyScope } from "./authScope.js";
 import { invalid, notFound, YapError } from "./errors.js";
 import { signalGrantsChanged, transact } from "./events.js";
@@ -406,11 +407,12 @@ export async function deleteUser(db: Db, userId: string, blob: BlobStore): Promi
   // One transaction, logging one delete per space the user owned (nothing
   // under them, as for any space delete).
   await transact(db, function* (tx, record) {
+    storageKeys.push(...(yield* assetStorageKeys(db, tx, bundleIds)));
     yield tx.delete(users).where(eq(users.id, userId)); // cascades spaces, bundles, files, grantee grants
     const resourceIds = [...spaceIds, ...bundleIds];
     if (resourceIds.length > 0) yield tx.delete(grants).where(inArray(grants.resourceId, resourceIds));
     record(...spaceIds.map((id) => ({ kind: "space" as const, op: "delete" as const, entityId: id, bundleId: null, spaceId: id })));
   });
   signalGrantsChanged(db);
-  for (const key of storageKeys) await blob.delete(key);
+  await deleteBlobsAfterCommit(blob, storageKeys);
 }

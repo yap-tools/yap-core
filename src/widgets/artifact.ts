@@ -30,7 +30,7 @@ export const ARTIFACT_PAGE_CSP = [
   "webrtc 'block'",
 ].join("; ");
 
-/** What a page may ask for: calls running at once, and started in any 60 seconds. A file counts as a call. */
+/** What a page may ask for: calls running at once, and started in any 60 seconds. A file or an asset counts as a call. */
 export const ARTIFACT_LIMITS = { atOnce: 20, perMinute: 120 } as const;
 
 /** Runs in the frame. `boot` is {key, context}: the one-time key that proves the port is this document's. */
@@ -42,12 +42,15 @@ const FRAME_JS = String.raw`function (boot) {
     if (!w) return;
     delete waiting[e.data.id];
     if (!e.data.error) { w.resolve(e.data.result); return; }
-    var err = new Error(e.data.error.message);
-    err.name = "YapError";
-    err.code = e.data.error.code;
-    if (e.data.error.details !== undefined) err.details = e.data.error.details;
-    w.reject(err);
+    w.reject(yapError(e.data.error));
   };
+  function yapError(error) {
+    var err = new Error(error.message);
+    err.name = "YapError";
+    err.code = error.code;
+    if (error.details !== undefined) err.details = error.details;
+    return err;
+  }
   function ask(message) {
     return new Promise(function (resolve, reject) {
       message.id = nextId++;
@@ -55,13 +58,75 @@ const FRAME_JS = String.raw`function (boot) {
       waiting[message.id] = { resolve: resolve, reject: reject };
     });
   }
+  // The blob is made here, so a blob: address for it belongs to this page.
+  function file(ref) {
+    return ask({ kind: "file", file: String(ref) }).then(function (f) { return new Blob([f.bytes], { type: f.type }); });
+  }
+  // For images: not every host shows one from a blob: address.
+  function dataURL(ref) {
+    return file(ref).then(function (blob) {
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(reader.result); };
+        reader.onerror = reader.onabort = function () { reject(yapError({ code: "internal", message: "the file could not be read" })); };
+        reader.readAsDataURL(blob);
+      });
+    });
+  }
+  // The artifact's assets, by name. Each is fetched once; what came is kept, so
+  // a second call for a script waits for the first and never runs it again. A
+  // fetch that failed is forgotten, so it can be tried again.
+  var assets = new Map(), used = new Map(), running = false;
+  function asset(name) {
+    name = String(name);
+    if (!assets.has(name)) {
+      var got = ask({ kind: "asset", name: name });
+      assets.set(name, got);
+      got.catch(function () { assets.delete(name); });
+    }
+    return assets.get(name);
+  }
+  function once(name, wanted, use) {
+    return asset(name).then(function (a) {
+      if (!wanted.test(a.mimeType)) throw yapError({ code: "invalid_request", message: "asset " + a.name + " is " + a.mimeType + ": " + howTo(a.mimeType) });
+      if (!used.has(a.name)) used.set(a.name, new Promise(function (resolve) { resolve(use(a)); }));
+      return used.get(a.name);
+    });
+  }
+  function howTo(type) {
+    return "use yap." + (type === "text/javascript" ? "script" : type === "text/css" ? "style" : "assetURL");
+  }
+  function insert(tag, text) {
+    var el = document.createElement(tag);
+    el.textContent = text;
+    (document.head || document.documentElement).appendChild(el);
+  }
+  // An inline script runs as it is inserted, so an error in it, one of syntax
+  // too, is raised before insert returns.
+  function script(name) {
+    return once(name, /^text\/javascript$/, function (a) {
+      var failed = null;
+      function note(e) { failed = failed || String(e.message); }
+      addEventListener("error", note);
+      running = true;
+      try { insert("script", a.text); } finally { running = false; removeEventListener("error", note); }
+      if (failed) throw yapError({ code: "script_failed", message: "asset " + a.name + ": " + failed.replace(/^Uncaught /, "") });
+    });
+  }
+  function style(name) {
+    return once(name, /^text\/css$/, function (a) { insert("style", a.text); });
+  }
+  function assetURL(name) {
+    return once(name, /^(image|font)\//, function (a) { return "data:" + a.mimeType + ";base64," + a.base64; });
+  }
   Object.defineProperty(window, "yap", { value: Object.freeze({
     context: boot.context,
     call: function (op, params) { return ask({ kind: "call", op: op, params: params }); },
-    // The blob is made here, so a blob: address for it belongs to this page.
-    file: function (id) {
-      return ask({ kind: "file", file: String(id) }).then(function (f) { return new Blob([f.bytes], { type: f.type }); });
-    }
+    file: file,
+    dataURL: dataURL,
+    script: script,
+    style: style,
+    assetURL: assetURL
   }) });
 
   function report(message) {
@@ -71,7 +136,8 @@ const FRAME_JS = String.raw`function (boot) {
     if (/^Script error\.?$/.test(message)) message = "this browser does not say which. Errors in async functions are named.";
     port.postMessage({ kind: "error", message: message.replace(/^Uncaught (\(in promise\) )?/, "") });
   }
-  addEventListener("error", function (e) { report(String(e.message)); });
+  // While an asset runs, its error is yap.script's to tell.
+  addEventListener("error", function (e) { if (!running) report(String(e.message)); });
   addEventListener("unhandledrejection", function (e) {
     var r = e.reason;
     report(r && r.message ? (r.code ? r.code + ": " : "") + r.message : String(r));
@@ -206,7 +272,7 @@ ${String.raw`
       // alone proves nothing; the key was only ever in the first document.
       if (e.source !== frame.contentWindow || !e.data || e.data.yapFrame !== key || !e.ports[0]) return;
       window.removeEventListener("message", claim);
-      serve(e.ports[0], page.id, frame, error);
+      serve(e.ports[0], page, frame, error);
     });
     frame.srcdoc = HEAD + JSON.stringify(boot).replace(/</g, "\\u003c") + BOOT_END + page.html;
     root.replaceChildren(error, frame);
@@ -215,12 +281,13 @@ ${String.raw`
   }
 
   // Everything a page can ask for. The artifact id is ours, never the page's.
-  function serve(port, id, frame, error) {
-    var running = 0, started = [];
+  function serve(port, page, frame, error) {
+    var id = page.id, running = 0, started = [];
     function run(m) {
       if (m.kind === "file") return readFile(id, m.file);
+      if (m.kind === "asset") return readAsset(page, m.name);
       if (typeof m.op !== "string") throw failure("invalid_request", "op must be a string");
-      if (m.op === "open") throw failure("invalid_request", 'unknown op "open"');
+      if (m.op === "open" || m.op === "asset") throw failure("invalid_request", 'unknown op "' + m.op + '"');
       return artifactData(id, m.op, m.params);
     }
     function limited() {
@@ -236,7 +303,7 @@ ${String.raw`
       if (!m) return;
       if (m.kind === "height" && m.height > 0) { frame.style.height = Math.min(m.height, 10000) + "px"; fit(); return; }
       if (m.kind === "error") { error.textContent = "The page has an error: " + String(m.message).slice(0, 500); error.hidden = false; fit(); return; }
-      if (m.kind !== "call" && m.kind !== "file") return;
+      if (m.kind !== "call" && m.kind !== "file" && m.kind !== "asset") return;
       function refuse(err) {
         err = err || {};
         port.postMessage({ id: m.id, error: failure(String(err.code || "internal"), String(err.message || "the call failed"), err.details) });
@@ -249,6 +316,14 @@ ${String.raw`
         port.postMessage({ id: m.id, result: result }, m.kind === "file" ? [result.bytes] : []);
       }).catch(refuse).then(function () { running--; });
     };
+  }
+
+  // Only what the artifact was opened with, at that revision. The bytes come in
+  // the answer itself, checked by the server: nothing is fetched.
+  function readAsset(page, name) {
+    var pinned = (page.assets || []).filter(function (a) { return a.name === name; })[0];
+    if (!pinned) throw failure("not_found", 'the artifact has no asset "' + name + '": add it to the artifact\'s assets');
+    return artifactData(page.id, "asset", { name: pinned.name, revision: pinned.revision });
   }
 
   // The page has no network, so its files are fetched here. ref is a file's id

@@ -9,6 +9,7 @@ import { DEFAULT_RUN_WAIT_CAP_MS, type YapConfig } from "../config.js";
 import type { Db } from "../db/index.js";
 import type { YapLogger } from "../logger.js";
 import * as artifactsCore from "../core/artifacts.js";
+import * as assetsCore from "../core/assets.js";
 import * as bundlesCore from "../core/bundles.js";
 import * as bundleDocsCore from "../core/bundleDocs.js";
 import type { BundleDoc } from "../core/bundleDocs.js";
@@ -255,7 +256,7 @@ async function readFeed(env: CallEnv, params: Record<string, unknown>, waitMs: n
 const EVENTS_PARAMS = { after: {}, kinds: {}, entity: {}, limit: {} };
 
 const EVENTS_DOC =
-  "The change log: what changed, never the new values. An event is {id, at, spaceId, bundleId, kind, op, entityId, itemTypeId, fields, status, actorUserId, source}: kind is " + EVENT_KINDS.join("|") + ", op is create|update|delete|status, entityId says which one, fields (item/doc/artifact updates) names the properties that changed, status (runs) is the run's new status. A decision on an approval request is an update of the service, with fields approved or approval_rejected (a request was rejected: the service may still be approved, or have another page open). Refetch the data with the normal tools (get_items, get_doc, get_artifact, get_run…). Events are kept for YAP_EVENT_RETENTION_DAYS (7 by default). Call it on a bundle (bundle_id) for that bundle's events, or without bundle_id for every bundle of the space plus the space's own. You get only the events you could read through the normal tools (item events need read_items, file events read_files, run events run_services, the rest any capability on the bundle); a bundle you cannot read is a not_found. Params: after — the cursor, the `next` of your last answer (leave out to start from now: you get no events, just a `next`); kinds — array of kinds to keep (default all); entity — only events about this id; limit — events per answer, 1–" + MAX_EVENTS_PER_CALL + " (default " + DEFAULT_EVENT_LIMIT + "). Returns {events, next}: always pass `next` back as `after`, not the last event's id, as `next` can move past events you may not see. If `after` is older than the oldest event kept it returns {reset: true, oldest}: you missed events, so reload what you track with the normal tools and start again from `after: oldest - 1`.";
+  "The change log: what changed, never the new values. An event is {id, at, spaceId, bundleId, kind, op, entityId, itemTypeId, fields, status, actorUserId, source}: kind is " + EVENT_KINDS.join("|") + ", op is create|update|delete|status, entityId says which one, fields (item/doc/artifact/asset updates) names the properties that changed, status (runs) is the run's new status. A decision on an approval request is an update of the service, with fields approved or approval_rejected (a request was rejected: the service may still be approved, or have another page open). Refetch the data with the normal tools (get_items, get_doc, get_artifact, get_run…). Events are kept for YAP_EVENT_RETENTION_DAYS (7 by default). Call it on a bundle (bundle_id) for that bundle's events, or without bundle_id for every bundle of the space plus the space's own. You get only the events you could read through the normal tools (item events need read_items, file events read_files, run events run_services, the rest any capability on the bundle); a bundle you cannot read is a not_found. Params: after — the cursor, the `next` of your last answer (leave out to start from now: you get no events, just a `next`); kinds — array of kinds to keep (default all); entity — only events about this id; limit — events per answer, 1–" + MAX_EVENTS_PER_CALL + " (default " + DEFAULT_EVENT_LIMIT + "). Returns {events, next}: always pass `next` back as `after`, not the last event's id, as `next` can move past events you may not see. If `after` is older than the oldest event kept it returns {reset: true, oldest}: you missed events, so reload what you track with the normal tools and start again from `after: oldest - 1`.";
 
 /** How the ops behave, for the tools that patch one whole text. */
 const EDIT_OP_NOTES =
@@ -265,7 +266,18 @@ const EDIT_OP_NOTES =
 const ARTIFACT_DATA_RULE =
   "Data belongs in the bundle's items, never in the page: anyone who can read the bundle can read the html.";
 const ARTIFACT_PAGE_RULE =
-  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), gets a file as a Blob with await yap.file(id), and finds the item types, the viewer's role and the theme in yap.context. The guide, help {topic: \"artifacts\"}, has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
+  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), shows an image with img.src = await yap.dataURL(ref), gets any other file as a Blob with await yap.file(ref), loads the assets it was saved with through await yap.script(name), await yap.style(name) and await yap.assetURL(name), and finds the item types, the viewer's role and the theme in yap.context. The guide has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
+
+const ARTIFACT_ASSETS_PARAM =
+  'assets? (the bundle assets the page loads with yap.script, yap.style and yap.assetURL: the whole list, each a name or {name, revision}, revision a number or "latest"; ';
+
+/** What everyone who publishes an asset is told. */
+const ASSET_PUBLISH_RULE =
+  "Everyone who can open the bundle can read the bytes, also those who may not read its files, and script runs with the rights of whoever opens a page that loads it.";
+const ASSET_BYTES_PARAMS =
+  `exactly one of file (a finalized file of this bundle, by id or file:// reference: its bytes are copied, and later changes to the file do not reach the asset; needs read_files), content (text) or content_base64, and mime_type? (default: the file's type, else by the name's extension). At most 1 MB. Types: ${assetsCore.ASSET_TYPES.join(", ")}. Script must be a classic script with everything it needs inside, not a module.`;
+const ASSET_RETURNS = "Returns {id, name, revision, mimeType, size, sha256, shareable, imported, createdAt}.";
+const assetBytesParams = { file: {}, content: {}, content_base64: {}, mime_type: {} };
 
 export const secondTier: Record<string, SecondTierTool> = {
   query_items: {
@@ -404,7 +416,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   get_artifact: {
     description:
-      "Read a single artifact (a small HTML tool the bundle carries) by name or id. Returns id, name, description, html, createdAt, updatedAt. load_bundle lists the bundle's artifacts without their html. Params: id (the artifact's name or id).",
+      "Read a single artifact (a small HTML tool the bundle carries) by name or id. Returns id, name, description, html, createdAt, updatedAt and assets (what it has pinned: name, revision, mimeType). load_bundle lists the bundle's artifacts without their html. Params: id (the artifact's name or id).",
     capability: "(bundle read access)",
     params: idParam,
     handler: async (env, params) => ({
@@ -413,24 +425,25 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   create_artifact: {
     description:
-      `Create an artifact in the bundle: a small HTML tool that works on the bundle's own items, such as a day sheet, a board or a chart (read help {topic: "artifacts"} before you write one). Params: name (unique in the bundle), description (what it shows or does; agents choose an artifact by it), html (one self-contained page, at most 1 MB), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+      `Create an artifact in the bundle: a small HTML tool that works on the bundle's own items, such as a day sheet, a board or a chart (read help {topic: "artifacts"} before writing its html). Params: name (unique in the bundle), description (what it shows or does; agents choose an artifact by it), html (one self-contained page, at most 1 MB), ${ARTIFACT_ASSETS_PARAM}a name alone pins its newest revision), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
     capability: "edit_bundles",
-    params: { name: { required: true }, description: { required: true }, html: { required: true }, return: {} },
+    params: { name: { required: true }, description: { required: true }, html: { required: true }, assets: {}, return: {} },
     handler: async (env, params) => {
       const mode = parseReturnMode(params.return);
       const artifact = await artifactsCore.createArtifact(env.db, env.userId, env.bundleId, {
         name: params.name as string,
         description: params.description as string,
         html: params.html as string,
+        assets: params.assets ?? undefined,
       });
       return { result: mode === "full" ? artifact : artifactReceipt(artifact) };
     },
   },
   update_artifact: {
     description:
-      `Update an artifact. Params: id (the artifact's name or id), name?, description?, html? (replaces the whole page, at most 1 MB; patch_artifact changes parts of it), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+      `Update an artifact (read help {topic: "artifacts"} before writing its html). Params: id (the artifact's name or id), name?, description?, html? (replaces the whole page, at most 1 MB; patch_artifact changes parts of it), ${ARTIFACT_ASSETS_PARAM}a name alone keeps the revision the artifact has, or pins the newest if it is new here; left out, nothing changes; [] removes all), return?. ${ARTIFACT_PAGE_RULE} ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
     capability: "edit_bundles",
-    params: { ...idParam, name: {}, description: {}, html: {}, return: {} },
+    params: { ...idParam, name: {}, description: {}, html: {}, assets: {}, return: {} },
     handler: async (env, params) => {
       const mode = parseReturnMode(params.return);
       const artifact = await artifactsCore.updateArtifact(env.db, env.userId, env.bundleId, String(params.id), {
@@ -438,18 +451,19 @@ export const secondTier: Record<string, SecondTierTool> = {
         name: (params.name ?? undefined) as string | undefined,
         description: (params.description ?? undefined) as string | undefined,
         html: (params.html ?? undefined) as string | undefined,
+        assets: params.assets ?? undefined,
       });
       return { result: mode === "full" ? artifact : artifactReceipt(artifact) };
     },
   },
   patch_artifact: {
     description:
-      `Surgically edit an artifact's html with text ops, as patch_doc does for a doc. Params: id (the artifact's name or id), edits (array of ops, applied in order, all-or-nothing), return?. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "search_replace", search: "<h1>Today</h1>", replace: "<h1>This week</h1>"}]. ${EDIT_OP_NOTES} A patch that would leave the html over 1 MB is refused and changes nothing. ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
+      `Surgically edit an artifact's html with text ops, as patch_doc does for a doc (read help {topic: "artifacts"} before editing the html). Params: id (the artifact's name or id), edits (array of ops, applied in order, all-or-nothing), assets? (as in update_artifact; left out, the pinned revisions stay), return?. The ops: ${EDIT_OP_SHAPES}. ${EDIT_OP_RULES} Example: edits: [{op: "search_replace", search: "<h1>Today</h1>", replace: "<h1>This week</h1>"}]. ${EDIT_OP_NOTES} A patch that would leave the html over 1 MB is refused and changes nothing. ${ARTIFACT_DATA_RULE} ${ARTIFACT_RETURNS}`,
     capability: "edit_bundles",
-    params: { ...idParam, edits: { required: true }, return: {} },
+    params: { ...idParam, edits: { required: true }, assets: {}, return: {} },
     handler: async (env, params) => {
       const mode = parseReturnMode(params.return);
-      const artifact = await artifactsCore.patchArtifact(env.db, env.userId, env.bundleId, String(params.id), params.edits);
+      const artifact = await artifactsCore.patchArtifact(env.db, env.userId, env.bundleId, String(params.id), params.edits, params.assets ?? undefined);
       return { result: mode === "full" ? artifact : artifactReceipt(artifact) };
     },
   },
@@ -459,6 +473,96 @@ export const secondTier: Record<string, SecondTierTool> = {
     params: idParam,
     handler: async (env, params) => {
       await artifactsCore.deleteArtifact(env.db, env.userId, env.bundleId, String(params.id));
+      return { result: { deleted: true } };
+    },
+  },
+  list_assets: {
+    description:
+      "List the bundle's assets: script, style, images and fonts its artifacts' pages can share. Each with id, name, description, its newest revision, mimeType, size, and imported (copied from another bundle). load_bundle carries the same list. No params.",
+    capability: "(bundle read access)",
+    params: noParams,
+    handler: async (env) => ({ result: { data: await assetsCore.listAssets(env.db, env.userId, env.bundleId) } }),
+  },
+  get_asset: {
+    description:
+      "Read about an asset, without its bytes (read_asset gives those). Returns id, name, description, createdAt, updatedAt and revisions, newest first: {revision, mimeType, size, sha256, shareable, imported, createdAt, usedBy: the artifacts that pin it}. A revision copied from a bundle where you may read files also has source, with newerRevision when a later one there can be imported; without that access you see only imported: true. A sideloaded revision has sourceUrl, its address without the query, if you hold edit_bundles. Params: id (the asset's name or id).",
+    capability: "(bundle read access)",
+    params: idParam,
+    handler: async (env, params) => ({ result: await assetsCore.getAsset(env.db, env.userId, env.bundleId, String(params.id)) }),
+  },
+  read_asset: {
+    description:
+      "Read one revision's bytes, checked against their SHA-256: {name, revision, mimeType, size, sha256} with text (script and style) or base64 (images and fonts). It can be 1 MB, so read it only when you need what is inside. Params: id (the asset's name or id), revision? (default: the newest).",
+    capability: "(bundle read access)",
+    params: { ...idParam, revision: {} },
+    handler: async (env, params) => ({
+      result: await assetsCore.readAsset(env, env.userId, env.bundleId, String(params.id), params.revision),
+    }),
+  },
+  create_asset: {
+    description:
+      `Publish an asset: script, style, an image or a font that the bundle's artifacts can load by name (read help {topic: "artifacts"} for how). ${ASSET_PUBLISH_RULE} Params: name (unique in the bundle and fixed; lowercase letters, digits, ".", "_", "-", e.g. "chart.js"), description?, ${ASSET_BYTES_PARAMS} An existing name is refused: update_asset adds a revision. ${ASSET_RETURNS}`,
+    capability: "edit_bundles",
+    params: { name: { required: true }, description: {}, ...assetBytesParams },
+    handler: async (env, params) => ({
+      result: await assetsCore.createAsset(env, env.userId, env.bundleId, params as { name: unknown }),
+    }),
+  },
+  update_asset: {
+    description:
+      `Publish a new revision of an asset, or change its description. Earlier revisions stay as they are and artifacts keep the one they pinned: to move one, call update_artifact with assets: [{name, revision}, ...]. ${ASSET_PUBLISH_RULE} The new revision is not shareable. Params: id (the asset's name or id), description?, and for a new revision ${ASSET_BYTES_PARAMS} ${ASSET_RETURNS}`,
+    capability: "edit_bundles",
+    params: { ...idParam, description: {}, ...assetBytesParams },
+    handler: async (env, { id, ...patch }) => ({
+      result: await assetsCore.updateAsset(env, env.userId, env.bundleId, String(id), patch),
+    }),
+  },
+  sideload_asset: {
+    description:
+      `Download a file from a public https URL and publish it as an asset, in one call: a browser library, a style, an image or a font. The server fetches it and no file is made in the bundle; pages then load the copy and never the URL. ${ASSET_PUBLISH_RULE}
+Give the URL of one exact version and of the build made for browsers, one self-contained classic script, e.g. https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js. Never latest, a range (@4, ^4.4) or a URL without a version: what they answer with changes.
+Script must have integrity, a digest of that exact file, which is checked before anything is published. Take it from a source you trust other than the URL: the project's own release notes or documentation for that version, or the user. These do NOT authenticate the file: a digest of the package's tarball (npm's dist.integrity), or one you or a tool computed from this same download. If you have no such digest, stop: do not publish, and ask the user for a trusted digest or a verified local file (then create_asset with file). Do not go round this with sideload_file. Give integrity for other types too when you have it.
+To upgrade, do all of it again for the new exact version, with its own digest and upgrade: true; then move artifacts with update_artifact.
+Same limits as sideload_file (plain GET, private addresses refused, also after a redirect, time and types), and 1 MB. Params: url (https), name (the asset's name here, e.g. "chart.js"), integrity (required for script: "sha256-", "sha384-" or "sha512-" and base64, as in an HTML integrity attribute), mime_type? (default: the response's Content-Type, else by the name's extension), description?, upgrade? (true: add it as the next revision of the asset of that name; otherwise the name must be free). The new revision is not shareable. ${ASSET_RETURNS}`,
+    capability: "edit_bundles",
+    params: { url: { required: true }, name: { required: true }, integrity: {}, mime_type: {}, description: {}, upgrade: {} },
+    offered: (config) => config.sideloadEnabled,
+    handler: async (env, params) => ({
+      result: await assetsCore.sideloadAsset(env, env.userId, env.bundleId, params as Parameters<typeof assetsCore.sideloadAsset>[3]),
+    }),
+  },
+  share_asset: {
+    description:
+      `Allow one revision of an asset to be imported into other bundles, in this space or another, or stop allowing it. Only on the user's word: ask first, naming the asset and revision. It lets nobody new find or read the asset; it lets people who can already read files here copy this revision to a bundle whose audience they decide. Stopping prevents later imports and does not reach copies already made. It governs imports in Yap only: whoever can read the bytes can take them elsewhere. Params: id (the asset's name or id), revision, shareable (true or false). ${ASSET_RETURNS}`,
+    capability: "edit_bundles",
+    params: { ...idParam, revision: { required: true }, shareable: { required: true } },
+    handler: async (env, params) => ({
+      result: await assetsCore.shareAsset(env.db, env.userId, env.bundleId, String(params.id), params.revision, params.shareable),
+    }),
+  },
+  import_asset: {
+    description:
+      `Copy one revision of an asset from another bundle into this one (bundle_id is the destination). Before calling, tell the user who will be able to read the copy: everyone with access to the destination bundle, and that it stays there when the source is changed, unshared or deleted. You need edit_bundles here and read_files on the source bundle, and the revision must be shareable (share_asset, by someone with edit_bundles there); a source you cannot reach reads as not found. Script runs with the rights of whoever opens a page that loads it, so import only what the user trusts. The copy is not shareable, and nothing updates it by itself: to take a later revision, import that one with upgrade: true, then move artifacts to it with update_artifact. Params: source_bundle_id, source_asset (its name or id there), source_revision (a number), name (the asset's name here), description?, upgrade? (true: add it as the next revision of the asset of that name here; otherwise the name must be free). ${ASSET_RETURNS}`,
+    capability: "edit_bundles",
+    params: {
+      source_bundle_id: { required: true },
+      source_asset: { required: true },
+      source_revision: { required: true },
+      name: { required: true },
+      description: {},
+      upgrade: {},
+    },
+    handler: async (env, params) => ({
+      result: await assetsCore.importAsset(env, env.userId, env.bundleId, params as Parameters<typeof assetsCore.importAsset>[3]),
+    }),
+  },
+  delete_asset: {
+    description:
+      "Delete an asset with all its revisions, or only one of them. Refused with conflict while an artifact pins what would go; details.artifacts names them. Copies imported into other bundles stay. Params: id (the asset's name or id), revision? (only that one).",
+    capability: "edit_bundles",
+    params: { ...idParam, revision: {} },
+    handler: async (env, params) => {
+      await assetsCore.deleteAsset(env, env.userId, env.bundleId, String(params.id), params.revision);
       return { result: { deleted: true } };
     },
   },
@@ -706,7 +810,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   // that need a secret wait until it is entered (see services.ts).
   get_service: {
     description:
-      "Read one service in full: id, name, description, driver, actions, approved (false while it waits for a person: see approval_request), plus — for a caller holding edit_services on the bundle — the record's params, pins, settings (the config without its secrets) and secretsSet (which secret paths hold a value; never a value), approvedAt and approvedBy. Anyone else gets the listing view load_bundle shows. settings and secretsSet are null when the service keeps its config as one sealed secret (a driver without a config schema), which can only be changed over REST. Read a service with this before update_service. Params: id (the service's name or id).",
+      "Read one service in full: id, name, description, driver, actions, approved (false while it waits for a person: see approval_request), plus — for a caller holding edit_services on the bundle — the record's params, pins, settings (the config without its secrets) and secretsSet (which secret paths hold a value; never a value), approvedAt and approvedBy. Anyone else gets the listing view load_bundle shows. settings and secretsSet are null when the service keeps its config as one sealed secret (a driver without a config schema): that config, params, pins and actions can only be changed over REST, its name and description with update_service too. Read a service with this before update_service. Params: id (the service's name or id).",
     capability: "(bundle read access)",
     params: idParam,
     handler: async (env, params) => ({
@@ -747,7 +851,7 @@ export const secondTier: Record<string, SecondTierTool> = {
   },
   update_service: {
     description:
-      "Change a service. Params: id (name or id), and any of name, description, params (replaces the specs), pins (replaces the set; null clears it), actions (replaces the allowlist; null = every action), settings. settings replaces the stored settings whole, so send what get_service returned, edited: a secret is kept as long as the object holding it is still in the settings, and dropping that object drops its secrets; null at a secret path removes that secret. Changing a setting a secret is bound to (where it is sent: an http url, a mail server — see boundTo in list_drivers) drops that secret too, and the user enters it again through secret_request. A secret value is refused, as on create_service: change a secret with secret_request. A service whose config is one sealed secret cannot be changed over MCP. A change to params, pins, actions or settings that makes the service differ from what is stored turns it off until a person approves it again (approval_request); name and description do not. Returns the service as get_service shows it.",
+      "Change a service. Params: id (name or id), and any of name, description, params (replaces the specs), pins (replaces the set; null clears it), actions (replaces the allowlist; null = every action), settings. settings replaces the stored settings whole, so send what get_service returned, edited: a secret is kept as long as the object holding it is still in the settings, and dropping that object drops its secrets; null at a secret path removes that secret. Changing a setting a secret is bound to (where it is sent: an http url, a mail server — see boundTo in list_drivers) drops that secret too, and the user enters it again through secret_request. A secret value is refused, as on create_service: change a secret with secret_request. A service whose config is one sealed secret (get_service shows settings: null) takes a new name, description or both here, which leaves its config, secrets and approval as they are; send nothing else in that call, since any other field, even null or unchanged, refuses the whole call. The rest of such a service is changed over REST. A change to params, pins, actions or settings that makes the service differ from what is stored turns it off until a person approves it again (approval_request); name and description do not. Returns the service as get_service shows it.",
     capability: "edit_services",
     params: { id: { required: true }, name: {}, description: {}, params: {}, pins: {}, actions: {}, settings: {} },
     handler: async (env, params) => {

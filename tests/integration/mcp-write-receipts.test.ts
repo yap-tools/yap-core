@@ -134,7 +134,7 @@ describeEachAdapter("MCP write receipts", (adapter) => {
 
     it("return: \"full\" returns the stored artifact", async () => {
       const created = await one("create_artifact", { name: "full", description: "d", html: "a", return: "full" });
-      expect(created.result).toEqual({ id: expect.any(String), name: "full", description: "d", html: "a", createdAt: ISO, updatedAt: ISO });
+      expect(created.result).toEqual({ id: expect.any(String), name: "full", description: "d", html: "a", assets: [], createdAt: ISO, updatedAt: ISO });
       const id = created.result.id;
       expect((await one("update_artifact", { id, description: "e", return: "full" })).result).toMatchObject({ id, description: "e", html: "a" });
       const patched = await one("patch_artifact", { id, edits: [{ op: "append", content: "b" }], return: "full" });

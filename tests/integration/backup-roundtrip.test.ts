@@ -72,7 +72,25 @@ const ARTIFACT_ROW = {
   updated_at: "x",
 };
 
-/** users + space + bundle + doc + artifact + one finalized file row (blob bytes "hello" at k/f1)
+const ASSET_ROW = { id: "as1", bundle_id: "b1", name: "chart.js", description: "", last_revision: 2, created_at: "x", updated_at: "x" };
+const ASSET_REVISION_ROW = {
+  id: "ar2",
+  asset_id: "as1",
+  revision: 2,
+  mime_type: "text/javascript",
+  size: 4,
+  sha256: "0".repeat(64),
+  storage_key: "k/assets/ar2",
+  shareable: 1,
+  source_bundle_id: "gone",
+  source_asset_id: "gone-too",
+  source_revision: 7,
+  source_url: "https://cdn.example/chart.js",
+  created_at: "x",
+};
+const ASSET_PIN_ROW = { id: "ap1", artifact_id: "a1", name: "chart.js", revision_id: "ar2" };
+
+/** users + space + bundle + doc + artifact with a pinned asset revision (blob bytes "1+1;") + one finalized file row (blob bytes "hello" at k/f1)
  *  + a service with a schedule and the run it started. */
 async function seed(db: Db, blobRoot: string): Promise<void> {
   const blob = await createBlobStore(blobConfig(blobRoot));
@@ -97,6 +115,10 @@ async function seed(db: Db, blobRoot: string): Promise<void> {
     { id: "d1", bundle_id: "b1", name: "instructions", content: "Follow these.", autoload: 1, created_at: "x", updated_at: "x" },
   ]);
   await db.insertRows("artifacts", [ARTIFACT_ROW]);
+  await db.insertRows("artifact_assets", [ASSET_ROW]);
+  await db.insertRows("artifact_asset_revisions", [ASSET_REVISION_ROW]);
+  await db.insertRows("artifact_asset_pins", [ASSET_PIN_ROW]);
+  await blob.put("k/assets/ar2", new TextEncoder().encode("1+1;"));
   await db.insertRows("files", [
     {
       id: "f1",
@@ -161,7 +183,7 @@ describeEachAdapter("backup export", (adapter: Adapter) => {
 
     expect(manifest.tables.users).toBe(1);
     expect(manifest.tables.files).toBe(1);
-    expect(manifest.blobs).toEqual({ count: 1, bytes: 5 });
+    expect(manifest.blobs).toEqual({ count: 2, bytes: 9 });
     expect(manifest.db.migrationIndex).toBe(db.journalLength() - 1);
     expect(manifest.db.dialect).toBe(adapter.dialect);
     expect(manifest.warnings).toEqual([]);
@@ -199,7 +221,7 @@ describeEachAdapter("backup export", (adapter: Adapter) => {
       outPath: join(work, "o.tar.gz"),
     });
     expect(manifest.warnings).toHaveLength(1);
-    expect(manifest.blobs.count).toBe(1);
+    expect(manifest.blobs.count).toBe(2);
     await db.close();
   });
 
@@ -238,6 +260,10 @@ describeEachAdapter("backup import", (adapter: Adapter) => {
       { id: "d1", bundle_id: "b1", name: "instructions", content: "Follow these.", autoload: 1, created_at: "x", updated_at: "x" },
     ]);
     expect(await db2.snapshotRead(async (read) => read("artifacts"))).toEqual([ARTIFACT_ROW]);
+    expect(await db2.snapshotRead(async (read) => read("artifact_assets"))).toEqual([ASSET_ROW]);
+    expect(await db2.snapshotRead(async (read) => read("artifact_asset_revisions"))).toEqual([ASSET_REVISION_ROW]);
+    expect(await db2.snapshotRead(async (read) => read("artifact_asset_pins"))).toEqual([ASSET_PIN_ROW]);
+    expect(await blob2.stat("k/assets/ar2")).toMatchObject({ size: 4 });
     expect(await blob2.stat("k/f1")).toMatchObject({ size: 5 });
     expect(await db2.snapshotRead(async (read) => read("schedules"))).toEqual([SCHEDULE_ROW]);
     const runs = await db2.snapshotRead(async (read) => read("runs"));

@@ -1,11 +1,12 @@
 /**
  * What an artifact's page may do: a fixed list of ops on the artifact's own
- * bundle. Each op but `open` is the second-tier tool of the same name, run with
+ * bundle. Each op but `open` and `asset` is the second-tier tool of the same name, run with
  * the bundle taken from the artifact, so params, results and errors are that
- * tool's. The core checks the caller's role and scope as on any call; the
+ * tool's. `asset` gives only what the artifact has pinned. The core checks the caller's role and scope as on any call; the
  * artifact adds no rights and carries none.
  */
-import { artifactHtmlUnchecked, openArtifact } from "../core/artifacts.js";
+import { artifactPageUnchecked, openArtifact } from "../core/artifacts.js";
+import { pinnedAssetContent } from "../core/assets.js";
 import { YapError } from "../core/errors.js";
 import { showBundleFile } from "../core/files.js";
 import { listItemTypesUnchecked } from "../core/itemTypes.js";
@@ -25,7 +26,10 @@ const DATA_OPS = [
   "show_file",
 ];
 
-export const ARTIFACT_OPS = ["open", ...DATA_OPS];
+/** Ops for the widget around the page, which refuses them to the page itself. */
+export const WIDGET_OPS = ["open", "asset"];
+
+export const ARTIFACT_OPS = [...WIDGET_OPS, ...DATA_OPS];
 
 export interface ArtifactDataInput {
   artifact_id: string;
@@ -54,14 +58,19 @@ export async function runArtifactOp(
           id: artifact.id,
           name: artifact.name,
           description: artifact.description,
-          html: await artifactHtmlUnchecked(env.db, artifact.id),
           bundle: { name: bundle.name },
           item_types: (await listItemTypesUnchecked(env.db, bundle.id)).map(itemTypeSummary),
           role,
+          ...(await artifactPageUnchecked(env.db, artifact.id)),
         },
       };
     }
-    const { bundle } = await openArtifact(env.db, env.userId, artifact_id);
+    const { artifact, bundle } = await openArtifact(env.db, env.userId, artifact_id);
+    if (op === "asset") {
+      const required = { required: true };
+      validateParams(op, { params: { name: required, revision: required } }, params);
+      return { result: await pinnedAssetContent(env, artifact.id, params.name, params.revision) };
+    }
     const tool = secondTier[op]!;
     validateParams(op, tool, params);
     // The one op whose tool looks past the bundle it is called on.
