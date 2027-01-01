@@ -279,6 +279,48 @@ export interface EventFilter {
   kinds?: EventKind[];
   /** Events about this one entity (an item, a run, a doc: its id). */
   entityId?: string;
+  /** Item events of these item-types. */
+  itemTypeIds?: string[];
+  ops?: EventOp[];
+  /** Run events with one of these statuses. */
+  statuses?: string[];
+  /** Leaves out what this user did. An event without an actor stays in. */
+  notActorUserId?: string;
+}
+
+/**
+ * Whether an event passes the filter: the same answer in memory, for the live
+ * feed, as `filterConditions` gives in SQL.
+ */
+export function matchesFilter(event: ChangeEvent, filter: EventFilter): boolean {
+  const { spaceIds, bundleIds, kinds, entityId, itemTypeIds, ops, statuses, notActorUserId } = filter;
+  if (entityId !== undefined && event.entityId !== entityId) return false;
+  if (kinds && !kinds.includes(event.kind)) return false;
+  if (itemTypeIds && (event.itemTypeId === null || !itemTypeIds.includes(event.itemTypeId))) return false;
+  if (ops && !ops.includes(event.op)) return false;
+  if (statuses && (event.status === null || !statuses.includes(event.status))) return false;
+  if (notActorUserId !== undefined && event.actorUserId === notActorUserId) return false;
+  if (!spaceIds && !bundleIds) return true;
+  if (spaceIds?.includes(event.spaceId)) return true;
+  return event.bundleId !== null && (bundleIds?.includes(event.bundleId) ?? false);
+}
+
+/** The filter as SQL conditions, `matchesFilter`'s twin. An empty list matches nothing. */
+function filterConditions(events: Db["tables"]["events"], filter: EventFilter): SQL[] {
+  const { spaceIds, bundleIds, kinds, entityId, itemTypeIds, ops, statuses, notActorUserId } = filter;
+  const conditions: SQL[] = [];
+  if (entityId !== undefined) conditions.push(sql`${events.entityId} = ${entityId}`);
+  if (spaceIds || bundleIds) {
+    conditions.push(or(inArray(events.spaceId, spaceIds ?? []), inArray(events.bundleId, bundleIds ?? []))!);
+  }
+  if (kinds) conditions.push(inArray(events.kind, kinds));
+  if (itemTypeIds) conditions.push(inArray(events.itemTypeId, itemTypeIds));
+  if (ops) conditions.push(inArray(events.op, ops));
+  if (statuses) conditions.push(inArray(events.status, statuses));
+  if (notActorUserId !== undefined) {
+    conditions.push(sql`(${events.actorUserId} IS NULL OR ${events.actorUserId} <> ${notActorUserId})`);
+  }
+  return conditions;
 }
 
 export const DEFAULT_EVENT_LIMIT = 100;
@@ -297,20 +339,7 @@ export async function readEvents(
   const { events } = db.tables;
   const after = Math.max(0, Math.floor(opts.after ?? 0));
   const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? DEFAULT_EVENT_LIMIT)), MAX_EVENT_LIMIT);
-  const conditions: SQL[] = [sql`${events.id} > ${after}`];
-  const { spaceIds, bundleIds, kinds, entityId } = opts.filter ?? {};
-  if (entityId !== undefined) conditions.push(sql`${events.entityId} = ${entityId}`);
-  if (spaceIds || bundleIds) {
-    const scopes: SQL[] = [];
-    if (spaceIds && spaceIds.length > 0) scopes.push(inArray(events.spaceId, spaceIds));
-    if (bundleIds && bundleIds.length > 0) scopes.push(inArray(events.bundleId, bundleIds));
-    if (scopes.length === 0) return [];
-    conditions.push(or(...scopes)!);
-  }
-  if (kinds) {
-    if (kinds.length === 0) return [];
-    conditions.push(inArray(events.kind, kinds));
-  }
+  const conditions: SQL[] = [sql`${events.id} > ${after}`, ...filterConditions(events, opts.filter ?? {})];
   // On Postgres each row also says whether its writer is past the horizon:
   // older than the oldest transaction still running. The page stops at the
   // first row that is not, since a transaction still running may yet commit
@@ -369,6 +398,13 @@ export async function oldestEventId(db: Db): Promise<number | null> {
   const rows = await db.client.select({ id: min(events.id) }).from(events);
   const id = rows[0]?.id;
   return id === null || id === undefined ? null : Number(id);
+}
+
+/** The newest committed id, settled or not (compare `headEventId`), or 0 when the log is empty. No cursor can be above it. */
+export async function newestEventId(db: Db): Promise<number> {
+  const { events } = db.tables;
+  const [row] = await db.client.select({ id: max(events.id) }).from(events);
+  return Number(row?.id ?? 0);
 }
 
 // ---- Retention --------------------------------------------------------------

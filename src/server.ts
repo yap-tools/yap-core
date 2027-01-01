@@ -1,20 +1,20 @@
 /**
- * Single-process server: the MCP surface and the REST API served by one
- * fastmcp instance (REST rides on fastmcp's internal Hono app). Both surfaces
- * are thin transports over the core domain library — no logic lives here.
+ * Single-process server: one Hono app carries the MCP surface (/mcp), the REST
+ * API, the OAuth pages and /health. The surfaces are thin transports over the
+ * core domain library — no logic lives here.
  *
- * fastmcp binds a loopback port; a CORS-correct edge proxy (rest/edge.ts) takes
- * the public port and forwards to it. See edge.ts for why fastmcp can't front
- * browser traffic directly (its transport mishandles CORS preflights).
+ * The app listens on a loopback port; an edge proxy (rest/edge.ts) takes the
+ * public port, answers CORS, and forwards to it.
  */
 import type { Server as HttpServer } from "node:http";
 
-import { FastMCP } from "fastmcp";
+import { createAdaptorServer } from "@hono/node-server";
+import { Hono } from "hono";
 
 import type { BlobStore } from "./blob/index.js";
 import type { YapConfig } from "./config.js";
 import type { ScopedAuth } from "./core/authScope.js";
-import { bearerToken, resolveCredential, scopeOf } from "./core/credential.js";
+import { bearerToken, credentialStanding, resolveCredential, scopeOf } from "./core/credential.js";
 import { createHttpDriver } from "./core/drivers/http.js";
 import { createMailDriver } from "./core/drivers/mail/index.js";
 import { DriverRegistry } from "./core/drivers/registry.js";
@@ -23,23 +23,27 @@ import { createScheduler, type Scheduler } from "./core/scheduler.js";
 import type { Db } from "./db/index.js";
 import { displayVersion, ownBuildInfo, type BuildInfo } from "./instance/version.js";
 import { createLogger, type YapLogger } from "./logger.js";
+import { INTERNAL_ERROR_MESSAGE } from "./mcp/call.js";
+import { createMcpEvents } from "./mcp/events.js";
+import { createMcpSurface, type McpCaller, type McpSurface } from "./mcp/surface.js";
 import { registerMcpTools } from "./mcp/tools.js";
 import { createEdgeServer } from "./rest/edge.js";
 import { registerOAuthRoutes } from "./rest/oauth.js";
 import { startOnLoopbackPort } from "./rest/ports.js";
 import { registerRestRoutes } from "./rest/routes.js";
 
-/** MCP session auth payload: identity (plus, for an OAuth token or a scoped
+/** Who an MCP request comes from: identity (plus, for an OAuth token or a scoped
  * key, the scope that narrows it) — permissions always come from grants. */
-export interface SessionAuth extends Record<string, unknown> {
+export interface SessionAuth {
   userId: string;
-  /** Present on sessions opened with a token or a scoped key; tools run
-   * inside it. */
+  /** Present for a token or a scoped key; tools run inside it. */
   scopedAuth?: ScopedAuth;
 }
 
 export interface YapServer {
-  mcp: FastMCP<SessionAuth>;
+  /** The HTTP app every surface hangs its routes on. */
+  app: Hono;
+  mcp: McpSurface;
   config: YapConfig;
   db: Db;
   blob: BlobStore;
@@ -52,7 +56,7 @@ export interface YapServer {
   scheduler: Scheduler;
   /** The running server's build, as both surfaces report it. */
   build: BuildInfo;
-  /** The live event feed's shared reader (GET /v1/events). */
+  /** The live event feed's shared reader (GET /v1/events, and MCP Events). */
   events: EventHub;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -65,38 +69,33 @@ export interface YapServer {
  * compliant MCP client discover the authorize flow with no manual config.
  * The sysadmin key never authenticates MCP. Where key login is switched off
  * (core/keyLogin.ts) an access key, ?key= included, gets a 401 that says to
- * connect through the provider. The transport runs this on every request, not
- * only when a session opens, so a key refused or a grant deleted meanwhile
- * stops an open session on its next request.
+ * connect through the provider. It runs on every request, so a key refused or a
+ * grant deleted meanwhile stops a connected client on its next request.
+ *
+ * Resolves to the caller, or to the 401 to answer with.
  */
-async function authenticateMcp(
-  request: { headers: Record<string, string | string[] | undefined>; url?: string },
-  db: Db,
-  config: YapConfig,
-): Promise<SessionAuth> {
-  const deny = (message: string): never => {
-    throw new Response(JSON.stringify({ error: { code: "unauthorized", message } }), {
+async function authenticateMcp(request: Request, db: Db, config: YapConfig): Promise<McpCaller | Response> {
+  const deny = (message: string): Response =>
+    new Response(JSON.stringify({ error: { code: "unauthorized", message } }), {
       status: 401,
       headers: {
         "content-type": "application/json",
         "www-authenticate": `Bearer resource_metadata="${config.baseUrl}/.well-known/oauth-protected-resource/mcp"`,
       },
     });
-  };
 
-  const header = request.headers["authorization"];
-  let key = bearerToken(Array.isArray(header) ? header[0] : header);
-  if (!key && request.url) {
-    const url = new URL(request.url, "http://internal");
-    key = url.searchParams.get("key");
-  }
+  const key = bearerToken(request.headers.get("authorization")) ?? new URL(request.url).searchParams.get("key");
 
   const auth = await resolveCredential(db, config, key);
   switch (auth.kind) {
     case "user":
     case "token": {
       const scopedAuth = scopeOf(auth);
-      return scopedAuth ? { userId: auth.userId, scopedAuth } : { userId: auth.userId };
+      return {
+        session: scopedAuth ? { userId: auth.userId, scopedAuth } : { userId: auth.userId },
+        // A credential that resolved was presented.
+        credentialStanding: () => credentialStanding(db, config, key!, auth),
+      };
     }
     case "missing":
       return deny(
@@ -140,10 +139,10 @@ export function buildServer(
   registry: DriverRegistry = createDriverRegistry(config),
   build: BuildInfo = ownBuildInfo(),
 ): YapServer {
-  const mcp = new FastMCP<SessionAuth>({
+  const events = new EventHub(db, logger, { maxConnections: config.eventsMaxConnections, maxPerUser: config.eventsMaxPerUser }, db.url);
+  const mcp = createMcpSurface({
     name: "yap",
-    // fastmcp types version as a semver template literal; ours is a plain string.
-    version: displayVersion(build) as `${number}.${number}.${number}`,
+    version: displayVersion(build),
     instructions: `Yap serves navigable context: spaces hold bundles; a bundle holds docs, artifacts (small HTML tools), item-types (schemas with items), files, and services.
 
 Engage Yap whenever a request involves its spaces, stored items, artifacts, files, or services, or names a space or bundle. Discovery is progressive — follow this order:
@@ -161,15 +160,27 @@ If several spaces or bundles could match the user's intent, ask the user rather 
 
 Stored references are opaque — resolve before showing them to a user: file://{uuid} via show_file (returns an expiring link), item://{uuid} via get_items. Never surface raw reference URIs, durable storage locations, or a service's destination. When reporting results, refer to items by their item-type name (e.g. "3 Todos"), never as "items".`,
     logger,
-    authenticate: (request) => authenticateMcp(request, db, config),
-    health: { enabled: true, path: "/health", message: "ok" },
-    ping: { enabled: false },
-    roots: { enabled: false },
+    legacyOnly: config.mcpLegacyOnly,
+    ...(config.mcpEvents ? { extensions: (currentCall) => [createMcpEvents({ db, hub: events, logger, currentCall })] } : {}),
   });
 
+  const app = new Hono();
+  app.notFound((c) => c.body(null, 404));
+  app.onError((err, c) => {
+    logger.error("unhandled HTTP error", err);
+    return c.json({ error: { code: "internal", message: INTERNAL_ERROR_MESSAGE } }, 500);
+  });
+  app.get("/health", (c) => c.body("ok", 200, { "content-type": "text/plain" }));
+  app.all("/mcp", async (c) => {
+    const caller = await authenticateMcp(c.req.raw, db, config);
+    return caller instanceof Response ? caller : mcp.handle(c.req.raw, caller);
+  });
+
+  let internal: HttpServer | undefined;
   let edge: HttpServer | undefined;
 
   const server: YapServer = {
+    app,
     mcp,
     config,
     db,
@@ -178,14 +189,22 @@ Stored references are opaque — resolve before showing them to a user: file://{
     logger,
     scheduler: createScheduler({ db, blob, config, registry, logger }),
     build,
-    events: new EventHub(db, logger, { maxConnections: config.eventsMaxConnections, maxPerUser: config.eventsMaxPerUser }, db.url),
+    events,
     start: async () => {
-      // fastmcp on loopback; the edge proxy owns the public port.
-      const internalPort = await startOnLoopbackPort((port) =>
-        mcp.start({
-          transportType: "httpStream",
-          httpStream: { port, host: "127.0.0.1", stateless: true },
-        }),
+      // The app on loopback; the edge proxy owns the public port.
+      const internalPort = await startOnLoopbackPort(
+        (port) =>
+          new Promise<void>((resolve) => {
+            // Without its replacement Request and Response, which would be global
+            // to the process, and its clean-up of unread bodies, which cuts a
+            // client off that is still sending 500 ms after it was answered.
+            internal = createAdaptorServer({
+              fetch: app.fetch,
+              overrideGlobalObjects: false,
+              autoCleanupIncoming: false,
+            }) as HttpServer;
+            internal.listen(port, "127.0.0.1", resolve);
+          }),
       );
       edge = createEdgeServer({
         targetHost: "127.0.0.1",
@@ -209,7 +228,9 @@ Stored references are opaque — resolve before showing them to a user: file://{
         await new Promise<void>((resolve) => edge!.close(() => resolve()));
         edge = undefined;
       }
-      await mcp.stop();
+      if (internal?.listening) await new Promise<void>((resolve) => internal!.close(() => resolve()));
+      internal = undefined;
+      await mcp.close();
     },
   };
 

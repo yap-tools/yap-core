@@ -463,6 +463,37 @@ export async function authenticateToken(db: Db, config: KeyLoginConfig, presente
   return { source: "token", userId: row.userId, grantId: row.grantId, scope };
 }
 
+/**
+ * How an access token that worked before stands now, given the grant it came
+ * from. `expired`: the token (or its grant) has only run out, so signing in or
+ * refreshing brings the client back. `revoked`: someone ended it.
+ */
+export async function tokenStanding(
+  db: Db,
+  config: KeyLoginConfig,
+  presented: string,
+  grantId: string,
+): Promise<"valid" | "expired" | "revoked"> {
+  const { oauthTokens, oauthGrants, users } = db.tables;
+  const [row] = await db.client
+    .select({
+      tokenId: oauthTokens.id,
+      revokedAt: oauthTokens.revokedAt,
+      expiresAt: oauthTokens.expiresAt,
+      grantExpiresAt: oauthGrants.expiresAt,
+      keyId: oauthGrants.keyId,
+      providerLoginOnly: users.providerLoginOnly,
+    })
+    .from(oauthGrants)
+    .innerJoin(users, eq(oauthGrants.userId, users.id))
+    .leftJoin(oauthTokens, and(eq(oauthTokens.grantId, oauthGrants.id), eq(oauthTokens.tokenHash, hashKey(presented))))
+    .where(eq(oauthGrants.id, grantId));
+  if (!row || row.revokedAt || keyBackedRefused(config, row.keyId, row.providerLoginOnly)) return "revoked";
+  // A token missing from a grant that lives was swept away after it expired (issueTokenPair).
+  if (row.tokenId === null || row.expiresAt === null || isExpired(row.expiresAt)) return "expired";
+  return row.grantExpiresAt !== null && isExpired(row.grantExpiresAt) ? "expired" : "valid";
+}
+
 // ---- Grant management (the "connected apps" view) ---------------------------
 
 export interface GrantInfo {

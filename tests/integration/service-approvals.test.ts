@@ -343,6 +343,37 @@ describeEachAdapter("service approvals", (adapter) => {
       expect((await run("rejected")).ok).toBe(false);
     });
 
+    it("logs a rejection as one update of the service, by nobody, and a second decision logs nothing", async () => {
+      const service = await create("turned-down");
+      const page = await openPage("turned-down");
+      const since = (await readEvents(app.db, { after: 0, limit: 1000 })).at(-1)!.id;
+      expect((await decide(page, { decision: "reject" })).status).toBe(200);
+      expect((await decide(page, { decision: "reject" })).status).toBe(409);
+      expect((await decide(page, { decision: "approve", access_key: aliceKey })).status).toBe(409);
+      const events = await readEvents(app.db, { after: since, limit: 1000 });
+      expect(events).toEqual([
+        expect.objectContaining({
+          kind: "service",
+          op: "update",
+          entityId: service.id,
+          bundleId,
+          spaceId,
+          fields: ["approval_rejected"],
+          source: "rest",
+          actorUserId: null,
+        }),
+      ]);
+    });
+
+    it("wakes wait_events on the service when its request is rejected", async () => {
+      const service = await create("awaited");
+      const cursor = (await one(aliceMcp, "list_events", {})).result.next;
+      const page = await openPage("awaited");
+      const waiting = one(aliceMcp, "wait_events", { after: cursor, kinds: ["service"], entity: service.id, wait_ms: 20_000 });
+      await decide(page, { decision: "reject" });
+      expect((await waiting).result.events).toEqual([expect.objectContaining({ fields: ["approval_rejected"] })]);
+    });
+
     it("expires, and an expired page is refused even with a valid token", async () => {
       await create("expiring");
       const page = await openPage("expiring");

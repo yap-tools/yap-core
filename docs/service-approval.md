@@ -99,7 +99,13 @@ The MCP update side has the matching guard: `update_service` decides whether a w
 
 ### Reject
 
-Reject needs no login. It uses the page up and changes nothing else: the service stays off, and the page says so. To approve after a rejection, ask for a new page.
+Reject needs no login. It uses the page up and changes nothing else: a waiting service stays off, and the page says so. To approve after a rejection, ask for a new page.
+
+The [change log](change-log.md) records it in the same transaction as the decision: `service` / `update` with `fields: ["approval_rejected"]`, made by nobody when it comes from the page, since nobody logs in there. It says that a request was rejected, not that the service is off: other approval pages stay open, and a service that is already approved stays approved. Nor is it proof that a person rejected it: the agent holds the page's link too. The event does not say which request, so with several pages open for one service it can be any of them; no reason is asked for. A page that expires writes nothing.
+
+### Waiting for the decision
+
+Take a cursor with `list_events` before giving out the link, then call `wait_events` with `kinds: ["service"]`, `entity` set to the service id and that cursor as `after`, sending `next` back each time, until an event's `fields` say `approved` or `approval_rejected`. Stop when `expires_in` has passed. An agent whose client supports [MCP Events](events-feed.md#mcp-events) can subscribe to `yap.change` with `kinds: ["service"]` and the same `entity` instead.
 
 ## Destinations
 

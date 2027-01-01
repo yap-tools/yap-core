@@ -231,7 +231,7 @@ describeEachAdapter("widgets", (adapter) => {
       ).body;
 
       // A sandboxed widget iframe sends Origin: null and preflights the PUT.
-      // The edge must answer it (fastmcp's transport crashes on a null origin).
+      // The edge must answer it for the routes behind it, a null origin included.
       const preflight = await fetch(requested.upload_url, {
         method: "OPTIONS",
         headers: {

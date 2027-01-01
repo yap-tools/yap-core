@@ -22,7 +22,7 @@ import type { Db } from "../db/index.js";
 import type { KeyAuth, ScopedAuth, TokenAuth } from "./authScope.js";
 import { apiKeyRefusedMessage, type KeyRefusal } from "./keyLogin.js";
 import { authenticateKey } from "./keys.js";
-import { authenticateToken } from "./oauth.js";
+import { authenticateToken, tokenStanding } from "./oauth.js";
 
 export type CredentialOutcome =
   | { kind: "missing" }
@@ -68,6 +68,29 @@ export async function resolveCredential(
   }
   const { userId, keyId, scope } = key;
   return scope ? { kind: "user", userId, keyAuth: { source: "key", userId, keyId, scope } } : { kind: "user", userId };
+}
+
+/** Whether a credential checked again still names the same principal through the same grant or key. */
+export function samePrincipal(before: CredentialOutcome, now: CredentialOutcome): boolean {
+  if (before.kind === "token") return now.kind === "token" && now.tokenAuth.grantId === before.tokenAuth.grantId && now.userId === before.userId;
+  if (before.kind === "user") return now.kind === "user" && now.userId === before.userId && now.keyAuth?.keyId === before.keyAuth?.keyId;
+  return false;
+}
+
+/**
+ * Checks again a credential that resolved to `before`, for work that outlives
+ * the request it came with. Only an OAuth token can be `expired`: the client
+ * can sign in again and carry on. Anything else that no longer works is
+ * `revoked`.
+ */
+export async function credentialStanding(
+  db: Db,
+  config: Pick<YapConfig, "sysadminKey" | "keyLogin" | "oidc">,
+  presented: string,
+  before: CredentialOutcome,
+): Promise<"valid" | "expired" | "revoked"> {
+  if (before.kind === "token") return tokenStanding(db, config, presented, before.tokenAuth.grantId);
+  return samePrincipal(before, await resolveCredential(db, config, presented)) ? "valid" : "revoked";
 }
 
 /** The scope a resolved credential runs under, if it is narrowed at all. */

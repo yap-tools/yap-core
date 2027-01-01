@@ -2,7 +2,7 @@
  * The live event feed: the change log (events.ts) served to many readers at
  * once, each seeing only what they may read. Transport-free: the REST route
  * (rest/events.ts) turns a `FeedSession` into Server-Sent Events or a
- * long-poll answer.
+ * long-poll answer, and mcp/events.ts into MCP Events.
  *
  * Three parts:
  *
@@ -48,12 +48,14 @@ import {
   EVENT_KINDS,
   EVENTS_CHANNEL,
   headEventId,
+  matchesFilter,
   MAX_EVENT_LIMIT,
   oldestEventId,
   onEvents,
   onGrantsChanged,
   readEvents,
   type ChangeEvent,
+  type EventFilter,
   type EventKind,
 } from "./events.js";
 import { getSpaceRow, toSpaceRef, type Space } from "./spaces.js";
@@ -84,8 +86,11 @@ export function capabilitiesAllow(kind: EventKind, caps: ReadonlySet<string>): b
   return needed === null ? caps.size > 0 : caps.has(needed);
 }
 
-/** What a connection asked for. An event passes if it is in one of the spaces or one of the bundles. */
-export interface FeedRequest {
+/**
+ * What a connection asked for. An event passes if it is in one of the spaces
+ * or one of the bundles, and meets every other filter given.
+ */
+export interface FeedRequest extends Pick<EventFilter, "itemTypeIds" | "ops" | "statuses" | "notActorUserId"> {
   spaceIds: string[];
   bundleIds: string[];
   /** null: every kind. */
@@ -94,7 +99,11 @@ export interface FeedRequest {
   entityId?: string | null;
 }
 
-/** How many pages of the log (1000 events each) one `pollFeed` answer scans at most. */
+function filterOf({ kinds, entityId, ...rest }: FeedRequest): EventFilter {
+  return { ...rest, ...(kinds ? { kinds } : {}), ...(entityId ? { entityId } : {}) };
+}
+
+/** How many pages of the log (1000 events each) one `pollFeed` or `take` answer scans at most. */
 export const MAX_POLL_PAGES = 10;
 
 const CURSOR = /^(0|[1-9]\d{0,15})$/;
@@ -158,19 +167,20 @@ export class Subscription {
   private waiter: (() => void) | null = null;
   private readonly closeListeners: ((reason: CloseReason) => void)[] = [];
   closed: CloseReason | null = null;
+  /** The last id the hub has offered, wanted or not. */
+  seen = 0;
+  readonly filter: EventFilter;
 
   constructor(
-    readonly request: FeedRequest,
+    request: FeedRequest,
     private readonly queueLimit: number,
-  ) {}
+  ) {
+    this.filter = filterOf(request);
+  }
 
   /** Whether an event is in what this connection asked for (before permissions). */
   wants(event: ChangeEvent): boolean {
-    const { spaceIds, bundleIds, kinds, entityId } = this.request;
-    if (kinds && !kinds.includes(event.kind)) return false;
-    if (entityId && event.entityId !== entityId) return false;
-    if (spaceIds.includes(event.spaceId)) return true;
-    return event.bundleId !== null && bundleIds.includes(event.bundleId);
+    return matchesFilter(event, this.filter);
   }
 
   /** Called by the hub with every new page of events. */
@@ -184,6 +194,7 @@ export class Subscription {
       }
       this.queue.push(event);
     }
+    this.seen = events.at(-1)?.id ?? this.seen;
     this.wakeReader();
   }
 
@@ -211,6 +222,16 @@ export class Subscription {
         this.waiter = wake;
       });
     }
+  }
+
+  /** The next event already queued, without waiting. */
+  shift(): ChangeEvent | undefined {
+    return this.queue.shift();
+  }
+
+  /** How many events are queued. */
+  get waiting(): number {
+    return this.queue.length;
   }
 
   /** Events already queued, without waiting. */
@@ -304,6 +325,11 @@ export class EventHub {
         // One cache's failure must not keep the others from hearing.
       }
     }
+  }
+
+  /** Whether the server is shutting down, so that `admit` refuses everyone. */
+  get closing(): boolean {
+    return this.closed;
   }
 
   /** Open connections now, in total and per user. */
@@ -488,6 +514,13 @@ export class EventHub {
 
 // ---- Access ---------------------------------------------------------------------
 
+/** What a FeedAccess knew when it was read: a later one for the same request can start from it. */
+export interface AccessSnapshot {
+  bundleCaps: ReadonlyMap<string, Set<string>>;
+  spaceCaps: ReadonlyMap<string, Set<string>>;
+  tombstones: ReadonlyMap<string, Set<string>>;
+}
+
 /**
  * Which of the requested bundles and spaces the caller can read, and with
  * which capabilities. Built and refreshed inside the caller's scope.
@@ -504,6 +537,8 @@ export class FeedAccess {
    */
   private tombstones = new Map<string, Set<string>>();
   private refreshing: Promise<void> | null = null;
+  /** Whether the last recompute failed, so that nothing is known (and nothing passes). */
+  private failed = false;
   private generation = 0;
   private readonly unsubscribe: () => void;
   private readonly timer: NodeJS.Timeout;
@@ -526,6 +561,10 @@ export class FeedAccess {
    * they cannot read, or a requested space they reach nothing in, is a 404,
    * as everywhere else in the API: the feed tells no one more about what
    * exists than REST already does.
+   *
+   * With `known`, what an earlier FeedAccess for the same request knew, it
+   * carries on from there instead: a target gone or unreadable since is no
+   * error, and one deleted since still lets its delete event through.
    */
   static async open(
     db: Db,
@@ -534,10 +573,16 @@ export class FeedAccess {
     scope: ScopedAuth | undefined,
     request: FeedRequest,
     logger: YapLogger,
+    known?: AccessSnapshot,
   ): Promise<FeedAccess> {
     const access = new FeedAccess(db, userId, scope, request, hub, logger);
+    if (known) {
+      access.bundleCaps = new Map(known.bundleCaps);
+      access.spaceCaps = new Map(known.spaceCaps);
+      access.tombstones = new Map(known.tombstones);
+    }
     try {
-      await access.compute(true, access.generation);
+      await access.compute(!known, access.generation);
     } catch (err) {
       access.close();
       throw err;
@@ -560,16 +605,38 @@ export class FeedAccess {
         seen = this.generation;
         try {
           await this.compute(false, seen);
+          this.failed = false;
         } catch (err) {
           // Fail closed: nothing passes until a later refresh works.
           this.logger.error("event feed: recomputing permissions failed", err);
           this.bundleCaps = new Map();
           this.spaceCaps = new Map();
           this.tombstones = new Map();
+          this.failed = true;
         }
       } while (seen !== this.generation);
       this.refreshing = null;
     })();
+  }
+
+  /** What is known now, for a later FeedAccess to start from. Waits for a pending recompute; throws if it failed. */
+  async snapshot(): Promise<AccessSnapshot> {
+    while (this.refreshing) await this.refreshing;
+    if (this.failed) throw new Error("event feed: the caller's permissions could not be worked out");
+    const { bundleCaps, spaceCaps, tombstones } = this;
+    return { bundleCaps, spaceCaps, tombstones };
+  }
+
+  /** Whether the caller may still see any event of the kinds asked for in any target. Throws when that is not known. */
+  async reachesAny(): Promise<boolean> {
+    const { bundleCaps, spaceCaps } = await this.snapshot();
+    const kinds = this.request.kinds ?? EVENT_KINDS;
+    // A space's own capabilities count for every kind: bundles made in it later inherit them.
+    for (const caps of spaceCaps.values()) if (kinds.some((kind) => capabilitiesAllow(kind, caps))) return true;
+    for (const caps of bundleCaps.values()) {
+      if (kinds.some((kind) => kind !== "space" && capabilitiesAllow(kind, caps))) return true;
+    }
+    return false;
   }
 
   /** Whether the caller may see this event. Waits for a pending recompute. */
@@ -708,9 +775,17 @@ export class FeedSession {
   static async open(
     hub: EventHub,
     db: Db,
-    opts: { userId: string; scope: ScopedAuth | undefined; request: FeedRequest; after: number | null; logger: YapLogger },
+    opts: {
+      userId: string;
+      scope: ScopedAuth | undefined;
+      request: FeedRequest;
+      after: number | null;
+      logger: YapLogger;
+      /** See FeedAccess.open. */
+      known?: AccessSnapshot;
+    },
   ): Promise<FeedSession> {
-    const access = await FeedAccess.open(db, hub, opts.userId, opts.scope, opts.request, opts.logger);
+    const access = await FeedAccess.open(db, hub, opts.userId, opts.scope, opts.request, opts.logger, opts.known);
     const sub = new Subscription(opts.request, hub.options.queueLimit);
     sub.onClose(() => access.close());
     let head: number;
@@ -725,11 +800,17 @@ export class FeedSession {
 
   /**
    * When the cursor has fallen behind retention: the oldest id still kept,
-   * else null. A cursor just below the oldest id has missed nothing.
+   * else null. A cursor just below the oldest id has missed nothing. `from`
+   * asks it of an earlier cursor, after reading on from there.
    */
-  async missedPruned(): Promise<number | null> {
+  async missedPruned(from = this.cursor): Promise<number | null> {
     const oldest = await oldestEventId(this.db);
-    return oldest !== null && this.cursor < oldest - 1 ? oldest : null;
+    return oldest !== null && from < oldest - 1 ? oldest : null;
+  }
+
+  /** Whether events from before the session opened may still be to come. */
+  get replaying(): boolean {
+    return !this.live;
   }
 
   get closed(): boolean {
@@ -746,17 +827,17 @@ export class FeedSession {
    * log scanned. Returns null once the replay is done (then switch to
    * `nextLive`). Every event up to that head was past the Postgres horizon
    * when the hub read it, so a short page means the replay has them all.
+   * With `limit`, the page ends at that many events and the cursor with it.
    */
-  async replayPage(): Promise<ChangeEvent[] | null> {
+  async replayPage(limit = MAX_EVENT_LIMIT): Promise<ChangeEvent[] | null> {
     if (this.live || this.cursor >= this.head) {
       this.live = true;
       return null;
     }
-    const { spaceIds, bundleIds, kinds, entityId } = this.sub.request;
     const page = await readEvents(this.db, {
       after: this.cursor,
       limit: MAX_EVENT_LIMIT,
-      filter: { spaceIds, bundleIds, ...(kinds ? { kinds } : {}), ...(entityId ? { entityId } : {}) },
+      filter: this.sub.filter,
     });
     const out: ChangeEvent[] = [];
     let reachedHead = false;
@@ -767,7 +848,9 @@ export class FeedSession {
         break;
       }
       this.cursor = event.id;
-      if (await this.access.allows(event)) out.push(event);
+      if (!(await this.access.allows(event))) continue;
+      out.push(event);
+      if (out.length >= limit && this.cursor < this.head) return out;
     }
     // Nothing more up to the head matches, so the replay can stand there.
     if (reachedHead || page.length < MAX_EVENT_LIMIT || this.cursor >= this.head) {
@@ -786,6 +869,35 @@ export class FeedSession {
       this.cursor = event.id;
       if (await this.access.allows(event)) return event;
     }
+  }
+
+  /**
+   * At most `limit` events the caller may see, from the replay and then the
+   * queue, without waiting. What does not fit stays for the next call (`more`),
+   * so the session can live on. Once the queue is empty the cursor moves to
+   * the last event the hub has read, wanted or not: a quiet session's cursor
+   * does not fall behind retention.
+   */
+  async take(limit: number): Promise<{ events: ChangeEvent[]; more: boolean }> {
+    const events: ChangeEvent[] = [];
+    for (let pages = 0; events.length < limit; pages++) {
+      if (pages >= MAX_POLL_PAGES) return { events, more: true };
+      const page = await this.replayPage(limit - events.length);
+      if (page === null) break;
+      events.push(...page);
+    }
+    while (this.live && events.length < limit) {
+      const event = this.sub.shift();
+      if (!event) {
+        // Closed, the queue is empty because it was dropped.
+        if (!this.closed) this.cursor = Math.max(this.cursor, this.sub.seen);
+        break;
+      }
+      if (event.id <= this.cursor) continue; // the replay already covered it
+      this.cursor = event.id;
+      if (await this.access.allows(event)) events.push(event);
+    }
+    return { events, more: !this.closed && (!this.live || this.sub.waiting > 0) };
   }
 
   /** Live events already queued that the caller may see, without waiting. */

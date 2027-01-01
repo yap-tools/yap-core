@@ -5,7 +5,6 @@
  * bearer auth, cursor pagination (?cursor= & ?limit=), and errors shaped as
  * { error: { code, message, details? } }.
  */
-import type { ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 
 import type { Context } from "hono";
@@ -140,23 +139,8 @@ async function readBoundedBody(c: Context, maxBytes: number): Promise<Uint8Array
   return bytes;
 }
 
-/**
- * fastmcp's HTTP bridge treats any Hono 404 response as "route not matched"
- * and discards its body. Domain-level 404s therefore write directly to the
- * underlying Node response (fastmcp passes it as Hono env) and hand the
- * bridge a dummy non-404 response it will skip because headers are sent.
- */
-function sendDirect404(c: Context, body: unknown): Response | null {
-  const outgoing = (c.env as { outgoing?: ServerResponse } | undefined)?.outgoing;
-  if (!outgoing || outgoing.headersSent) return null;
-  outgoing.writeHead(404, { "content-type": "application/json" });
-  outgoing.end(JSON.stringify(body));
-  return c.body(null, 204);
-}
-
 export function registerRestRoutes(server: YapServer): void {
-  const app = server.mcp.getApp();
-  const { db, config, logger, blob, registry } = server;
+  const { app, db, config, logger, blob, registry } = server;
   const fileEnv: filesCore.FileEnv = { db, blob, config, logger };
   // `logger` rides along for the runs layer: a failed run's detail belongs in
   // the server log, since the row an agent reads keeps only the flat message.
@@ -188,10 +172,6 @@ export function registerRestRoutes(server: YapServer): void {
         );
       } catch (err) {
         if (err instanceof YapError) {
-          if (err.httpStatus === 404) {
-            const direct = sendDirect404(c, err.toBody());
-            if (direct) return direct;
-          }
           return c.json(err.toBody(), err.httpStatus as ContentfulStatusCode);
         }
         logger.error("unhandled REST error", err);

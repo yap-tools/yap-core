@@ -1,15 +1,9 @@
 /**
- * The HTTP edge: a thin CORS-correct reverse proxy that fronts fastmcp's
- * listener.
- *
- * Why this exists: fastmcp's transport (mcp-proxy) answers every CORS
- * preflight itself with a bare 204 and no usable headers, and its CORS code
- * crashes on `Origin: null` — which is exactly what a sandboxed widget iframe
- * sends. So a rendered upload widget cannot PUT its bytes cross-origin. None of
- * that is reachable or configurable from inside the Hono app, because mcp-proxy
- * sits in front of it. We therefore own the edge: fastmcp binds a loopback
- * port, and this listener takes the public port, answers preflights, tags every
- * response with permissive CORS, and forwards the rest to fastmcp.
+ * The HTTP edge: a thin reverse proxy on the public port, in front of the app's
+ * loopback listener. It answers every CORS preflight, tags every response with
+ * permissive CORS, and forwards the rest, so no route behind it deals with
+ * CORS. That covers `Origin: null`, which a sandboxed widget iframe sends: a
+ * rendered upload widget PUTs its bytes cross-origin.
  *
  * Permissive `*` is safe here: every surface is authenticated by a bearer key
  * or a signed URL token, never by cookies, so CORS grants a browser nothing it
@@ -65,15 +59,14 @@ export function createEdgeServer(opts: EdgeOptions): Server {
   const server = createHttpServer((req, res) => {
     applyCors(req, res);
     if (req.method === "OPTIONS") {
-      // Answer the preflight ourselves — fastmcp would, but without headers.
+      // Answered here, for every route.
       res.writeHead(204);
       res.end();
       return;
     }
 
     const headers = { ...req.headers };
-    // CORS is handled at this edge; drop Origin so mcp-proxy never tries (and
-    // fails) to parse a null origin downstream.
+    // CORS is handled at this edge, so what is behind it never sees an Origin.
     delete headers.origin;
     delete headers["access-control-request-method"];
     delete headers["access-control-request-headers"];
@@ -106,8 +99,8 @@ export function createEdgeServer(opts: EdgeOptions): Server {
       res.end(JSON.stringify({ error: { code: "bad_gateway", message: "upstream unavailable" } }));
     });
     // If the client goes away (browser navigates, widget iframe re-mounts),
-    // tear down the upstream request so its loopback socket and any fastmcp
-    // stream session don't leak.
+    // tear down the upstream request so its loopback socket and any open
+    // stream don't leak.
     res.on("close", () => {
       if (!res.writableEnded) upstream.destroy();
     });

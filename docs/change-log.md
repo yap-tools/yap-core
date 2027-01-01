@@ -23,7 +23,7 @@ The code lives in `src/core/events.ts`.
 | `artifact` | `create`, `update`, `delete` | creating, updating, patching and deleting an artifact; an update names `name`, `description`, `html` or `assets` |
 | `asset` | `create`, `update`, `delete` | publishing, sideloading, importing, sharing and deleting an artifact asset; an update names `revision` (one was added or deleted), `description` or `shareable`. An import is a `create` or `update` in the destination that says nothing of the source, and nothing is logged at the source |
 | `item_type` | `create`, `update`, `delete` | creating, renaming and deleting an item-type; adding, changing or deleting one of its properties (an `update` of the item-type) |
-| `service` | `create`, `update`, `delete` | authoring a service; approving it (`fields: ["approved"]`); entering its secrets through a secret form (`fields: ["secrets"]`) |
+| `service` | `create`, `update`, `delete` | authoring a service; approving it (`fields: ["approved"]`); rejecting an approval request for it (`fields: ["approval_rejected"]`, see [service-approval.md](service-approval.md#reject)); entering its secrets through a secret form (`fields: ["secrets"]`) |
 | `schedule` | `create`, `update`, `delete` | authoring a schedule; the scheduler's own bookkeeping when it fires, skips or disables one |
 | `run` | `create`, `status` | a run being queued (`create`, `status: "queued"`), then one `status` event each time its status changes (`running`, then `succeeded` or `failed`), including runs failed by boot recovery |
 | `bundle` | `create`, `update`, `delete` | creating (plus one `doc` and one `item_type` `create` for each the bundle was seeded with), renaming or re-describing, deleting |
@@ -60,13 +60,15 @@ The code lives in `src/core/events.ts`.
   is named `properties.<name>` (a rename gives both names). Never values.
 - `status` is set on `run` events only: the run's new status.
 - `actorUserId` is the user the change was made as; null when the system made
-  it (boot recovery, housekeeping, a sysadmin-key request).
+  it (boot recovery, housekeeping, a sysadmin-key request) or nobody was
+  logged in (a rejection on the approve page).
 - `source` says where it came from: `mcp`, `rest`, `schedule` (a schedule
   firing, as its owner), `driver` (a service's write-back, as the user the run
   runs as) or `system`. The CLI talks to the server over HTTP, so its changes
   arrive as `rest`. A run's `status` events carry the source and user of
   whoever started the run; the approve page and the secret form are `rest`,
-  made as the person who logged in on them.
+  made as the person who logged in on them. Rejecting on the approve page
+  needs no login, so that event has no actor.
 
 **No payloads.** An event carries ids and field names only. A client refetches
 what it needs through the normal API, which applies that client's permissions.
@@ -107,9 +109,14 @@ caches items of that type should refetch them.
 `readEvents(db, { after, limit, filter })` returns events with an id above
 `after`, oldest first, at most `limit` (default 100, at most 1000). `filter`
 narrows it: `spaceIds` (every event in those spaces), `bundleIds` (every event
-in those bundles; an event matching either list passes) and `kinds`.
+in those bundles; an event matching either list passes), `kinds`, `entityId`,
+`itemTypeIds`, `ops`, `statuses` and `notActorUserId` (leaves out one user's
+changes, and keeps those without an actor). `matchesFilter(event, filter)` gives
+the same answer for an event already read, which is how the live feed filters.
 `oldestEventId(db)` is the lowest id still kept: a cursor below it has missed
-pruned events and has to start over from a fresh read.
+pruned events and has to start over from a fresh read. `newestEventId(db)` is the
+highest id committed: a cursor above it is from another log, such as the one a
+restored backup replaced.
 
 In the same process, `onEvents(db, listener)` calls the listener with the new
 ids once a write has committed, never before, so a listener that reads back
@@ -124,8 +131,9 @@ anything: just below the first event whose writer is not yet past the horizon
 described below, or the newest id.
 
 Over HTTP the log is served live, filtered per caller, at `GET /v1/events`:
-see [events-feed.md](events-feed.md). Agents read it over MCP with
-`list_events` and `wait_events`, described there too.
+see [events-feed.md](events-feed.md). Over MCP, agents subscribe to it with
+[MCP Events](events-feed.md#mcp-events), or read it with `list_events` and
+`wait_events`, described there too.
 
 ### Ordering when several processes share Postgres
 

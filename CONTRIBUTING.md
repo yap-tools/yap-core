@@ -22,12 +22,16 @@ built-ins).
 ```sh
 npm run typecheck
 npm test                                            # SQLite matrix
+npm run test:mcp                                    # the MCP tests again, on protocol revision 2026-07-28
 YAP_TEST_PG_URL=postgres://user@host/db npm test    # + Postgres matrix
 ```
 
 Every integration suite runs against **both** storage dialects via
 `describeEachAdapter`; CI runs the Postgres matrix against a real Postgres 16,
-so a change that only passes on SQLite will not merge. New behavior needs
+so a change that only passes on SQLite will not merge. Tests that call MCP
+tools connect through `tests/helpers/mcp.ts`, which speaks 2025-11-25 or, with
+`YAP_TEST_MCP_REVISION=2026-07-28` (what `npm run test:mcp` sets), the newer
+revision; CI runs both, one after the other. New behavior needs
 tests in the same style as the existing suites (`tests/unit/` for pure logic,
 `tests/integration/` for anything that touches the server or storage).
 
@@ -58,7 +62,7 @@ These are load-bearing, not preferences:
 ## Commits and pull requests
 
 - Keep commits focused; write messages that explain why, not just what.
-- A PR should leave `npm run typecheck` and both test matrices green.
+- A PR should leave `npm run typecheck` and both test matrices green, on both MCP revisions.
 - Update README/`.env.example` when you add or change configuration.
 
 ## Releasing

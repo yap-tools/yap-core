@@ -116,6 +116,12 @@ describe("change log config", () => {
 });
 
 describe("event feed config", () => {
+  it("offers MCP Events unless YAP_MCP_EVENTS is false", () => {
+    expect(loadConfig(base).mcpEvents).toBe(true);
+    expect(loadConfig({ ...base, YAP_MCP_EVENTS: "false" }).mcpEvents).toBe(false);
+    expect(() => loadConfig({ ...base, YAP_MCP_EVENTS: "off" })).toThrow(ConfigError);
+  });
+
   it("allows 500 connections, 20 per user, by default; takes positive whole numbers", () => {
     const config = loadConfig(base);
     expect([config.eventsMaxConnections, config.eventsMaxPerUser]).toEqual([500, 20]);

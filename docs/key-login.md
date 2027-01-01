@@ -71,11 +71,11 @@ and brings no grant back.
 A page cannot know who someone is before they log in, so on an instance with
 key login on the key field still shows; only the instance switch removes it.
 
-## Open sessions
+## Connected clients
 
-The MCP transport authenticates every HTTP request, not only the one that
-opens a session. A key refused by either switch, or a grant deleted by the
-flag, stops an open MCP session on its next request.
+`/mcp` has no sessions: every HTTP request is authenticated on its own. A key
+refused by either switch, or a grant deleted by the flag, stops a connected MCP
+client on its next request.
 
 ## The CLI
 

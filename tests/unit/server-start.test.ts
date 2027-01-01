@@ -1,5 +1,5 @@
 /**
- * Server start-up when the probed internal port is taken before fastmcp binds
+ * Server start-up when the probed internal port is taken before the app binds
  * it. The probe is replaced so a test can hand out a port another socket holds.
  */
 import { createServer, type Server } from "node:net";
@@ -55,7 +55,7 @@ describe("server start-up on a taken internal port", () => {
     const app = await bootTestApp();
     try {
       expect(probe).toHaveBeenCalledTimes(3);
-      // Answered by fastmcp, through the edge: the proxy points at the port that bound.
+      // Answered by the app, through the edge: the proxy points at the port that bound.
       expect((await fetch(`${app.baseUrl}/health`)).status).toBe(200);
     } finally {
       await app.stop();
@@ -89,7 +89,7 @@ describe("two starts handed the same port", () => {
     const port = await getFreeLoopbackPort();
     probe.mockResolvedValueOnce(port).mockResolvedValueOnce(port);
     const servers: Server[] = [];
-    // Like fastmcp's listener: no error handler, and some work before listening.
+    // No error handler, and some work before listening.
     const listen = async (port: number) => {
       await setImmediate();
       const server = createServer();

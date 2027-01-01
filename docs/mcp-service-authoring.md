@@ -132,6 +132,6 @@ An agent sets up an http service that posts to an API with a bearer token:
 3. The user types `Bearer <token>` into the field, logs in (their access key, or a configured provider), and saves.
 4. `get_service` `{id: "notify"}` shows `secretsSet: ["headers.authorization"]`.
 5. `run_service` `{id: "notify", params: {text: "hello"}}` is refused: the service waits for approval.
-6. `approval_request` `{id: "notify"}`. The agent shows the widget or gives the user the link.
-7. The user reads where the service sends data, logs in and approves.
+6. `approval_request` `{id: "notify"}`. The agent takes a `list_events` cursor, then shows the widget or gives the user the link.
+7. The user reads where the service sends data, logs in and approves. The agent, in `wait_events` on the service, sees `approved` (or `approval_rejected`, if the user rejects; see [service-approval.md](service-approval.md#waiting-for-the-decision)).
 8. `run_service` `{id: "notify", params: {text: "hello"}}` sends the header.

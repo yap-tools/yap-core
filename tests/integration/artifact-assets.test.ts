@@ -548,7 +548,7 @@ describeEachAdapter("artifact assets", (adapter) => {
         expect((await destEditor.api.get(`/v1/bundles/${source.bundle}${path}`)).status).toBe(404);
       }
       expect(await destState()).toEqual(before);
-      expect(logged.filter((l) => !l.includes("[FastMCP"))).toEqual([]);
+      expect(logged).toEqual([]);
     });
 
     it("needs read_files at the source: seeing the asset there is not enough", async () => {

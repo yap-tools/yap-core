@@ -53,8 +53,8 @@ When the accumulated commits feel like a coherent release:
    git push origin v0.6.0      # this — and only this — publishes the release
    ```
 
-4. **Watch the `release` action.** On the tag it re-runs `npm ci && npm test`,
-   then `npm pack` → `yap-core.tgz` (the full server `yap init` vendors) and
+4. **Watch the `release` action.** On the tag it re-runs `npm ci`, `npm test`
+   and `npm run test:mcp`, then `npm pack` → `yap-core.tgz` (the full server `yap init` vendors) and
    `npm run pack:cli` → `yap-cli.tgz` (the zero-dep manager), and
    `gh release create … --generate-notes` uploads both with
    `scripts/install.sh` as `install.sh` (the script the install one-liner runs,

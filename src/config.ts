@@ -190,6 +190,12 @@ export interface YapConfig {
    * core/keyLogin.ts).
    */
   keyLogin: boolean;
+  /** Whether /mcp serves only the protocol revisions before 2026-07-28
+   *  (YAP_MCP_LEGACY_ONLY=true). A client that asks for the newer one then
+   *  falls back to an older. */
+  mcpLegacyOnly: boolean;
+  /** Whether /mcp offers the MCP Events extension (off with YAP_MCP_EVENTS=false). */
+  mcpEvents: boolean;
   maxFileSizeBytes: number;
   /** "*" allows all MIME types. */
   mimeAllowlist: string[] | "*";
@@ -270,6 +276,15 @@ function intEnv(env: Env, name: string, fallback: number, max?: number): number 
   return n;
 }
 
+/** A switch that must be spelled out: anything but "true" and "false" is refused. */
+function boolEnv(env: Env, name: string, fallback: boolean): boolean {
+  const raw = env[name] || String(fallback);
+  if (raw !== "true" && raw !== "false") {
+    throw new ConfigError(`${name} must be "true" or "false", got ${JSON.stringify(raw)}`);
+  }
+  return raw === "true";
+}
+
 /** Like intEnv, but 0 is a value too (for settings where 0 means "never"). */
 function nonNegativeIntEnv(env: Env, name: string, fallback: number, max: number): number {
   const raw = env[name];
@@ -337,13 +352,9 @@ function loadClaims(env: Env, prefix: string, issuer: string): { preset: OidcPre
   const emailClaims = env[emailVar] ? listEnv(env, emailVar).map((c) => claimName(emailVar, c)) : [...base.emailClaims];
   if (emailClaims.length === 0) throw new ConfigError(`${emailVar} names no claim`);
   const trustVar = `${prefix}TRUST_EMAIL`;
-  const trustRaw = env[trustVar] || String(base.trustEmail);
-  if (trustRaw !== "true" && trustRaw !== "false") {
-    throw new ConfigError(`${trustVar} must be "true" or "false", got ${JSON.stringify(trustRaw)}`);
-  }
   // `email_verified` speaks for the `email` claim only: an address from any
   // other claim is unverified, so reading one needs the provider trusted.
-  const trustEmail = trustRaw === "true";
+  const trustEmail = boolEnv(env, trustVar, base.trustEmail);
   const unverifiable = emailClaims.filter((c) => c !== "email");
   if (!trustEmail && unverifiable.length > 0) {
     throw new ConfigError(
@@ -415,10 +426,7 @@ function loadOidc(env: Env, baseUrlSet: boolean): OidcConfig {
       ...loadClaims(env, prefix, issuer),
     });
   }
-  const signupRaw = env.YAP_OIDC_SIGNUP || "false";
-  if (signupRaw !== "true" && signupRaw !== "false") {
-    throw new ConfigError(`YAP_OIDC_SIGNUP must be "true" or "false", got ${JSON.stringify(signupRaw)}`);
-  }
+  const signup = boolEnv(env, "YAP_OIDC_SIGNUP", false);
   const allow = listEnv(env, "YAP_OIDC_ALLOW").map((entry) => entry.toLowerCase());
   for (const entry of allow) {
     const at = entry.indexOf("@");
@@ -426,7 +434,7 @@ function loadOidc(env: Env, baseUrlSet: boolean): OidcConfig {
       throw new ConfigError(`YAP_OIDC_ALLOW: ${JSON.stringify(entry)} is neither an address nor an @domain`);
     }
   }
-  return { providers, signup: signupRaw === "true", allow };
+  return { providers, signup, allow };
 }
 
 /**
@@ -589,6 +597,8 @@ export function loadConfig(env: Env = process.env): YapConfig {
     oauthMaxRole,
     oidc,
     keyLogin,
+    mcpLegacyOnly: boolEnv(env, "YAP_MCP_LEGACY_ONLY", false),
+    mcpEvents: boolEnv(env, "YAP_MCP_EVENTS", true),
     maxFileSizeBytes: intEnv(env, "YAP_MAX_FILE_SIZE_BYTES", 50 * 1024 * 1024),
     mimeAllowlist,
     sideloadEnabled: env.YAP_SIDELOAD_ENABLED !== "false",
