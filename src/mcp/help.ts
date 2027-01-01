@@ -79,7 +79,8 @@ items), static files, and services.
   no network, browser storage, form submit, alert or confirm. At most ${ARTIFACT_LIMITS.atOnce} calls run at once and
   ${ARTIFACT_LIMITS.perMinute} start in a minute. Read data from items, never write it into the page;
   hide what role does not allow; set values with textContent, never innerHTML;
-  use buttons with click handlers; save a date or text field from a button, not
+  use buttons with click handlers set from
+  script, as onclick= and other handler attributes do not run; save a date or text field from a button, not
   on change; ask before deleting, inside the page; work in light and dark and
   at phone width. The page works through the
   artifact_data tool, which is for the page; you use call.

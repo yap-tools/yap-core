@@ -90,6 +90,8 @@ describe("the artifact guide", () => {
       const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
       expect(() => new Function(script)).not.toThrow();
       expect(html).not.toMatch(/innerHTML|<form|confirm\(|alert\(|localStorage|https?:/);
+      // The page's policy runs no handler attributes.
+      expect(html.replace(/<script>[\s\S]*<\/script>/, "")).not.toMatch(/<[^>]*\son[a-z]+\s*=/i);
     }
   });
 });

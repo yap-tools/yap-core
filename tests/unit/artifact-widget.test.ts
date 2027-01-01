@@ -246,6 +246,14 @@ describe("artifact widget: the frame", () => {
   });
 });
 
+describe("artifact widget: the page's policy", () => {
+  it("asks for no handler attributes to run, and still for inline script elements", () => {
+    const directives = ARTIFACT_PAGE_CSP.split("; ");
+    expect(directives).toContain("script-src-attr 'none'");
+    expect(directives).toContain("script-src 'unsafe-inline'");
+  });
+});
+
 describe("artifact widget: what it passes on", () => {
   it("only artifact_data, with the id it was opened with", async () => {
     const w = openWidget();

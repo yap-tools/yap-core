@@ -17,8 +17,8 @@ You do not see the page yourself. Keep it small, and ask the user how it looks.
 
 - **Data belongs in items, never in the page.** Read it when the page opens. Do not copy items, names or numbers into the HTML: they go stale, and anyone who can read the bundle can read the HTML. If the tool needs something the bundle has no place for, add a property or an item type first.
 - **Hide what the viewer may not do.** Check `yap.context.role` and leave the control out, rather than showing it disabled. Show a value they may only read as text; a checkbox may stay, disabled. An element's `hidden` loses to a `display` of your own, so with `hidden` also write `[hidden] { display: none !important; }`. The rights: ticking and editing need `edit_items`, reading items needs `read_items`, files need `read_files`, running a service and reading a run need `run_services`.
-- **Escape every value drawn from Yap.** Set it with `textContent` or as a property of an element. Never put a value into `innerHTML`: a title may hold `<` or a script.
-- **Use buttons with click handlers.** Form submits do not work. Use `<button type="button">`, and handle Enter with `keydown` where it helps.
+- **Escape every value drawn from Yap.** Set it with `textContent` or as a property of an element. Never put a value into `innerHTML`: a title may hold `<` or a script. That handler attributes do not run is a second layer and does not make untrusted HTML safe: such a value can still change what the page shows, bring a frame with script of its own, and in WebKit bring a `javascript:` link that runs in the page when clicked.
+- **Use buttons with click handlers, set from script.** Handler attributes such as `onclick="…"` or `onerror="…"` do not run, in the page's HTML or in HTML a script adds: use `button.onclick = …` or `addEventListener`. Form submits do not work. Use `<button type="button">`, and handle Enter with `keydown` where it helps.
 - **Save a field when the viewer is done with it.** A date field fires `change` while the date is still being typed, and is empty in between, so saving on `change` stores a wrong date or none. Save text, numbers and dates from a button beside the field, or on `blur` if the value differs from what is stored. A checkbox or a select can save on `change`.
 - **Ask before deleting, inside the page.** `confirm` and `alert` do nothing. Let the first press turn the button into a question, and delete on the second.
 - **Work in light and dark.** Set the root's `color-scheme` from `yap.context.theme`, and give each colour of your own in both with `light-dark(…, …)`. Text and background then follow by themselves.
@@ -196,7 +196,7 @@ An error the page does not catch is shown as a line above it. Work inside `async
 
 - The HTML is at most 1 MB.
 - Script and style must be inline or [assets](#assets) of the bundle. Images and fonts come from `data:` or `blob:` addresses; for images use `data:`, as [Images](#images) says. Nothing is loaded from the network, so a library or a font has to be published as an asset first (`sideload_asset` takes one from the web). For a simple chart, elements or inline SVG are enough.
-- Not available: `fetch`, browser storage, cookies, `eval`, workers, frames, form submits, `alert`, `confirm`, `prompt`, links that open a page, and new windows.
+- Not available: `fetch`, browser storage, cookies, `eval`, workers, frames that load an address, form submits, `alert`, `confirm`, `prompt`, links that open a page, new windows, and handler attributes such as `onclick="…"`.
 - What must be kept goes in an item. What is lost when the page closes can be a variable.
 - At most 20 calls run at once and 120 start in any 60 seconds, files and assets included. Over that a call rejects with `too_many_requests`.
 - The frame follows the page's height, up to 10,000 pixels; past that the page scrolls. Do not size the page by the window (`100vh`).
