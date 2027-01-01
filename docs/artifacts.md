@@ -187,7 +187,7 @@ start().catch((e) => { message.textContent = "The page could not start: " + e.me
 | `not_found` | The item, doc, file, service or run is gone, or the viewer lost access. For an asset: it is not in the artifact's `assets` | Load the data again |
 | `conflict` | The artifact was saved with another revision of the asset since the page opened | Ask the viewer to open it again |
 | `invalid_request` | A value or param was not accepted | Show the `message`: it names the property |
-| `too_many_requests` | Too many calls | Wait, then try again |
+| `too_many_requests` | Too many calls, or from `run_service`: the viewer has too many runs going, here or elsewhere. No run was started | Wait, then try again |
 | anything else | The server, or the way to it, failed. `bad_gateway`: a file's bytes could not be fetched. `internal` from `yap.dataURL`: they came, but `the file could not be read` | Say it did not work and offer to try again. A write may have gone through, so load the data first. For `run_service`, see [Services](#services) |
 
 An error the page does not catch is shown as a line above it. Work inside `async` functions: Safari, and every browser on iPhone, hides the text of an error thrown anywhere else.

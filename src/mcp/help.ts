@@ -172,7 +172,10 @@ items), static files, and services.
   already terminal, otherwise it keeps going on the server and nothing is lost
   by giving up on the wait. A failed run is a record with status "failed" and
   an error string, not a call error, so read run.status before reporting
-  success. list_runs is the bundle's run log. All three need run_services.
+  success. One user can have only so many runs going at once, schedules
+  included: beyond that a start is refused with too_many_requests and no run
+  is created, so wait for one to finish. list_runs is the bundle's run log.
+  All three need run_services.
   A run records who started it (user_id) and how (source: mcp, rest, hook, or
   schedule — with schedule_id for the last).
 - **Schedule** — a cron (5-field, in an IANA timezone, UTC by default) that

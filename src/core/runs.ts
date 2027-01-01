@@ -39,6 +39,11 @@
  * handle is likewise created and disposed here — one per run, released in a
  * `finally` at race end.
  *
+ * One user can have only so many runs in flight
+ * (`config.maxRunsInFlightPerUser`), over all bundles and whatever started
+ * them: `runService` is the only way a run starts, so the limit sits there.
+ * See `takePlace`.
+ *
  * The outcome is serialized inside the attempt, not while writing the row: a
  * result JSON cannot represent (circular, BigInt) is the driver's bug and
  * becomes an ordinary failure, never a run stranded in `running`.
@@ -53,7 +58,7 @@ import { getBundleContext, requireBundleCapability } from "./bundles.js";
 import { createEgress, type Egress } from "./drivers/egress.js";
 import type { DriverRegistry } from "./drivers/registry.js";
 import type { DriverDefinition, RunContext } from "./drivers/types.js";
-import { type ErrorCode, invalid, notFound, YapError } from "./errors.js";
+import { type ErrorCode, invalid, notFound, tooManyRequests, YapError } from "./errors.js";
 import { currentOrigin, logged, transact, type Change, type ChangeOrigin } from "./events.js";
 import { clampLimit, decodeCursor, toPage } from "./pagination.js";
 import {
@@ -648,10 +653,44 @@ async function raceWithTimer(promise: Promise<void>, ms: number): Promise<void> 
 }
 
 /**
+ * Runs in flight per user id, the user being the one the run runs as. It
+ * belongs to the process, not to a caller's `RunEnv`, so every surface shares
+ * it. A restart starts from zero, which fits boot recovery: no run survives
+ * one. Several processes on one database each keep their own count.
+ */
+const inFlight = new Map<string, number>();
+
+/**
+ * Takes a place among the user's runs in flight, or refuses with 429. Returns
+ * the function that gives it back; call it exactly once. Synchronous on
+ * purpose: with no `await` between the check and the count, two starts at the
+ * same moment cannot both take the last place.
+ */
+function takePlace(userId: string, limit: number): () => void {
+  const mine = inFlight.get(userId) ?? 0;
+  if (limit > 0 && mine >= limit) {
+    throw tooManyRequests(
+      `too many runs in flight for this user (at most ${limit}): wait for a run to finish, then try again`,
+      { limit },
+    );
+  }
+  inFlight.set(userId, mine + 1);
+  return () => {
+    const left = inFlight.get(userId)! - 1;
+    if (left > 0) inFlight.set(userId, left);
+    else inFlight.delete(userId);
+  };
+}
+
+/**
  * Starts a run. Returns as soon as `waitMs` elapses or the run finishes,
  * whichever is first — so the returned record may still be `queued`/`running`
  * and the caller polls `getRun`. `waitMs` is used raw: adapters clamp it to
  * `config.runWaitCapMs`, internal callers deliberately exceed the cap.
+ *
+ * Refused with `too_many_requests`, before a row exists, when the user already
+ * has `config.maxRunsInFlightPerUser` runs in flight. The place is held until
+ * execution ends, not until this returns.
  */
 export async function runService(
   env: RunEnv,
@@ -695,14 +734,20 @@ export async function runService(
     source: input.source,
     scheduleId: input.scheduleId ?? null,
   };
-  await logged(db, (tx) => tx.insert(runs).values(row), {
-    kind: "run",
-    op: "create",
-    entityId: runId,
-    bundleId,
-    spaceId: bundleCtx.space.id,
-    status: "queued",
-  });
+  const givePlaceBack = takePlace(userId, env.config.maxRunsInFlightPerUser);
+  try {
+    await logged(db, (tx) => tx.insert(runs).values(row), {
+      kind: "run",
+      op: "create",
+      entityId: runId,
+      bundleId,
+      spaceId: bundleCtx.space.id,
+      status: "queued",
+    });
+  } catch (err) {
+    givePlaceBack();
+    throw err;
+  }
 
   // Floating on purpose: the wait window must be honoured even for a run that
   // outlives it. `execute` swallows every outcome into the row, so this
@@ -722,13 +767,13 @@ export async function runService(
       secretsEncrypted: service.secretsEncrypted,
     },
     origin,
-  }).catch(
-    () => {
+  })
+    .catch(() => {
       // `execute` funnels everything into the row and does not reject; this is
       // the belt-and-braces that keeps an unawaited run from ever surfacing as
       // an unhandled rejection.
-    },
-  );
+    })
+    .finally(givePlaceBack);
   if (input.waitMs !== undefined && input.waitMs > 0) await raceWithTimer(execution, input.waitMs);
   return await readRun(db, runId);
 }

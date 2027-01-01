@@ -216,6 +216,8 @@ export interface YapConfig {
   runWaitCapMs: number;
   /** Operator ceiling on a driver action's own timeout; unset = no cap. */
   runTimeoutCapMs?: number;
+  /** Service runs one user may have in flight on this process; a start beyond it is refused with 429. 0 = no limit. */
+  maxRunsInFlightPerUser: number;
   /** Terminal runs older than this are pruned by the retention sweep. */
   runRetentionDays: number;
   /** Change-log events older than this are pruned by the same sweep; 0 keeps them forever. */
@@ -608,6 +610,7 @@ export function loadConfig(env: Env = process.env): YapConfig {
     warnings,
     runWaitCapMs: intEnv(env, "YAP_RUN_WAIT_CAP_MS", DEFAULT_RUN_WAIT_CAP_MS, MAX_TIMER_MS),
     runTimeoutCapMs: optionalIntEnv(env, "YAP_RUN_TIMEOUT_CAP_MS", MAX_TIMER_MS),
+    maxRunsInFlightPerUser: nonNegativeIntEnv(env, "YAP_MAX_RUNS_IN_FLIGHT_PER_USER", 50, 100_000),
     runRetentionDays: intEnv(env, "YAP_RUN_RETENTION_DAYS", 7),
     // Bounded so the cutoff date stays a date: 100 years is "forever" in practice, and 0 says so outright.
     eventRetentionDays: nonNegativeIntEnv(env, "YAP_EVENT_RETENTION_DAYS", 7, 36_500),

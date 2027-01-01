@@ -590,6 +590,7 @@ not found, and comes up on the new code at its next restart.
 | `YAP_EGRESS_ALLOW_HOSTS` | *(empty)* | Comma list of exact host names and IP addresses that may reach private addresses through any driver's egress (the SSRF guard's exceptions). No wildcards or CIDR ranges: an entry with `*` or `/` stops startup. An allowed name stands for every address it resolves to, private and metadata addresses included, so list only names you control. The older names `YAP_HOOK_TIMEOUT_MS` and `YAP_HOOK_ALLOW_HOSTS` are still read when the new one is unset, with a warning at startup |
 | `YAP_RUN_WAIT_CAP_MS` | 25000 | Ceiling on a caller's `wait_ms`: how long `run_service`/`POST /v1/services/:id/run` may block before returning a still-running run |
 | `YAP_RUN_TIMEOUT_CAP_MS` | *(unset = uncapped)* | Operator ceiling on any driver action's own `timeoutMs` |
+| `YAP_MAX_RUNS_IN_FLIGHT_PER_USER` | 50 | Service runs one user may have in flight on one process, over all bundles; a start beyond it is refused with 429. `0` = no limit (see *Runs in flight*) |
 | `YAP_RUN_RETENTION_DAYS` | 7 | Terminal runs (`succeeded`/`failed`) older than this are pruned |
 | `YAP_EVENT_RETENTION_DAYS` | 7 | Change-log events older than this are pruned, in batches, on the sweep interval; `0` keeps them forever ([docs/change-log.md](docs/change-log.md)) |
 | `YAP_EVENTS_MAX_CONNECTIONS` | 500 | Open event-feed connections (`GET /v1/events`) one process serves at once; beyond it, 429 ([docs/events-feed.md](docs/events-feed.md)) |
@@ -1410,6 +1411,18 @@ be the instance's externally reachable origin (https except on loopback).
   for the legacy fire surfaces, or `schedule`) and, for a scheduled run,
   `scheduleId`. Runs recorded before these fields existed carry them as null.
 
+  **Runs in flight.** One user can have at most
+  `YAP_MAX_RUNS_IN_FLIGHT_PER_USER` runs going at once (default 50, `0` for no
+  limit), counted over all bundles and however they were started: MCP, REST,
+  an artifact's page, the legacy hook paths, or a schedule, which counts
+  against its owner. At the limit a start is refused with `too_many_requests`
+  (429, `details: {limit}`) before a run is created. Nothing is queued: wait
+  for a run to finish, then start it again. A run holds its place until it has
+  ended, also after the caller's `wait_ms` has run out. The count is kept in
+  memory, per process: a restart sets it to zero, and several processes
+  sharing a database each allow that many. It limits runs, not the machine: a
+  driver that ignores its timeout can go on working after its run has ended.
+
 - **Schedules** run a service on a cron, inside the server — no outside cron
   needed. A schedule is its own object in the bundle, not a field on the
   service, so one service can carry several (different params, different
@@ -1449,8 +1462,9 @@ be the instance's externally reachable origin (https except on loopback).
   schedule's previous run is still `queued` or `running` is skipped and
   recorded in `lastSkippedAt`, not as a failed run. Any other refusal — the
   service's params or pins changed under the schedule, its driver was
-  uninstalled — lands in `lastError` and the schedule stays on. Missed ticks
-  (the server was down) are not caught up; the next one fires normally.
+  uninstalled, the owner has too many runs in flight — lands in `lastError`
+  and the schedule stays on. Missed ticks (the server was down) are not
+  caught up; the next one fires normally.
   Deleting a service deletes its schedules; deleting a schedule keeps its
   runs. Failure notifications and retries are not part of Core: a scheduled
   run's outcome is its ordinary run record.
