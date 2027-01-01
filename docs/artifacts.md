@@ -16,7 +16,7 @@ You do not see the page yourself. Keep it small, and ask the user how it looks.
 ## Rules
 
 - **Data belongs in items, never in the page.** Read it when the page opens. Do not copy items, names or numbers into the HTML: they go stale, and anyone who can read the bundle can read the HTML. If the tool needs something the bundle has no place for, add a property or an item type first.
-- **Hide what the viewer may not do.** Check `yap.context.role` and leave the control out, rather than showing it disabled. Show a value they may only read as text; a checkbox may stay, disabled. An element's `hidden` loses to a `display` of your own, so with `hidden` also write `[hidden] { display: none !important; }`. The rights: ticking and editing need `edit_items`, reading items needs `read_items`, files need `read_files`.
+- **Hide what the viewer may not do.** Check `yap.context.role` and leave the control out, rather than showing it disabled. Show a value they may only read as text; a checkbox may stay, disabled. An element's `hidden` loses to a `display` of your own, so with `hidden` also write `[hidden] { display: none !important; }`. The rights: ticking and editing need `edit_items`, reading items needs `read_items`, files need `read_files`, running a service and reading a run need `run_services`.
 - **Escape every value drawn from Yap.** Set it with `textContent` or as a property of an element. Never put a value into `innerHTML`: a title may hold `<` or a script.
 - **Use buttons with click handlers.** Form submits do not work. Use `<button type="button">`, and handle Enter with `keydown` where it helps.
 - **Save a field when the viewer is done with it.** A date field fires `change` while the date is still being typed, and is empty in between, so saving on `change` stores a wrong date or none. Save text, numbers and dates from a button beside the field, or on `blur` if the value differs from what is stored. A checkbox or a select can save on `change`.
@@ -48,6 +48,8 @@ The ops are the `call` tools of the same names, with the same params and results
 | `get_doc`, `read_docs` | `{id}`, `{ids?}` | a doc with its `content`, `{data: [doc]}` |
 | `list_files` | `{}` | `{data: [{id, name, mimeType, size, status, createdAt}]}` |
 | `show_file` | `{ref: "file://<id>"}`, a file in this bundle | an expiring link, which the page cannot open: use `yap.dataURL` or `yap.file` |
+| `run_service` | `{id, action?, params?, wait_ms?}`, `id` the service's name or id | the run: see [Services](#services) |
+| `get_run` | `{id}`, the run's | the run as it is now |
 
 - **An item** is `{id, itemType, createdAt, updatedAt, values}`, and `values` goes by property name. A property without a value is missing from `values`, so an unticked box may be `undefined` rather than `false`. A `multi` property is an array. In `set`, `null` clears a property.
 - **Filters** are `[{property, op, value}]`, all of which must hold; `op` is `eq`, `neq`, `contains`, `gt`, `gte`, `lt`, `lte` or `in`. An item without a value matches none of them, `neq` included, so to find what is not done, get the items and look in the page. **Sort** is one `{property, direction}`, direction `"asc"` or `"desc"`.
@@ -56,6 +58,33 @@ The ops are the `call` tools of the same names, with the same params and results
 - **References.** An `item` property holds `item://<id>`. To show the item's name, cut off `item://` and get the item with `get_items`, all of them in one call.
 
 Several items can go in one `create_items`, `update_items` or `delete_items`. Do that rather than one call each.
+
+## Services
+
+A page can start the services of its bundle and read the runs back. `load_bundle` says which there are, with their actions and params; `yap.context` does not. `action` can be left out when the service has only one.
+
+```js
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+async function runService(id, params) {
+  let run = await yap.call("run_service", { id, params, wait_ms: 10000 });
+  while (run.status !== "succeeded" && run.status !== "failed") {
+    await pause(3000);
+    run = await yap.call("get_run", { id: run.id });
+  }
+  if (run.status === "failed") throw new Error(run.error);
+  return run.result;
+}
+```
+
+- **A run** is `{id, status, params, result, error, …}`, and `status` goes from `queued` and `running` to `succeeded` or `failed`. What `result` holds is up to the service: run it once over `call` to see.
+- **A failed run resolves.** `yap.call` rejects only when the run could not be started or read. Look at `status` before using `result`; `error` says what went wrong. A service with the `http` driver succeeds whenever an answer came, so there also check `result.status`, the HTTP status.
+- **`wait_ms`** is how long the answer may wait for the run to finish, 25 seconds at most unless the server is set otherwise. A run that takes longer goes on, and comes back unfinished. Ask for it with `get_run`, with a pause between: a waiting call holds one of the page's 20, and each question counts towards the 120 a minute.
+- **Do not start it again because no answer came.** The run may have started all the same, and a second one sends the mail twice. If the action does something, say that the outcome is not known, and let the viewer decide. Only an action that just reads can be started again.
+- **Start what acts from a button, never by itself when the page opens.** Turn the button off while the run is going.
+- **A result is text from outside**, such as a mail anyone could have written. Set it with `textContent`. Never put it in HTML, in script or in an address, not even in `src` or `href`.
+- **Params and results are kept** in the bundle's run log for a time, and everyone with `run_services` on the bundle can read them there.
+- The page runs a service with the viewer's rights. Which actions and params are open, and whether the service is approved, is decided on the service, as for any caller.
 
 ## Images
 
@@ -154,12 +183,12 @@ start().catch((e) => { message.textContent = "The page could not start: " + e.me
 
 | `code` | What it means | What the page does |
 |---|---|---|
-| `forbidden` | The viewer may not do this. Their role can change while the page is open | Say so, and leave the rest working. Do not try again |
-| `not_found` | The item, doc or file is gone, or the viewer lost access. For an asset: it is not in the artifact's `assets` | Load the data again |
+| `forbidden` | The viewer may not do this, or the service is not approved yet. Their role can change while the page is open | Say so, and leave the rest working. Do not try again |
+| `not_found` | The item, doc, file, service or run is gone, or the viewer lost access. For an asset: it is not in the artifact's `assets` | Load the data again |
 | `conflict` | The artifact was saved with another revision of the asset since the page opened | Ask the viewer to open it again |
 | `invalid_request` | A value or param was not accepted | Show the `message`: it names the property |
 | `too_many_requests` | Too many calls | Wait, then try again |
-| anything else | The server, or the way to it, failed. `bad_gateway`: a file's bytes could not be fetched. `internal` from `yap.dataURL`: they came, but `the file could not be read` | Say it did not work and offer to try again. A write may have gone through, so load the data first |
+| anything else | The server, or the way to it, failed. `bad_gateway`: a file's bytes could not be fetched. `internal` from `yap.dataURL`: they came, but `the file could not be read` | Say it did not work and offer to try again. A write may have gone through, so load the data first. For `run_service`, see [Services](#services) |
 
 An error the page does not catch is shown as a line above it. Work inside `async` functions: Safari, and every browser on iPhone, hides the text of an error thrown anywhere else.
 
@@ -173,8 +202,8 @@ An error the page does not catch is shown as a line above it. Work inside `async
 - The frame follows the page's height, up to 10,000 pixels; past that the page scrolls. Do not size the page by the window (`100vh`).
 - Leave no room for the host's own controls in full screen. The widget around the page does that, by what the host reports.
 - The page does not hear of changes made elsewhere. Load the data again after a write, or give the viewer a button for it.
-- A page cannot run services, or change docs, files, assets, the schema or roles, and it can load only the assets it was saved with.
-- A page has ways to send out what it can read that browsers do not close, so keep artifacts to bundles where everyone who holds `edit_bundles` is trusted.
+- A page cannot list runs, schedule or change services, or change docs, files, assets, the schema or roles, and it can load only the assets it was saved with.
+- A page has ways to send out what it can read that browsers do not close, and it can act and send data through any service the viewer may run. This goes for every page, also those written before pages could run services. So keep artifacts to bundles where everyone who holds `edit_bundles` is trusted.
 
 ## Example: a checklist
 

@@ -814,15 +814,15 @@ therefore not secret: data belongs in the bundle's items, never in the page.
 
 `show_artifact {space_id, bundle_id, artifact}` opens one in the chat, on a host
 that renders widgets. The page runs in a locked frame without network and gets
-one object, `yap`: `yap.call(op, params)` to read and write the bundle,
-`yap.dataURL(ref)` for an image to show, `yap.file(ref)` for a file's bytes and
+one object, `yap`: `yap.call(op, params)` to read and write the bundle and run
+its services, `yap.dataURL(ref)` for an image to show, `yap.file(ref)` for a file's bytes and
 `yap.script`, `yap.style` and `yap.assetURL` for its assets, and
 `yap.context` for the schema, the viewer's capabilities and the theme. The guide
 to writing a page, with two examples, is [docs/artifacts.md](docs/artifacts.md);
 an agent gets it over MCP with `help {topic: "artifacts"}`. How the page is held
 and the known limits are in [docs/artifact-frame.md](docs/artifact-frame.md). One of those limits matters for
 who may write one: a page has ways to send data out that browsers do not close,
-so keep artifacts to bundles where you trust everyone who holds `edit_bundles`.
+and it can act through any service its viewer may run, so keep artifacts to bundles where you trust everyone who holds `edit_bundles`.
 
 Behind `yap` is one MCP tool, `artifact_data`, and the widget forwards calls to
 no other, always for the one artifact it shows. The server itself cannot tell a
@@ -837,12 +837,13 @@ looked up from the artifact, never taken from the caller. The ops:
 | `query_items`, `get_items`, `create_items`, `update_items`, `delete_items` | the bundle's items |
 | `get_doc`, `read_docs` | the bundle's docs |
 | `list_files`, `show_file` | the bundle's files; `show_file` takes only a `file://` reference to a file in this bundle, never a web address |
+| `run_service`, `get_run` | the bundle's services: start a run, read one back. Needs `run_services`; approval, allowed actions, params and pins hold as for any caller |
 
 Each op after those two is the `call` tool of the same name, with its params,
 results and errors. The answer is `{op, ok, durationMs, result}`, or
 `{op, ok: false, durationMs, error: {code, message, details?}}`. Anything else
-(services, schema, roles, doc and file writes) is refused as an unknown op, and
-an artifact the user cannot reach is `not_found`.
+(the run log, schedules, writing services, schema, roles, doc and file writes)
+is refused as an unknown op, and an artifact the user cannot reach is `not_found`.
 
 It runs as the connected user, checked on every call: their current role,
 narrowed by the scope of their key or connection. The artifact has no rights of

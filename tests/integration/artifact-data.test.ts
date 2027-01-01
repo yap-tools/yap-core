@@ -4,18 +4,36 @@
  * (even by a user who has both), that the caller's own role and scope decide
  * what an op may do, and that every other operation is unknown to it.
  */
+import { createServer, type Server } from "node:http";
+
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { DRIVER_API, type DriverDefinition } from "../../src/core/drivers/types.js";
 import { describeEachAdapter } from "../helpers/adapters.js";
 import { apiClient, type ApiClient } from "../helpers/api.js";
 import { bootTestApp, TEST_SYSADMIN_KEY, type TestApp } from "../helpers/app.js";
 import { connectMcp, type McpTestClient } from "../helpers/mcp.js";
 import { connectApp } from "../helpers/oauth.js";
+import { listenOnLoopback } from "../helpers/ports.js";
 
 const OPS = [
   "open", "asset", "query_items", "get_items", "create_items", "update_items", "delete_items",
-  "get_doc", "read_docs", "list_files", "show_file",
+  "get_doc", "read_docs", "list_files", "show_file", "run_service", "get_run",
 ];
+const twoActions: DriverDefinition = {
+  name: "two",
+  api: DRIVER_API,
+  description: "Test driver with an action a service can leave out.",
+  egress: false,
+  configSchema: { jsonSchema: { type: "object", properties: {} }, secrets: [] },
+  validateConfig() {},
+  actions: {
+    read: { description: "Reads.", params: [], timeoutMs: 5000 },
+    send: { description: "Sends.", params: [], timeoutMs: 5000 },
+  },
+  run: async () => ({}),
+};
 const HTML = "<!doctype html><h1>Day sheet</h1>";
 
 /** One bundle's worth of content, made through REST. */
@@ -38,6 +56,11 @@ describeEachAdapter("artifact_data", (adapter) => {
   let own: Content;
   let other: Content;
   const clients: McpTestClient[] = [];
+  /** What the services call: every request it got, and an answer held back until `release`. */
+  let target: Server;
+  let targetPort: number;
+  const received: string[] = [];
+  let release = () => {};
 
   const connect = async (key: string): Promise<McpTestClient> => {
     const client = await connectMcp(app.baseUrl, key);
@@ -85,7 +108,19 @@ describeEachAdapter("artifact_data", (adapter) => {
   };
 
   beforeAll(async () => {
-    app = await bootTestApp({}, await adapter.makeDb());
+    target = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        received.push(req.url!);
+        const answer = () => void (res.headersSent || res.writeHead(200, { "content-type": "application/json" }).end('{"mail":"<b>hi</b>"}'));
+        if (req.url === "/held") release = answer;
+        else if (req.url === "/broken") req.socket.destroy();
+        else answer();
+      });
+    });
+    targetPort = await listenOnLoopback(target);
+    app = await bootTestApp({ YAP_EGRESS_ALLOW_HOSTS: "127.0.0.1" }, await adapter.makeDb());
+    app.server.registry.register(twoActions);
     sysadmin = apiClient(app.baseUrl, TEST_SYSADMIN_KEY);
     aliceKey = (await sysadmin.post("/v1/users", { name: "Alice" })).body.initialKey.key;
     alice = apiClient(app.baseUrl, aliceKey);
@@ -101,6 +136,8 @@ describeEachAdapter("artifact_data", (adapter) => {
   afterAll(async () => {
     for (const client of clients) await client.close().catch(() => {});
     await app.stop();
+    release();
+    await new Promise((resolve) => target.close(resolve));
   });
 
   it("is declared for the app only", async () => {
@@ -251,12 +288,138 @@ describeEachAdapter("artifact_data", (adapter) => {
   it("refuses every other operation as unknown, listing the valid ones", async () => {
     const { second_tier } = await aliceMcp.call("get_tools");
     const others = Object.keys(second_tier).filter((name) => !OPS.includes(name));
-    expect(others).toEqual(expect.arrayContaining(["run_service", "create_service", "add_property", "grant_role", "patch_doc", "get_artifact", "upload_request"]));
+    expect(others).toEqual(expect.arrayContaining(["list_runs", "get_service", "fire_hook", "list_schedules", "create_schedule", "update_schedule", "delete_schedule", "create_service", "update_service", "add_property", "grant_role", "patch_doc", "get_artifact", "upload_request"]));
     for (const op of [...others, "nope", "", "constructor", "__proto__", "toString"]) {
       const { ok, error } = await data(aliceMcp, op, {});
       expect(ok, op).toBe(false);
       expect(error, op).toEqual({ code: "invalid_request", message: `unknown op "${op}" (available: ${OPS.join(", ")})` });
     }
+  });
+
+  describe("the bundle's services", () => {
+    const service = async (bundleId: string, name: string, extra: Record<string, unknown> = {}) => {
+      const { status, body } = await alice.post(`/v1/bundles/${bundleId}/services`, {
+        name,
+        params: [{ name: "text" }, { name: "to" }],
+        pins: { to: "ops" },
+        config: { url: `http://127.0.0.1:${targetPort}/${name}`, method: "POST", body_json: { text: "{{text}}", to: "{{to}}" } },
+        ...extra,
+      });
+      expect(status, JSON.stringify(body)).toBe(201);
+      return body.id as string;
+    };
+    const go = { id: "mail", params: { text: "hi" }, wait_ms: 5_000 };
+    let otherService: string;
+
+    beforeAll(async () => {
+      await service(own.bundleId, "mail");
+      await service(own.bundleId, "held");
+      await service(own.bundleId, "broken");
+      otherService = await service(other.bundleId, "elsewhere");
+    });
+
+    it("run within wait_ms, and give the record `call` gives", async () => {
+      const ran = await data(aliceMcp, "run_service", go);
+      expect(ran.ok, JSON.stringify(ran)).toBe(true);
+      expect(ran.result).toMatchObject({ bundleId: own.bundleId, serviceName: "mail", status: "succeeded", source: "mcp", params: { text: "hi" } });
+      expect(JSON.stringify(ran.result.result)).toContain("<b>hi</b>");
+      const read = await data(aliceMcp, "get_run", { id: ran.result.id });
+      expect(read.result).toEqual(ran.result);
+      expect(read.result).toEqual((await viaCall(aliceMcp, "get_run", { id: ran.result.id })).result);
+      // The same fields either way, and none that name a pin.
+      const called = (await viaCall(aliceMcp, "run_service", go)).result;
+      expect(Object.keys(called)).toEqual(Object.keys(ran.result));
+      expect(JSON.stringify(ran.result)).not.toContain("ops");
+    });
+
+    it("are read by polling when the run outlasts the wait", async () => {
+      const started = await data(aliceMcp, "run_service", { ...go, id: "held" });
+      // Not awaited to the end: the target answers only when told to.
+      expect(started.result.status).toBe("running");
+      const { id } = started.result;
+      expect((await data(aliceMcp, "get_run", { id })).result.status).toBe("running");
+      release();
+      await expect.poll(async () => (await data(aliceMcp, "get_run", { id })).result.status).toBe("succeeded");
+    });
+
+    it("a failed run is a result, not an error", async () => {
+      const ran = await data(aliceMcp, "run_service", { ...go, id: "broken" });
+      expect(ran.ok).toBe(true);
+      expect(ran.result).toMatchObject({ status: "failed", error: expect.any(String) });
+    });
+
+    it("of another bundle, and their runs, are not found, for a user who may run both", async () => {
+      const elsewhere = (await alice.post(`/v1/services/${otherService}/run`, { params: { text: "x" }, wait_ms: 5_000 })).body;
+      expect(elsewhere.status).toBe("succeeded");
+      const before = received.length;
+      for (const id of [otherService, "elsewhere"]) {
+        expect((await data(aliceMcp, "run_service", { ...go, id })).error, id).toEqual({ code: "not_found", message: `service ${id} not found` });
+      }
+      expect(received).toHaveLength(before);
+      for (const id of [elsewhere.id, "no-such-run"]) {
+        const missing = { code: "not_found", message: `run ${id} not found` };
+        expect((await data(aliceMcp, "get_run", { id })).error, id).toEqual(missing);
+        expect((await viaCall(aliceMcp, "get_run", { id })).error, id).toEqual(missing);
+      }
+      expect((await data(aliceMcp, "run_service", { ...go, bundle_id: other.bundleId })).error.code).toBe("invalid_request");
+      // Its own bundle, and REST, which names none, still read it.
+      const there = await aliceMcp.call("call", { space_id: spaceId, calls: [{ bundle_id: other.bundleId, tool: "get_run", params: { id: elsewhere.id } }] });
+      expect(there.results[0].result.id).toBe(elsewhere.id);
+      expect((await alice.get(`/v1/runs/${elsewhere.id}`)).body.id).toBe(elsewhere.id);
+    });
+
+    const expectRefused = async (mcp: McpTestClient, runId: string) => {
+      const before = received.length;
+      // A run that does not exist reads the same as one that does.
+      for (const [op, params] of [["run_service", go], ["get_run", { id: runId }], ["get_run", { id: "no-such-run" }]] as const) {
+        expect((await data(mcp, op, params)).error, op).toMatchObject({ code: "forbidden", details: { capability: "run_services" } });
+      }
+      expect(received).toHaveLength(before);
+    };
+
+    it("need run_services, checked on every call", async () => {
+      const { mcp, grants } = await member("Runner", ["read_items", "run_services"]);
+      const ran = await data(mcp, "run_service", go);
+      expect(ran.result.status).toBe("succeeded");
+      expect((await data(mcp, "get_run", { id: ran.result.id })).ok).toBe(true);
+      await alice.delete(`/v1/bundles/${own.bundleId}/grants/${grants.run_services}`);
+      await expectRefused(mcp, ran.result.id);
+      await expectRefused((await member("Watcher", ["read_items", "edit_items"])).mcp, ran.result.id);
+    });
+
+    it("are refused once the key is narrowed", async () => {
+      const { id, key } = (await alice.post("/v1/keys", { name: "page", scope: { role: "editor" } })).body;
+      const mcp = await connect(key);
+      const ran = await data(mcp, "run_service", go);
+      expect(ran.result.status).toBe("succeeded");
+      const { accessKeys } = app.db.tables;
+      await app.db.client.update(accessKeys).set({ scope: JSON.stringify({ role: "reader" }) }).where(eq(accessKeys.id, id));
+      await expectRefused(mcp, ran.result.id);
+    });
+
+    it("keep to approval, allowed actions, declared params and pins, as over call", async () => {
+      await service(own.bundleId, "box", { driver: "two", actions: ["read"], params: [], pins: undefined, config: {} });
+      expect((await data(aliceMcp, "run_service", { id: "box", wait_ms: 5_000 })).result.status).toBe("succeeded");
+      const made = await viaCall(aliceMcp, "create_service", {
+        name: "waiting",
+        params: [{ name: "text" }],
+        settings: { url: `http://127.0.0.1:${targetPort}/waiting`, method: "POST", body_json: { text: "{{text}}" } },
+      });
+      expect(made.ok, JSON.stringify(made)).toBe(true);
+      const before = received.length;
+      for (const [params, code] of [
+        [{ ...go, id: "waiting" }, "forbidden"],
+        [{ id: "box", action: "send" }, "invalid_request"],
+        [{ ...go, params: { text: "hi", url: "http://elsewhere.example" } }, "invalid_request"],
+        [{ ...go, params: { text: "hi", to: "someone" } }, "invalid_request"],
+        [{ params: go.params }, "invalid_request"],
+      ] as const) {
+        const answer = await data(aliceMcp, "run_service", params);
+        expect(answer.error?.code, JSON.stringify(params)).toBe(code);
+        expect(answer.error).toEqual((await viaCall(aliceMcp, "run_service", params)).error);
+      }
+      expect(received).toHaveLength(before);
+    });
   });
 
   describe("the caller's own rights decide", () => {

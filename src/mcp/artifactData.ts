@@ -24,6 +24,8 @@ const DATA_OPS = [
   "read_docs",
   "list_files",
   "show_file",
+  "run_service",
+  "get_run",
 ];
 
 /** Ops for the widget around the page, which refuses them to the page itself. */

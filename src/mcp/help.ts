@@ -69,8 +69,9 @@ items), static files, and services.
   you write or edit one: the whole guide, with two examples to start from. In
   short: the page gets one object, yap. await yap.call(op, params) runs
   query_items, get_items, create_items, update_items, delete_items, get_doc,
-  read_docs, list_files or show_file on the bundle, as the viewer, and rejects
-  with an error carrying code and message; img.src = await yap.dataURL(ref) shows an
+  read_docs, list_files, show_file, run_service or get_run on the bundle, as the
+  viewer, and rejects with an error carrying code and message (a failed run does
+  not reject: read its status); img.src = await yap.dataURL(ref) shows an
   image, by its file id or file:// reference; await yap.file(ref) gives any
   other file as a Blob; await yap.script(name), yap.style(name) and
   yap.assetURL(name) load the artifact's assets; yap.context holds the item types, the viewer's

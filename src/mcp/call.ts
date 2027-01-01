@@ -266,7 +266,7 @@ const EDIT_OP_NOTES =
 const ARTIFACT_DATA_RULE =
   "Data belongs in the bundle's items, never in the page: anyone who can read the bundle can read the html.";
 const ARTIFACT_PAGE_RULE =
-  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), shows an image with img.src = await yap.dataURL(ref), gets any other file as a Blob with await yap.file(ref), loads the assets it was saved with through await yap.script(name), await yap.style(name) and await yap.assetURL(name), and finds the item types, the viewer's role and the theme in yap.context. The guide has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
+  "The page runs in a locked frame: inline script and style only, no network, no browser storage, no form submits, no alert or confirm. It reads and writes through await yap.call(op, params) (query_items, update_items, ...), starts the bundle's services and reads the runs with the ops run_service and get_run, shows an image with img.src = await yap.dataURL(ref), gets any other file as a Blob with await yap.file(ref), loads the assets it was saved with through await yap.script(name), await yap.style(name) and await yap.assetURL(name), and finds the item types, the viewer's role and the theme in yap.context. The guide has the rules, what a call returns and two examples. show_artifact opens the page for the user.";
 
 const ARTIFACT_ASSETS_PARAM =
   'assets? (the bundle assets the page loads with yap.script, yap.style and yap.assetURL: the whole list, each a name or {name, revision}, revision a number or "latest"; ';
@@ -683,14 +683,11 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
   },
   get_run: {
     description:
-      "Read one run back: its status, the parameters it was given, the result or error, and its bundle I/O trail. Poll this after run_service until status is succeeded or failed. Params: id (the run id run_service returned).",
+      "Read one of the targeted bundle's runs back: its status, the parameters it was given, the result or error, and its bundle I/O trail. A run of another bundle is not_found. Poll this after run_service until status is succeeded or failed. Params: id (the run id run_service returned).",
     capability: "run_services",
     params: idParam,
-    // Access is decided by the run's *own* bundle, not by the bundle_id this
-    // call targets — that one only routes the call. A run the caller cannot see
-    // is a 404, indistinguishable from an id that never existed.
     handler: async (env, params) => ({
-      result: await runsCore.getRun(env, env.userId, String(params.id)),
+      result: await runsCore.getRunInBundle(env, env.userId, env.bundleId, String(params.id)),
     }),
   },
   list_runs: {
@@ -757,8 +754,8 @@ Same limits as sideload_file (plain GET, private addresses refused, also after a
       "Change a schedule: any of action, params (replaces the stored object), cron, timezone, enabled. The service it runs is fixed — schedule another service with create_schedule. Only the schedule's owner (the user who created it, whom it runs as) may change what or when it runs or turn it back on; anyone else with run_services may only disable it (enabled: false). Re-enabling clears the last error. Params: id (the schedule id), action, params, cron, timezone, enabled.",
     capability: "run_services",
     params: { id: { required: true }, action: {}, params: {}, cron: {}, timezone: {}, enabled: {} },
-    // Like get_run, access is decided by the schedule's own bundle; the
-    // bundle_id this call targets only routes it.
+    // Access is decided by the schedule's own bundle; the bundle_id this call
+    // targets only routes it.
     handler: async (env, params) => ({
       result: await schedulesCore.updateSchedule(env, env.userId, String(params.id), {
         action: params.action as string | undefined,

@@ -749,6 +749,19 @@ export async function getRun(env: RunEnv, userId: string, runId: string): Promis
 }
 
 /**
+ * Reads one run of a named bundle. The capability is checked on that bundle
+ * first, so without it every run id is refused alike; with it, a run of another
+ * bundle is not found, in the words of an id that does not exist, whatever the
+ * caller may do over there.
+ */
+export async function getRunInBundle(env: RunEnv, userId: string, bundleId: string, runId: string): Promise<RunRecord> {
+  await requireBundleCapability(env.db, userId, "run_services", await getBundleContext(env.db, bundleId));
+  const record = await readRun(env.db, runId);
+  if (record.bundleId !== bundleId) throw notFound("run", runId);
+  return record;
+}
+
+/**
  * The `run_services` gate for a record read by its own id (a run, a
  * schedule), with that record's existence hiding: a caller who cannot see the
  * bundle gets `hidden()` — a 404 naming the record, never the bundle — while
